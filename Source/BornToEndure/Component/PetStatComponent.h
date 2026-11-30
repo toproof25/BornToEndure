@@ -11,6 +11,13 @@
 #include "Delegates/Delegate.h"
 #include "PetStatComponent.generated.h"
 
+/** 한 Source의 수정자 교체 요청입니다. 빈 Modifiers는 해당 Source를 제거합니다. */
+struct FPetStatSourceUpdate
+{
+	FGuid SourceId;
+	TArray<FStatModifier> Modifiers;
+};
+
 /**
  * @brief Pet의 모든 스탯을 관리하는 컴포넌트
  * @details
@@ -89,6 +96,25 @@ public:
 	 */
 	void ReplaceModifiersForSource(const FGuid& SourceId, TConstArrayView<FStatModifier> Modifiers);
 	void RemoveModifiersForSource(const FGuid& SourceId);
+
+	/** @return 유한 값과 유효한 스탯·연산 enum을 가진 수정자인지 여부입니다. */
+	static bool IsValidStatModifier(const FStatModifier& Modifier);
+
+	/**
+	 * 여러 Source와 최종 캐시를 통지 없이 함께 반영합니다.
+	 * @param Updates 각 Source의 최종 수정자. 비어 있으면 해당 Source를 제거합니다.
+	 * @param OrderedSynergySources 낮은 우선순위부터 정렬한 최종 시너지 Source 목록입니다.
+	 * @param OutChangedStats 성공 시 통지할 변경값입니다. 실패 시 비어 있습니다.
+	 * @param bEndPlayCleanup 종료 중에는 기존 시너지 Source의 제거만 허용합니다.
+	 * @return 배치 검증과 반영에 성공했는지 여부입니다.
+	 */
+	bool ApplyModifierBatch(TConstArrayView<FPetStatSourceUpdate> Updates,
+		TConstArrayView<FGuid> OrderedSynergySources, TMap<EPetStatType, float>& OutChangedStats,
+		bool bEndPlayCleanup = false);
+
+	/** 인벤토리와 시너지 상태 확정 후 배치의 최종 변경값을 방송합니다. */
+	void BroadcastStatChanges(const TMap<EPetStatType, float>& Changes);
+
 	const TArray<FStatModifier>& GetStatModifiers() const { return ActiveStatModifiers; }
 	bool IsApplyingModifiers() const { return bStatMutationInProgress; }
 	/** @return 개별 조회·캐시 구성 이력과 무관하게 모든 유효 스탯을 포함하는 snapshot입니다. */
@@ -108,5 +134,6 @@ private:
 	bool bHealthInitialized = false;
 
 	TArray<FStatModifier> ActiveStatModifiers;
+	TArray<FGuid> SynergySourceOrder;
 	bool bStatMutationInProgress = false;
 };

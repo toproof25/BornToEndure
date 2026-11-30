@@ -3,6 +3,9 @@
  * @brief Pet 기본값과 Source별 수정자를 계산하고 변경 완료 후 결과를 알립니다.
  */
 #include "Component/PetStatComponent.h"
+#include "GameFramework/Actor.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogPetStatSynergy, Log, All);
 
 UPetStatComponent::UPetStatComponent()
 {
@@ -106,57 +109,174 @@ void UPetStatComponent::InvalidateCache()
 	bCacheDirty = true;
 }
 
-void UPetStatComponent::ReplaceModifiersForSource(const FGuid& SourceId, TConstArrayView<FStatModifier> Modifiers)
+bool UPetStatComponent::IsValidStatModifier(const FStatModifier& Modifier)
 {
-	const FGuid SourceKey = SourceId;
-	if (!SourceKey.IsValid() || bStatMutationInProgress)
+	const UEnum* StatTypes = StaticEnum<EPetStatType>();
+	const UEnum* ModifierTypes = StaticEnum<EStatModifierType>();
+	const int64 StatType = static_cast<int64>(Modifier.StatType);
+	const int64 ModifierType = static_cast<int64>(Modifier.ModType);
+	return FMath::IsFinite(Modifier.Value)
+		&& StatTypes->IsValidEnumValue(StatType) && StatType != StatTypes->GetMaxEnumValue()
+		&& ModifierTypes->IsValidEnumValue(ModifierType) && ModifierType != ModifierTypes->GetMaxEnumValue();
+}
+
+bool UPetStatComponent::ApplyModifierBatch(TConstArrayView<FPetStatSourceUpdate> Updates,
+	TConstArrayView<FGuid> OrderedSynergySources, TMap<EPetStatType, float>& OutChangedStats, bool bEndPlayCleanup)
+{
+	OutChangedStats.Reset();
+
+	// 배치 전체 검증
+	if ((bStatMutationInProgress && !bEndPlayCleanup) || (bEndPlayCleanup && !OrderedSynergySources.IsEmpty()))
 	{
-		return;
-	}
-	for (const FStatModifier& Mod : Modifiers)
-	{
-		if (!FMath::IsFinite(Mod.Value) || (!StaticEnum<EPetStatType>()->IsValidEnumValue(static_cast<int64>(Mod.StatType))
-				|| static_cast<int64>(Mod.StatType) == StaticEnum<EPetStatType>()->GetMaxEnumValue())
-			|| (!StaticEnum<EStatModifierType>()->IsValidEnumValue(static_cast<int64>(Mod.ModType))
-				|| static_cast<int64>(Mod.ModType) == StaticEnum<EStatModifierType>()->GetMaxEnumValue()))
-		{
-			UE_LOG(LogTemp, Warning, TEXT("[UPetStatComponent] [P02][ReplaceModifiersForSource] 유효하지 않은 수정자 거부 Source=%s"), *SourceKey.ToString());
-			return;
-		}
+		UE_LOG(LogPetStatSynergy, Warning, TEXT("[UPetStatComponent] [P06][ApplyModifierBatch] 배치 거부 Pet=%s 사유=재진입 또는 종료 요청 범위"),
+			*GetNameSafe(GetOwner()));
+		return false;
 	}
 
-	const TArray<FStatModifier> SourceSnapshot(Modifiers);
+	TSet<FGuid> SeenUpdates;
+	for (const FPetStatSourceUpdate& Update : Updates)
+	{
+		if (!Update.SourceId.IsValid() || SeenUpdates.Contains(Update.SourceId)
+			|| (bEndPlayCleanup && (!Update.Modifiers.IsEmpty() || !SynergySourceOrder.Contains(Update.SourceId))))
+		{
+			UE_LOG(LogPetStatSynergy, Warning, TEXT("[UPetStatComponent] [P06][ApplyModifierBatch] 배치 거부 Pet=%s Source=%s 사유=무효·중복·범위 밖 Source"),
+				*GetNameSafe(GetOwner()), *Update.SourceId.ToString());
+			return false;
+		}
+		SeenUpdates.Add(Update.SourceId);
+		for (const FStatModifier& Modifier : Update.Modifiers)
+		{
+			if (!IsValidStatModifier(Modifier))
+			{
+				UE_LOG(LogPetStatSynergy, Warning, TEXT("[UPetStatComponent] [P06][ApplyModifierBatch] 배치 거부 Pet=%s Source=%s 스탯=%d 연산=%d 값=%g"),
+					*GetNameSafe(GetOwner()), *Update.SourceId.ToString(), static_cast<int32>(Modifier.StatType),
+					static_cast<int32>(Modifier.ModType), Modifier.Value);
+				return false;
+			}
+		}
+	}
+	if (bEndPlayCleanup && SeenUpdates.Num() != SynergySourceOrder.Num())
+	{
+		UE_LOG(LogPetStatSynergy, Warning, TEXT("[UPetStatComponent] [P06][ApplyModifierBatch] 종료 배치 거부 Pet=%s 요청=%d 활성Source=%d"),
+			*GetNameSafe(GetOwner()), SeenUpdates.Num(), SynergySourceOrder.Num());
+		return false;
+	}
+
+	TMap<FGuid, int32> SynergyRanks;
+	for (int32 Index = 0; Index < OrderedSynergySources.Num(); ++Index)
+	{
+		const FGuid& Source = OrderedSynergySources[Index];
+		if (!Source.IsValid() || SynergyRanks.Contains(Source))
+		{
+			UE_LOG(LogPetStatSynergy, Warning, TEXT("[UPetStatComponent] [P06][ApplyModifierBatch] 배치 거부 Pet=%s 순서=%d 사유=무효·중복 시너지 Source"),
+				*GetNameSafe(GetOwner()), Index);
+			return false;
+		}
+		SynergyRanks.Add(Source, Index);
+	}
+
+	const TArray<FGuid> NewSynergyOrder(OrderedSynergySources);
+	const bool bSynergyChanged = NewSynergyOrder != SynergySourceOrder;
+	if (Updates.IsEmpty() && !bSynergyChanged)
+	{
+		return true;
+	}
+
+	// 기존 Source 순서와 단계별 우선순위 반영
 	TGuardValue<bool> MutationGuard(bStatMutationInProgress, true);
 	const TMap<EPetStatType, float> Previous = BuildFinalStatSnapshot();
-	const int32 ExistingIndex = ActiveStatModifiers.IndexOfByPredicate(
-		[&SourceKey](const FStatModifier& Mod) { return Mod.SourceId == SourceKey; });
-	ActiveStatModifiers.RemoveAll([&SourceKey](const FStatModifier& Mod) { return Mod.SourceId == SourceKey; });
-	int32 InsertIndex = ExistingIndex == INDEX_NONE ? ActiveStatModifiers.Num() : ExistingIndex;
-	for (FStatModifier Mod : SourceSnapshot)
+	for (const FPetStatSourceUpdate& Update : Updates)
 	{
-		Mod.SourceId = SourceKey;
-		ActiveStatModifiers.Insert(Mod, InsertIndex++);
+		const int32 ExistingIndex = ActiveStatModifiers.IndexOfByPredicate(
+			[&Update](const FStatModifier& Modifier) { return Modifier.SourceId == Update.SourceId; });
+		ActiveStatModifiers.RemoveAll([&Update](const FStatModifier& Modifier) { return Modifier.SourceId == Update.SourceId; });
+		int32 InsertIndex = ExistingIndex == INDEX_NONE ? ActiveStatModifiers.Num() : ExistingIndex;
+		for (FStatModifier Modifier : Update.Modifiers)
+		{
+			Modifier.SourceId = Update.SourceId;
+			ActiveStatModifiers.Insert(Modifier, InsertIndex++);
+		}
 	}
+	if (!SynergyRanks.IsEmpty())
+	{
+		ActiveStatModifiers.StableSort([&SynergyRanks](const FStatModifier& A, const FStatModifier& B)
+		{
+			const int32* RankA = SynergyRanks.Find(A.SourceId);
+			const int32* RankB = SynergyRanks.Find(B.SourceId);
+			return (RankA ? *RankA : INDEX_NONE) < (RankB ? *RankB : INDEX_NONE);
+		});
+	}
+	SynergySourceOrder = NewSynergyOrder;
+
+	// 최종 최대 HP 제한 및 변경값 계산
 	InvalidateCache();
-	// 최대 HP 감소 반영
 	if (bHealthInitialized)
 	{
 		CurrentHealth = FMath::Min(CurrentHealth, GetFinalStat(EPetStatType::MaxHealth));
 	}
-	const TMap<EPetStatType, float> Current = BuildFinalStatSnapshot();
-	CachedFinalStats = Current;
+	CachedFinalStats = BuildFinalStatSnapshot();
 	bCacheDirty = false;
-	int32 Notifications = 0;
-	for (const auto& Pair : Current)
+	for (const auto& Pair : CachedFinalStats)
 	{
-		if (Previous.FindRef(Pair.Key) != Pair.Value)
+		const float PreviousValue = Previous.FindRef(Pair.Key);
+		if (PreviousValue != Pair.Value)
 		{
-			++Notifications;
-			OnStatChanged.Broadcast(Pair.Key, Pair.Value);
+			OutChangedStats.Add(Pair.Key, Pair.Value);
+			if (bSynergyChanged)
+			{
+				UE_LOG(LogPetStatSynergy, Verbose, TEXT("[UPetStatComponent] [P06][ApplyModifierBatch] 최종 스탯 변경 Pet=%s 스탯=%s 이전=%g 현재=%g"),
+					*GetNameSafe(GetOwner()), *StaticEnum<EPetStatType>()->GetNameStringByValue(static_cast<int64>(Pair.Key)),
+					PreviousValue, Pair.Value);
+			}
 		}
 	}
-	UE_LOG(LogTemp, Display, TEXT("[UPetStatComponent] [P02][ReplaceModifiersForSource] 반영 완료 Owner=%s Source=%s 수정자=%d 통지=%d"),
-		*GetNameSafe(GetOwner()), *SourceKey.ToString(), Modifiers.Num(), Notifications);
+	if (bSynergyChanged || bEndPlayCleanup)
+	{
+		UE_LOG(LogPetStatSynergy, Display, TEXT("[UPetStatComponent] [P06][ApplyModifierBatch] 스탯 배치 반영 Pet=%s 변경Source=%d 활성Source=%d 변경스탯=%d 종료=%d"),
+			*GetNameSafe(GetOwner()), Updates.Num(), SynergySourceOrder.Num(), OutChangedStats.Num(), bEndPlayCleanup);
+	}
+	return true;
+}
+
+void UPetStatComponent::BroadcastStatChanges(const TMap<EPetStatType, float>& Changes)
+{
+	if (bStatMutationInProgress)
+	{
+		return;
+	}
+
+	// 통지 중 재진입 및 종료 이후 방송 차단
+	TGuardValue<bool> MutationGuard(bStatMutationInProgress, true);
+	const AActor* Owner = GetOwner();
+	const bool bWasBegunPlay = IsValid(Owner) && Owner->HasActorBegunPlay();
+	TArray<EPetStatType> ChangedTypes;
+	Changes.GetKeys(ChangedTypes);
+	ChangedTypes.Sort();
+	for (EPetStatType Type : ChangedTypes)
+	{
+		if (Owner && (!IsValid(Owner) || Owner->IsActorBeingDestroyed() || (bWasBegunPlay && !Owner->HasActorBegunPlay())))
+		{
+			break;
+		}
+		OnStatChanged.Broadcast(Type, Changes.FindChecked(Type));
+	}
+}
+
+void UPetStatComponent::ReplaceModifiersForSource(const FGuid& SourceId, TConstArrayView<FStatModifier> Modifiers)
+{
+	if (!SourceId.IsValid() || IsApplyingModifiers())
+	{
+		return;
+	}
+
+	const FPetStatSourceUpdate Update{SourceId, TArray<FStatModifier>(Modifiers)};
+	TMap<EPetStatType, float> ChangedStats;
+	if (ApplyModifierBatch(MakeArrayView(&Update, 1), SynergySourceOrder, ChangedStats))
+	{
+		BroadcastStatChanges(ChangedStats);
+		UE_LOG(LogTemp, Display, TEXT("[UPetStatComponent] [P02][ReplaceModifiersForSource] 반영 완료 Owner=%s Source=%s 수정자=%d 통지=%d"),
+			*GetNameSafe(GetOwner()), *Update.SourceId.ToString(), Update.Modifiers.Num(), ChangedStats.Num());
+	}
 }
 
 void UPetStatComponent::RemoveModifiersForSource(const FGuid& SourceId)

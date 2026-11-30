@@ -77,6 +77,8 @@ public:
 	ABaseWeapon* PrepareWeapon(const FWeaponItemDataRow& Row);
 	/** PrepareWeapon에서 받은 Actor만 확정합니다. 호출 전에 소유 목록을 일관된 상태로 반영해야 합니다. */
 	void CommitPreparedWeapon(ABaseWeapon* PreparedWeaponActor);
+	/** 준비 중인 후보가 일치할 때만 회수하여 현재 무기를 보존합니다. */
+	void DiscardPreparedWeapon(ABaseWeapon* PreparedWeaponActor);
 	void UnequipWeapon();
 
 	/**

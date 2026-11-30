@@ -155,7 +155,7 @@ P01 이후의 단계는 성공한 선행 단계 상태에서 개별 실행한다
 | P03 | 공격 속성·공통 피해 | 필수 | P02 | COMPLETED | UHT·빌드·자동 검증 6개 및 사용자 전투 로그·교체/제거·보상 회귀 확인 완료. |
 | P04 | Pet 피격·Downed | 필수 | P03 | COMPLETED | 자동 검증 8/8 통과. Pet HP 감소·Downed 후 공격 중단 사용자 확인. |
 | P05 | 상태이상 | 필수 | P04 | COMPLETED | 공용 효과 DA, 기간·스택·반환 정리, 자동화 및 화상 실전 확인. |
-| P06 | 가역 시너지와 단계 | 필수 | P02 | NOT_STARTED | 정확 집계, tier 승강, Source 제거·재적용 결정성. |
+| P06 | 가역 시너지와 단계 | 필수 | P02 | COMPLETED | 자동화와 테스트 데이터 검증 통과. 사용자 수동 테스트에서 시너지 적용·추가·제거에 따른 스탯 변화 확인. |
 | P07 | 무기 특수 효과 | 기능 | P05, P06 | NOT_STARTED | 공격·적중·처치 트리거와 연쇄 한도. |
 | P08 | AI 고유 액티브·시너지 교체 | 기능 | P05, P06 | NOT_STARTED | 자동 사용, 취소, 교체 후 쿨타임 유지. |
 | P09 | 개별·전체 전술 | 기능 | P04, P08 | NOT_STARTED | 네 전술·Cancel·Abort, 일반 Focus, Downed 차단. |
@@ -679,18 +679,20 @@ Downed에 진입하면 생명 상태를 먼저 확정하고 AI·이동·공격�
 
 ### P06 — 가역 시너지와 단계
 
-**목적·상태** — 현재 소유 인스턴스에서 안정적으로 tier를 선택하고 모든 Source를 회수한다. 필수, P02, 최초 NOT_STARTED.
+**목적·상태** — 현재 소유 인스턴스에서 안정적으로 tier를 선택하고 모든 Source를 회수한다. 필수, P02, 현재 COMPLETED.
 
 **기존 → 목표** — 2절의 null LoadedData 경로와 제거 누락을 없앤다. Stat 행의 명시 태그는 한 인스턴스당 태그 하나씩 계산하며 복수 태그 가능. 기존 시너지 DA의 의미를 유지할 수 있도록 legacy 무기 포함 규칙을 정의한다. 신규 tier는 Stat 태그를 기본으로 한다.
 
 | 작업 | 파일/애셋 | 수정 대상 | 작업 내용 | 이유 |
 |---|---|---|---|---|
-| MODIFY | `S/Component/PetItemComponent.{h,cpp}` | `CheckAndUpdateSynergies`, `LoadSynergyDataAsync`, `OnSynergyDataLoaded`, `GetDominantElementTag`, `EndPlay`, `OnSynergyChanged` | 소유 snapshot 집계, desired/active diff, 안정 Source 및 라이프사이클 | 재적용과 철회 정확성 |
+| MODIFY | `S/Component/PetItemComponent.{h,cpp}` | `RebuildSynergyState`, `LoadSynergyDataAsync`, `OnSynergyDataLoaded`, `GetDominantElementTag`, `EndPlay`, `OnSynergyChanged` | LoadedData 집계 대체, 보유 snapshot·활성 집합 차이·안정 Source·로드 수명 관리 | 재적용과 철회 정확성 |
+| MODIFY | `S/Component/PetCombatComponent.{h,cpp}` | `DiscardPreparedWeapon` | 배치 거부 시 준비 무기만 회수 | 기존 장착 무기와 풀 임대 보존 |
+| ADD | `S/Tests/PetSynergyTests.cpp` | `FPetSynergyTest::RunTest` | 격리 월드의 단계·Source·로드 수명 및 무기 후보 회수 검증 | 실패와 재시도 회귀 검증 |
 | MODIFY | `S/Data/PetSynergyDataAsset.h`, `S/Component/PetStatComponent.{h,cpp}` | 그룹·tier·priority·StatSource, 런타임 override 식별 구조 | 그룹 승강과 수정 슬롯 충돌 해결, batch | 결과 결정성 |
 | MODIFY | `/Game/Data/Synergies/DA_Synergy_Test_Fire` | legacy 정책과 기존 조건 | 조건 ×1, Defense +999 유지. 무기 포함 여부 명시 | 기존 테스트 정의 복구 |
 | REUSE | `/Game/Data/DataTableRow/DT_StatItem`, `/Game/Data/Items/WeaponItems/FireWeaopnItems/DA_Weapon_Fire_01`, `Config/DefaultGame.ini` | 행 태그/PrimaryAssetId | DT RowName 유지·현행 스캔 사용 | 로딩과 에셋 계약 보존 |
 
-**C++ 명세** — `UPetSynergyDataAsset`에 `UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)` 형식의 `FGameplayTag SynergyGroup`(empty는 DA별 독립), `int32 TierThreshold=0`, `int32 Priority=0`, `bool bCountEquippedWeapon=false`. 시너지 그룹과 조건 태그는 동일할 필요가 없다. `RequiredTagCounts`의 모든 exact tag 조건 충족 후 그룹별 최대 tier. `TMap<FPrimaryAssetId, FGuid> ActiveSynergySources`(Pet별 private), `TSharedPtr<FStreamableHandle> SynergyLoadHandle` 및 reload revision, 이미 로드된 DA `UPROPERTY` 유지. `void RebuildSynergyState()`, `TMap<FGameplayTag,int32> BuildSynergyTagCounts(bool bIncludeWeapon) const`. 제거→추가→해당 Stat batch→기존 `OnSynergyChanged(DA,bool)`를 안정 순서로 방송. 동일 활성 set이면 새 Source 발급 없음. 데이터 준비 뒤 현재 소유 snapshot을 다시 읽는다. 현재 Legacy `GetDominantElementTag`의 호출/BP 사용이 있으면 결정적 비교로 뷰만 제공. 신규 전투 속성의 입력은 무기 DA(P03 이후)에서 온다.
+**C++ 명세** — `UPetSynergyDataAsset`에 `UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)` 형식의 `FGameplayTag SynergyGroup`(empty는 DA별 독립), `int32 TierThreshold=0`, `int32 Priority=0`, `bool bCountEquippedWeapon=false`. 시너지 그룹과 조건 태그는 동일할 필요가 없다. `RequiredTagCounts`의 모든 exact tag 조건 충족 후 그룹별 최대 tier. `TMap<FPrimaryAssetId, FGuid> ActiveSynergySources`(Pet별 private), `TSharedPtr<FStreamableHandle> SynergyLoadHandle` 및 reload revision, 이미 로드된 DA `UPROPERTY` 유지. `bool RebuildSynergyState(...)`, `TMap<FGameplayTag,int32> BuildSynergyTagCounts(TConstArrayView<FPetItemInstance>, const FPetItemInstance*, bool) const`. 제거→추가→해당 Stat batch→기존 `OnSynergyChanged(DA,bool)`를 안정 순서로 방송. 동일 활성 set이면 새 Source 발급 없음. 데이터 준비 뒤 현재 소유 snapshot을 다시 읽는다. 현재 Legacy `GetDominantElementTag`의 호출/BP 사용이 있으면 결정적 비교로 뷰만 제공. 신규 전투 속성의 입력은 무기 DA(P03 이후)에서 온다.
 
 구성 뷰는 P07의 무기/공격 속성·trait과 P08의 skill 변형을 추가할 수 있는 그룹/priority resolver와 활성 목록을 제공한다. 기존 `RequiredTagCounts` 값이 0 이하인 정의나 동일 ID 중복은 로딩 진단과 미적용. 초기 Combat 기능 없이 P02 완료 직후 독립 검증 가능. 추가 모듈 없음.
 
@@ -705,6 +707,53 @@ Downed에 진입하면 생명 상태를 먼저 확정하고 AI·이동·공격�
 | 로딩/교체 | PIE, 로딩 전 지급·해제, 태그 무기 교체, 2 Pet | 늦은 완료, 오래된 callback 및 Pet 삭제, 동시 초기화 | 최종 인벤토리 기준 평가. 다른 Pet의 데이터/Source 유지. |
 
 **위험·복구** — 기존 +999는 테스트 수치로 밸런스를 크게 바꿀 수 있어 전투 비교에 명시한다. 단계 변경만 복구하고 P02 Grant를 다시 검사한다. **완료** — 정확 집계·티어·Source 회수·로딩·시너지 UI 조회 계약이 검증됨.
+
+#### P06 승인 범위와 진단 로그
+
+- PetItem은 보유 예정 태그와 승인된 정의로 단계 차이를 계산한다. PetStat은 이 차이와 아이템 수정자를 한 배치로 적용한다. 보유 목록·장착 상태·활성 목록 확정 뒤 Stat과 시너지 변경을 통지한다. 단계 전환은 최종 최대 HP에만 현재 HP를 맞춘다.
+- 같은 그룹은 조건을 충족한 최고 단계 하나를 적용한다. 동률은 Priority 내림차순, PrimaryAssetId 오름차순이다. 그룹 간 가산·곱산 스탯은 합성한다. 시너지 Override 후보는 Priority와 PrimaryAssetId로 결정하며, 동일 스탯의 아이템 Override보다 우선한다.
+- 승인된 보완 범위는 준비 무기 회수용 PetCombatComponent의 DiscardPreparedWeapon, 격리 월드 자동화 PetSynergyTests.cpp다. Pet별 로드 핸들과 Source는 EndPlay에서 회수한다. Downed 상태에서 활성 시너지를 보존한다.
+- `[P06]` 검색으로 로드·평가·단계 전환·Source·종료 로그를 확인한다. `-LogCmds="LogPetSynergy Verbose,LogPetStatSynergy Verbose"`는 태그별 수량, 후보 판정, 최종 스탯 전후 값까지 출력한다.
+- 변경 전 Editor 조회에서 Fire DA 조건은 `Combat.Element.Fire ×1`, 보너스는 가산 Defense +999였다. Fire 무기와 `Stat_Fire_01`의 공통 시너지 태그는 `Item.Synergy.FireSet`이다. 이후 별도 승인된 테스트 에셋 구성에서 진단용 DA는 보존하고 일반 스탯 아이템의 해당 조건 태그 네 건을 교체했다.
+
+#### P06 테스트용 시너지 에셋 및 아이템 조합
+
+`/Game/Data/Synergies`의 신규 7개 DA는 테스트 수치다. 각 계열은 필요한 태그 수에 맞춰 2단계 또는 4단계를 활성화한다. 온도차는 독립 정의이며 두 조건을 함께 만족할 때 다른 계열과 합성된다. `FireSet`, `IceSet`, `WindSet`는 기존 `Item.Synergy.*` 태그다. 공통 `Priority=0`, `bCountEquippedWeapon=false`로 저장했다.
+
+| DA | 표시 이름 | 조건 | 보너스 |
+|---|---|---|---|
+| `DA_Synergy_P06_Fire_02` | 화력 집중 I | FireSet ×2 | 공격력 +8% |
+| `DA_Synergy_P06_Fire_04` | 화력 집중 II | FireSet ×4 | 공격력 +15%, 치명타 확률 +3%p |
+| `DA_Synergy_P06_Ice_02` | 서리 방벽 I | IceSet ×2 | 최대 HP +10% |
+| `DA_Synergy_P06_Ice_04` | 서리 방벽 II | IceSet ×4 | 최대 HP +18%, 방어력 +10% |
+| `DA_Synergy_P06_Wind_02` | 순풍 I | WindSet ×2 | 이동 속도 +6%, 공격 속도 +5% |
+| `DA_Synergy_P06_Wind_04` | 순풍 II | WindSet ×4 | 이동 속도 +10%, 공격 속도 +10% |
+| `DA_Synergy_P06_FireIce_02` | 온도차 | FireSet ×2 및 IceSet ×2 | 치명타 확률 +4%p, 치명타 피해 배율 +0.15 |
+
+| DT_StatItem 행 | 시너지 계열 태그 |
+|---|---|
+| `Stat_Attack_01` | FireSet |
+| `Stat_Attack_02` | FireSet · WindSet |
+| `Stat_Health_01` | IceSet |
+| `Stat_Defense_01` | IceSet |
+| `Stat_Crit_01` | FireSet · WindSet |
+| `Stat_AttackSpeed_01` | FireSet · WindSet |
+| `Stat_MoveSpeed_01` | WindSet |
+| `Stat_Range_01` | IceSet · WindSet |
+| `Stat_Luck_01` | WindSet |
+| `Stat_Fire_01` | FireSet |
+| `Stat_Ice_01` | IceSet |
+| `Stat_Wind_01` | WindSet |
+| `Stat_Poison_01` | WindSet |
+| `Stat_Bleed_01` | FireSet |
+| `Stat_Berserk_01` | FireSet · WindSet |
+| `Stat_GlassCannon_01` | FireSet |
+
+`DT_StatItem`의 12개 `SynergyTags` 셀을 변경했다. 기존 Fire 진단 DA의 `Combat.Element.Fire ×1`·방어력 +999 조건은 유지했다. 현재 스탯 행에서 진단 발동 조건인 `Combat.Element.Fire` 네 건을 교체하여 신규 시너지 결과가 방어력 +999의 영향을 받지 않게 했다. 16개 행의 ID·가격·스탯 수정자 및 나머지 필드는 전후 비교에서 일치했다.
+
+UE-MCP로 두 변경의 dry run, 8개 패키지 지정 저장, DA 속성·DT 16행·`PetSynergy` 등록 ID 8개를 확인했다. 저장값 계산에서 각 계열의 1→2→4→3→1은 비활성→2단계→4단계→2단계→비활성으로 일치했다. Fire 2와 Ice 1→2→1 조합은 화력 집중 I 단독→화력 집중 I·서리 방벽 I·온도차 동시 활성→화력 집중 I 단독으로 일치했다. 이 계산은 저장 데이터 검증이다.
+
+`PetTest` PIE에서 서로 다른 두 Pet이 정의 8개를 각각 로드·검증했고 시작 무기만으로는 활성 시너지가 없었다. 정상 종료와 두 Pet의 종료 정리 로그를 확인했다. `GiveItemToPet`의 `FItemDataHandle` 필드가 리플렉션에 노출되지 않아 UE-MCP 직접 지급이 거부됐고, 현재 레벨업 보상은 무기만 지급한다. UE-MCP에서 실제 스탯 아이템 지급을 통한 단계 승강·조합 효과 관측은 미실행이다. UE-MCP에서 기존 `BornToEndure.Pet.P06.Synergy` 격리 자동화 1/1 통과, 오류 0을 확인했다. 해당 자동화는 별도 메모리 테스트 데이터로 단계·Source·두 Pet 격리를 검사한다. 이후 사용자 수동 테스트에서 시너지 적용과 추가·제거에 따른 스탯 변화가 정상임을 확인했다. 개별 단계와 교차 조합별 수치는 별도 보고되지 않았다. 기존 자동화·저장값 검증과 합산하여 P06을 `COMPLETED`로 전환한다.
 
 ### P07 — 무기 특수 효과
 
@@ -922,3 +971,7 @@ Combat public native `bool CanUseActiveSkill(const FCombatTargetRef& Target) con
 | 2026-11-30 KST | P04 완료·사용자 수동 결과 | PetSystemRework.md | Player 추적은 의도와 일치. HP 감소·Downed 후 공격 중단 사용자 확인. 이전 탄 명중은 자동 확인·수동 미확인. 빌드·자동화 8/8 및 사용자 결과를 합산해 P04 COMPLETED. |
 | 2026-11-30 KST | P05 공용 상태이상 구현·자동화·PIE 진입 확인 | CombatStatusEffectTypes.h, CombatStatusEffectDataAsset.h, CombatStatusEffectComponent.h/.cpp, CombatDamageEvent.h, PetWeaponItemDataAsset.h, BaseWeapon.h/.cpp, PetCombatComponent.cpp, BaseEnemyCharacter.h/.cpp, PetCompanionCharacter.h/.cpp, DefaultGameplayTags.ini, PetStatusEffectTests.cpp, PetSystemRework.md | UE 5.8.4 UHT·UBT·링크, git diff --check, Pet 자동화 9/9 통과. 초기 자동화는 추상 무기 클래스와 Pet 오너 누락 픽스처를 수정하고 재실행. 격리 월드 적 8마리에서 동시/분산 예약의 프레임 최대 DoT 피해 8/1회를 확인. /Game/Maps/PetTest PIE 진입 및 종료 확인, dirty package 0. 기존 DT 구조체 초기화 로그 유지. 실전 DA·DT는 수정하지 않았으며, 상태 적용이 설정된 실제 맵의 다수 대상 PIE 및 게임 스레드 시간 측정은 미실행. P05 IN_PROGRESS. |
 | 2026-11-30 KST | P05 완료·화상 실전 검증 | PetSystemRework.md | 상태이상 DA 6개 및 무기 DA 3개 연결 재조회. 첨부 로그 106줄에서 명중·직접 피해 ID 일치 21건, 화상 생성 3건·갱신 1건·주기 피해 13건·만료 3건 확인. 기존 UE 5.8.4 빌드·Pet 자동화 9/9와 합산해 P05 COMPLETED. Wet·Frostbite 실제 발동과 정확한 타이머 간격·해제는 첨부 로그에서 미확인. 실제 맵 다수 대상 성능 검증은 승인에 따라 P11로 이관. 이번 마무리는 문서만 변경했으며 추가 빌드·PIE 미실행. |
+| 2026-11-30 KST | P06 승인·구현 착수 | PetItemComponent, PetStatComponent, PetCombatComponent 헤더·CPP, PetSynergyDataAsset.h, PetSynergyTests.cpp, PetSystemRework.md | 기존 Fire DA·무기·Stat 태그를 읽고 조건 태그 차이 확인. C++ 및 자동화 구현, Editor 빌드 진행 중. Fire DA 조건 변경 승인 대기. P06 IN_PROGRESS. |
+| 2026-11-30 KST | P06 코드·자동화 검증 및 PetTest 기준선 | PetItemComponent.h/.cpp, PetStatComponent.h/.cpp, PetCombatComponent.h/.cpp, PetSynergyDataAsset.h, PetSynergyTests.cpp, PetSystemRework.md | UE 5.8.4 UHT·UBT·링크와 최종 BornToEndure.Pet 자동화 10/10 통과, 테스트 오류 0. 4→5→10→9→4, Defense 100↔1099, 준비 무기 회수·재시도, Source 격리·정리 로그 확인. PetTest PIE에서 두 Pet의 DA 비동기 로드와 기존 조건 불충족, 종료 정리 확인. Fire 에셋 재조회에서 조건 Combat.Element.Fire ×1, Defense +999, bCountEquippedWeapon=false. 조건 변경 승인 및 저장·재조회, 실제 맵 활성·원복·ImGui 확인 대기. P06 IN_PROGRESS. |
+| 2026-11-30 KST | P06 테스트용 시너지 데이터 적용·검증 | DA_Synergy_P06_Fire_02·Fire_04·Ice_02·Ice_04·Wind_02·Wind_04·FireIce_02, DT_StatItem, PetSystemRework.md | UE-MCP dry run, DA 7개 및 DT 12셀 저장·재조회, 16행의 태그 외 필드 보존, PetSynergy 등록 8개 확인. 저장값으로 세 계열 승강·교차 조건 대조. PetTest PIE 두 Pet 로드·시작 무기 미발동·종료 확인. 기존 격리 P06 자동화 1/1 통과. UE-MCP 지급 인수의 리플렉션 제약으로 실제 아이템 투입 후의 승강·효과는 PIE 미실행. 기존 Fire DA 보존. P06 IN_PROGRESS. |
+| 2026-11-30 KST | P06 사용자 수동 검증·완료 | PetSystemRework.md | 사용자 테스트에서 시너지 적용 및 추가·제거에 따른 스탯 변화 정상 확인. 기존 빌드·자동화·에셋 저장값 검증과 합산하여 COMPLETED. 이번 갱신은 문서만 변경. |

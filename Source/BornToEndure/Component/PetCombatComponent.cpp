@@ -160,6 +160,24 @@ void UPetCombatComponent::CommitPreparedWeapon(ABaseWeapon* PreparedWeaponActor)
 	}
 }
 
+void UPetCombatComponent::DiscardPreparedWeapon(ABaseWeapon* PreparedWeaponActor)
+{
+	if (!PreparedWeaponActor || PreparedWeapon.Get() != PreparedWeaponActor)
+	{
+		return;
+	}
+
+	// 장착 무기와 분리된 후보만 회수
+	const FString CandidateName = GetNameSafe(PreparedWeaponActor);
+	PreparedWeapon = nullptr;
+	if (IsValid(PreparedWeaponActor) && !PreparedWeaponActor->IsActorBeingDestroyed())
+	{
+		PreparedWeaponActor->Destroy();
+	}
+	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P06][DiscardPreparedWeapon] 배치 실패 후보 회수 Pet=%s 후보=%s 장착=%s"),
+		*GetNameSafe(GetOwner()), *CandidateName, *GetNameSafe(DefaultWeaponClassTest.Get()));
+}
+
 void UPetCombatComponent::UnequipWeapon()
 {
 	ClearAttackTarget();

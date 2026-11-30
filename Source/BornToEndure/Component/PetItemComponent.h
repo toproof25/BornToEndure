@@ -11,8 +11,11 @@
 #include "GameplayTagContainer.h"
 #include "Data/DataTableRow/ItemDataRow.h"
 #include "Stat/PetStatTypes.h"
+#include "TimerManager.h"
 #include "PetItemComponent.generated.h"
 
+struct FPetStatSourceUpdate;
+struct FStreamableHandle;
 class UPetItemDataAsset;
 class UPetSynergyDataAsset;
 
@@ -32,7 +35,7 @@ struct FPetItemInstance
 
 	FItemDataHandle ItemDataHandle;
 
-	/** 지급 시점의 행 태그입니다. P06의 시너지 집계에서 사용할 원본을 보존합니다. */
+	/** 지급 시점의 행 또는 장착 무기 정의에서 복사한 시너지 태그입니다. */
 	UPROPERTY()
 	FGameplayTagContainer SynergyTags;
 
@@ -47,7 +50,7 @@ struct FPetItemInstance
  * @details
  * - 아이템 추가/제거
  * - 아이템 추가/제거 시 StatComponent의 Source 배치로 modifier 반영
- * - 아이템 추가마다 시너지 조건 검사
+ * - 보유 아이템이 바뀌거나 정의 로드가 끝나면 시너지 조건 검사
  * - 발사체 modifier 집계
  */
 UCLASS(ClassGroup = (Pet), meta = (BlueprintSpawnableComponent))
@@ -116,8 +119,10 @@ public:
 
 protected:
     virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+	friend class FPetSynergyTest;
 
 	TOptional<FPetItemInstance> EquippedWeaponItem;
 
@@ -141,12 +146,26 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UPetSynergyDataAsset>> AllSynergyData;
 
+	TMap<FPrimaryAssetId, FGuid> ActiveSynergySources;
+	TSharedPtr<FStreamableHandle> SynergyLoadHandle;
+	uint32 SynergyLoadRevision = 0;
+	bool bSynergyDataReady = false;
+	FTimerHandle SynergyRebuildTimer;
+
     FGuid LastAddedInstanceId;
 
-    /**
-     * @brief 현재 보유 아이템의 모든 SynergyTag를 집계하고 AllSynergyData와 비교하여 현재 적용된 시너지 상태를 업데이트
-     */
-    void CheckAndUpdateSynergies();
+	/** 현재 또는 반영 예정인 보유 목록에서 명시 태그를 인스턴스별로 집계합니다. */
+	TMap<FGameplayTag, int32> BuildSynergyTagCounts(TConstArrayView<FPetItemInstance> StatItems,
+		const FPetItemInstance* WeaponItem, bool bIncludeWeapon) const;
+
+	/**
+	 * 반영 예정인 보유 목록과 현재 정의로 Source 변경을 준비합니다.
+	 * @param CommitInventory 스탯 배치 성공 후 보유 목록과 장착 상태를 확정하는 동기 작업입니다.
+	 * @return 스탯 배치와 인벤토리 확정에 성공했는지 여부입니다.
+	 */
+	bool RebuildSynergyState(FName Trigger, TConstArrayView<FPetItemInstance> StatItems,
+		const FPetItemInstance* WeaponItem, TConstArrayView<FPetStatSourceUpdate> ItemSourceUpdates,
+		TFunctionRef<void()> CommitInventory);
 
     /**
      * @brief 적용할 시너지의 조건이 현재 보유 아이템에서 존재하는지 체크하여 여부를 반환
@@ -164,7 +183,10 @@ private:
      * - BeginPlay에서 한 번만 호출
      */
     void LoadSynergyDataAsync();
-    void OnSynergyDataLoaded(TArray<FPrimaryAssetId> LoadedIds);
+	void OnSynergyDataLoaded(TSharedPtr<FStreamableHandle> Handle,
+		TArray<FPrimaryAssetId> RequestedIds, uint32 Revision);
+	void AcceptSynergyDefinitions(uint32 Revision, TConstArrayView<UPetSynergyDataAsset*> Definitions);
+	void RetrySynergyRebuild(uint32 Revision);
 
 public:
 
