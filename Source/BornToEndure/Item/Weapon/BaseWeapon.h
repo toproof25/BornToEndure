@@ -23,6 +23,7 @@ DECLARE_DELEGATE_TwoParams(FSpawnNiagaraAtLocation, FName, FVector);
 
 class UStaticMeshComponent;
 class UPetWeaponItemDataAsset;
+struct FWeaponCooldownState;
 
 UCLASS(Abstract)
 class BORNTOENDURE_API ABaseWeapon : public AActor
@@ -42,6 +43,9 @@ public:
 	void InitializeWeapon(const UPetWeaponItemDataAsset& ItemData);
 	/** 기존 초기화 진입점을 유지하며 파생 무기의 준비 실패를 호출자에게 전달합니다. */
 	virtual bool TryInitializeWeapon(const UPetWeaponItemDataAsset& ItemData);
+	bool TryInitializePreparedWeapon(TSharedPtr<const FWeaponEffectAssetLease> Lease);
+	TSharedPtr<const FWeaponEffectAssetLease> GetEffectAssetLease() const { return EffectAssetLease; }
+	TSharedPtr<FWeaponCooldownState> GetWeaponCooldownState() const { return WeaponCooldownState; }
 
 	/**
 	* @brief 무기 공격 함수
@@ -92,6 +96,8 @@ protected:
 	EWeaponType WeaponType;
 
 private:
+	TSharedPtr<const FWeaponEffectAssetLease> EffectAssetLease;
+	TSharedPtr<FWeaponCooldownState> WeaponCooldownState;
 	TArray<FCombatStatusApplication> ResolvedOnDamageStatusEffects;
 
 };

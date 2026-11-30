@@ -1,6 +1,6 @@
 ﻿/**
  * @file CombatDamageEvent.cpp
- * @brief 공통 피해 이벤트의 타입과 현재 활성화된 대상의 유효성을 판정합니다.
+ * @brief 피해 문맥과 동기 결과 기록을 연결하고 대상 활성화 세대의 유효성을 판정합니다.
  */
 #include "Data/CombatDamageEvent.h"
 #include "Character/Enemy/BaseEnemyCharacter.h"
@@ -32,6 +32,12 @@ bool FCombatTargetRef::IsCurrent() const
 
 FCombatDamageEvent::FCombatDamageEvent(const FCombatDamageContext& InContext)
 	: Context(InContext)
+{
+}
+
+FCombatDamageEvent::FCombatDamageEvent(FCombatDamageContext&& InContext, FCombatHitResult& OutResult)
+	: Context(MoveTemp(InContext))
+	, CapturedResult(&OutResult)
 {
 }
 

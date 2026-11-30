@@ -100,6 +100,10 @@ protected:
 
 	FPetAttackInfo CurrentAttackInfo;
 
+public:
+	/** 준비 단계에서 발사체 기본값의 피격 FX 경로를 조회합니다. */
+	void AppendImpactEffectAssetIds(TArray<FPrimaryAssetId>& OutIds) const;
+
 private:
 	uint32 ActivationGeneration = 0;
 	bool bProjectileActive = false;

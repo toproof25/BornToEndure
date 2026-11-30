@@ -14,7 +14,9 @@
 
 void AFireWeapon::OnAttack(const FPetAttackInfo& AtkInfo, const FVector& TargetLocation)
 {
-	UE_LOG(LogBaseWeapon, Log, TEXT("[AFireWeapon] [P03][OnAttack] 발사 요청 피해=%f 치명타=%s 배율=%f"), AtkInfo.FinalDamage, AtkInfo.bIsCritical ? TEXT("true") : TEXT("false"), AtkInfo.CriticalMultiplier);
+	const FCombatAttackSpec& AttackSpec = AtkInfo.AttackSpec;
+	UE_LOG(LogBaseWeapon, Log, TEXT("[AFireWeapon] [P07][M01] 발사 요청 루트=%s 피해=%.2f 치명타=%d 배율=%.2f"),
+		*AttackSpec.RootAttackId.ToString(), AttackSpec.DamageBeforeTargetModifiers, AtkInfo.bIsCritical, AtkInfo.CriticalMultiplier);
 
 	UWorld* World = GetWorld();
 	if (!World) return;
@@ -42,7 +44,7 @@ void AFireWeapon::OnAttack(const FPetAttackInfo& AtkInfo, const FVector& TargetL
 	if (!AttackProjectile->TryFireProjectile(ProjectileData, AtkInfo, Direction))
 	{
 		PoolSubsystem->ReturnPoolActor(AttackProjectile);
-		UE_LOG(LogBaseWeapon, Warning, TEXT("[AFireWeapon] [P03][OnAttack] 발사 실패 후보 반환 공격=%s"), *AtkInfo.DamageContext.AttackId.ToString());
+		UE_LOG(LogBaseWeapon, Warning, TEXT("[AFireWeapon] [P07][M01] 발사 실패 후보 반환 루트=%s"), *AttackSpec.RootAttackId.ToString());
 		return;
 	}
 

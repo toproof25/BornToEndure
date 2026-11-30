@@ -1,6 +1,6 @@
 ﻿/**
  * @file CombatDamageEvent.h
- * @brief 공격 출처와 대상 활성화 세대를 값으로 보존하는 공통 피해 계약입니다.
+ * @brief 공격 출처와 대상 활성화 세대 및 피격 결과를 보존하는 공통 피해 계약입니다.
  */
 #pragma once
 
@@ -10,14 +10,18 @@
 #include "GameplayTagContainer.h"
 
 class AActor;
+class ABaseEnemyCharacter;
 class AController;
+struct FCombatHitResolver;
 
 enum class ECombatAttackOrigin : uint8
 {
 	BasicAttack,
 	Direct,
 	Area,
-	DamageOverTime
+	DamageOverTime,
+	EffectChild,
+	AreaTick
 };
 
 /** 풀 재사용 이전에 캡처한 대상은 같은 Actor라도 다시 유효해지지 않습니다. */
@@ -44,6 +48,18 @@ struct BORNTOENDURE_API FCombatDamageContext
 	TArray<FCombatStatusApplication> StatusEffects;
 };
 
+/** 대상의 활성화 세대와 수신자가 확정한 피해·처치 결과입니다. */
+struct BORNTOENDURE_API FCombatHitResult
+{
+	FCombatTargetRef Target;
+	FGuid AttackId;
+	float AppliedDamage = 0.f;
+
+	/** 실피해가 0이어도 수신자가 유효한 타격을 처리하면 true입니다. */
+	bool bAcceptedHit = false;
+	bool bKilled = false;
+};
+
 /** TakeDamage 호출 동안 소유하는 불변 문맥이며 UObject 수명을 연장하지 않습니다. */
 struct BORNTOENDURE_API FCombatDamageEvent : public FDamageEvent
 {
@@ -53,4 +69,13 @@ struct BORNTOENDURE_API FCombatDamageEvent : public FDamageEvent
 	explicit FCombatDamageEvent(const FCombatDamageContext& InContext);
 	virtual int32 GetTypeID() const override;
 	virtual bool IsOfType(int32 InID) const override;
+
+private:
+	friend class ABaseEnemyCharacter;
+	friend struct FCombatHitResolver;
+
+	/** OutResult는 이 이벤트를 사용하는 동기 TakeDamage 호출이 끝날 때까지 유효해야 합니다. */
+	FCombatDamageEvent(FCombatDamageContext&& InContext, FCombatHitResult& OutResult);
+
+	FCombatHitResult* const CapturedResult = nullptr;
 };

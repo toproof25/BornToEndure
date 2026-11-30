@@ -16,6 +16,8 @@
 
 struct FPetStatSourceUpdate;
 struct FStreamableHandle;
+class FWeaponEffectAssetLease;
+class FWeaponEffectAssetPreloader;
 class UPetItemDataAsset;
 class UPetSynergyDataAsset;
 
@@ -74,6 +76,13 @@ public:
 	 * @note 변경 통지 중 재진입 요청은 거부합니다.
 	 */
 	bool TryAddItem(FItemDataHandle ItemData, FGuid& OutInstanceId);
+
+	/** 완료 통지는 게임 스레드에서 요청 반환 후 실행됩니다. 무효 GUID는 요청 거부입니다. */
+	FGuid RequestWeaponPreparation(FName RowName, TFunction<void(FGuid, bool)> OnComplete);
+	void CancelWeaponPreparation(const FGuid& RequestId);
+	bool CanCommitWeaponPreparation(FName RowName, const FGuid& RequestId) const;
+	bool TryCommitPreparedWeapon(FName RowName, const FGuid& RequestId, FGuid& OutInstanceId);
+	bool TryAddPreparedStarterWeapon(FName RowName, TSharedPtr<const FWeaponEffectAssetLease> Lease);
 	/** @return 보유 GUID 제거 성공 여부. 과거·타 Pet GUID나 반영 중 요청은 변경 없이 false입니다. */
 	bool TryRemoveItem(const FGuid& InstanceId);
 	void AddItem(FItemDataHandle ItemData);
@@ -123,6 +132,23 @@ protected:
 
 private:
 	friend class FPetSynergyTest;
+
+	struct FPendingWeaponPreparation
+	{
+		FGuid RequestId;
+		FGuid PetInstanceId;
+		FName RowName = NAME_None;
+		FSoftObjectPath WeaponPath;
+		TWeakObjectPtr<UWorld> World;
+		TSharedPtr<FWeaponEffectAssetPreloader> Work;
+		TSharedPtr<const FWeaponEffectAssetLease> Lease;
+		TFunction<void(FGuid, bool)> Completion;
+	};
+
+	TOptional<FPendingWeaponPreparation> PendingWeaponPreparation;
+	void OnWeaponPreparationCompleted(FGuid RequestId, TSharedPtr<const FWeaponEffectAssetLease> Lease, FString Error);
+	bool TryAddItemInternal(FItemDataHandle ItemData, FGuid& OutInstanceId,
+		TSharedPtr<const FWeaponEffectAssetLease> Lease);
 
 	TOptional<FPetItemInstance> EquippedWeaponItem;
 

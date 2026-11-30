@@ -12,6 +12,8 @@
 
 #include "PetCompanionCharacter.generated.h"
 
+class FWeaponEffectAssetLease;
+
 class USphereComponent;
 class UPetCombatComponent;
 class UPetStatComponent;
@@ -58,7 +60,8 @@ public:
 	 * @param InFollowPawn null이면 데이터만 준비하고 Owner 공급까지 AI 시작을 대기합니다.
 	 * @return 필수 데이터와 시작 무기 준비 성공 여부. 실패 시 Manager가 Actor를 회수합니다.
 	 */
-	bool TryInitializePet(FName RowName, UPetBaseDataAsset* Data, APawn* InFollowPawn, const FGuid& InstanceId);
+	bool TryInitializePet(FName RowName, UPetBaseDataAsset* Data, APawn* InFollowPawn, const FGuid& InstanceId,
+		TSharedPtr<const FWeaponEffectAssetLease> Lease = nullptr);
 	bool IsPetReady() const;
 	bool IsPetAlive() const;
 	EPetLifeState GetLifeState() const { return LifeState; }

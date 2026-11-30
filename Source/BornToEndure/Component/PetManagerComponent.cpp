@@ -3,6 +3,9 @@
  * @brief 플레이어의 Pet 스폰과 소유 목록 및 Pet 아이템 전달을 관리합니다.
  */
 #include "Component/PetManagerComponent.h"
+#include "Combat/WeaponEffectAssetPreloader.h"
+#include "Data/DataTableRow/WeaponItemDataRow.h"
+#include "Engine/StreamableManager.h"
 
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Character/Pet/PetCompanionAIController.h"
@@ -49,6 +52,112 @@ APetCompanionCharacter* UPetManagerComponent::SpawnAndAddPet(FName RowName, TSof
 		return nullptr;
 	}
 
+	return SpawnPreparedPet(RowName, LoadedPetData, nullptr);
+}
+
+FGuid UPetManagerComponent::RequestSpawnAndAddPet(FName RowName, TSoftObjectPtr<UPetBaseDataAsset> PetData,
+	TFunction<void(FGuid, APetCompanionCharacter*)> OnComplete)
+{
+	UWorld* World = GetWorld();
+	const APawn* OwnerPawn = Cast<APawn>(GetOwner());
+	if (bEndingPlay || !World || World->bIsTearingDown || !IsValid(OwnerPawn) || OwnerPawn->IsActorBeingDestroyed()
+		|| !OwnerPawn->HasAuthority() || RowName.IsNone() || PetData.IsNull() || !DefaultPetClass
+		|| DefaultPetClass->HasAnyClassFlags(CLASS_Abstract) || !OnComplete)
+	{
+		return {};
+	}
+
+	// 초기화에 필요한 Pet DA와 시작 무기 경로를 먼저 확보
+	const FGuid RequestId = FGuid::NewGuid();
+	FPendingPetSpawn& Pending = PendingPetSpawns.Add(RequestId);
+	Pending.RowName = RowName;
+	Pending.Data = PetData;
+	Pending.World = World;
+	Pending.Controller = OwnerPawn->GetController();
+	Pending.PetClass = DefaultPetClass.Get();
+	Pending.Completion = MoveTemp(OnComplete);
+
+	const TWeakObjectPtr<UPetManagerComponent> WeakThis(this);
+	Pending.PetDataHandle = UAssetManager::GetStreamableManager().RequestAsyncLoad(PetData.ToSoftObjectPath(),
+		FStreamableDelegate::CreateLambda([WeakThis, RequestId]()
+		{
+			UPetManagerComponent* Manager = WeakThis.Get();
+			FPendingPetSpawn* Request = Manager ? Manager->PendingPetSpawns.Find(RequestId) : nullptr;
+			if (!Request)
+			{
+				return;
+			}
+			const UPetBaseDataAsset* Data = Request->Data.Get();
+			UWorld* CallbackWorld = Manager->GetWorld();
+			UGameInstance* GI = CallbackWorld ? CallbackWorld->GetGameInstance() : nullptr;
+			UItemPoolSubsystem* Items = GI ? GI->GetSubsystem<UItemPoolSubsystem>() : nullptr;
+			const FWeaponItemDataRow* Row = Items && Data ? Items->GetWeaponItemDataRowByID(Data->StartWeaponID) : nullptr;
+			if (Manager->bEndingPlay || !CallbackWorld || CallbackWorld->bIsTearingDown || !Row)
+			{
+				Manager->CompletePendingPetSpawn(RequestId, nullptr);
+				return;
+			}
+			Request->WeaponRow = Data->StartWeaponID;
+			Request->WeaponWork = FWeaponEffectAssetPreloader::Request(Row->WeaponItemDataAsset.ToSoftObjectPath(),
+				{Data->PetMesh.ToSoftObjectPath(), Data->BehaviorTree.ToSoftObjectPath()},
+				[WeakThis, RequestId](TSharedPtr<const FWeaponEffectAssetLease> Lease, FString)
+				{
+					if (UPetManagerComponent* Active = WeakThis.Get())
+					{
+						Active->CompletePendingPetSpawn(RequestId, MoveTemp(Lease));
+					}
+				});
+		}), FStreamableManager::DefaultAsyncLoadPriority, false, true);
+	if (!Pending.PetDataHandle)
+	{
+		PendingPetSpawns.Remove(RequestId);
+		return {};
+	}
+	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P07][M01][C2] 시작 Pet 준비 요청 요청=%s 행=%s DA=%s"),
+		*RequestId.ToString(), *RowName.ToString(), *PetData.ToString());
+	Pending.PetDataHandle->StartStalledHandle();
+	return RequestId;
+}
+
+void UPetManagerComponent::CompletePendingPetSpawn(FGuid RequestId, TSharedPtr<const FWeaponEffectAssetLease> Lease)
+{
+	FPendingPetSpawn* Pending = PendingPetSpawns.Find(RequestId);
+	if (!Pending)
+	{
+		return;
+	}
+	FPendingPetSpawn Request = MoveTemp(*Pending);
+	PendingPetSpawns.Remove(RequestId);
+
+	APawn* OwnerPawn = Cast<APawn>(GetOwner());
+	UWorld* World = GetWorld();
+	UPetBaseDataAsset* Data = Request.Data.Get();
+	UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+	UItemPoolSubsystem* Items = GI ? GI->GetSubsystem<UItemPoolSubsystem>() : nullptr;
+	const FWeaponItemDataRow* Row = Items && Data ? Items->GetWeaponItemDataRowByID(Data->StartWeaponID) : nullptr;
+	const bool bReady = Lease && !bEndingPlay && World && Request.World.Get() == World && !World->bIsTearingDown
+		&& IsValid(OwnerPawn) && !OwnerPawn->IsActorBeingDestroyed() && OwnerPawn->HasAuthority()
+		&& Request.Controller == TWeakObjectPtr<AController>(OwnerPawn->GetController())
+		&& Request.PetClass.Get() == DefaultPetClass.Get() && Data && Row && Request.WeaponRow == Data->StartWeaponID
+		&& Row->WeaponItemDataAsset.ToSoftObjectPath() == Lease->GetWeaponPath() && Data->PetMesh.Get() && Data->BehaviorTree.Get();
+
+	APetCompanionCharacter* Pet = bReady ? SpawnPreparedPet(Request.RowName, Data, Lease) : nullptr;
+	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P07][M01][C2] 시작 Pet 준비 결과 요청=%s 행=%s 무기=%s 참조=%p 재검증=%d 등록=%d"),
+		*RequestId.ToString(), *Request.RowName.ToString(), *Request.WeaponRow.ToString(), Lease.Get(), bReady, IsValid(Pet));
+	Request.Completion(RequestId, Pet);
+}
+
+APetCompanionCharacter* UPetManagerComponent::SpawnPreparedPet(FName RowName, UPetBaseDataAsset* LoadedPetData,
+	TSharedPtr<const FWeaponEffectAssetLease> Lease)
+{
+	UWorld* World = GetWorld();
+	APawn* OwnerPawn = Cast<APawn>(GetOwner());
+	if (bEndingPlay || !World || World->bIsTearingDown || !IsValid(OwnerPawn) || OwnerPawn->IsActorBeingDestroyed()
+		|| !OwnerPawn->HasAuthority() || !IsValid(LoadedPetData) || !DefaultPetClass || DefaultPetClass->HasAnyClassFlags(CLASS_Abstract))
+	{
+		return nullptr;
+	}
+
 	const FGuid InstanceId = FGuid::NewGuid();
 	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] 스폰 요청 GUID=%s 행=%s DA=%s Owner=%s World=%s"),
 		*InstanceId.ToString(), *RowName.ToString(), *GetPathNameSafe(LoadedPetData), *OwnerPawn->GetName(), *World->GetName());
@@ -63,7 +172,7 @@ APetCompanionCharacter* UPetManagerComponent::SpawnAndAddPet(FName RowName, TSof
 		return nullptr;
 	}
 
-	if (!NewPet->TryInitializePet(RowName, LoadedPetData, OwnerPawn, InstanceId))
+	if (!NewPet->TryInitializePet(RowName, LoadedPetData, OwnerPawn, InstanceId, MoveTemp(Lease)))
 	{
 		NewPet->Destroy();
 		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] 준비 실패 회수 GUID=%s Added=0"), *InstanceId.ToString());
@@ -139,6 +248,19 @@ void UPetManagerComponent::HandlePetDestroyed(AActor* DestroyedActor)
 void UPetManagerComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bEndingPlay = true;
+	for (auto& Entry : PendingPetSpawns)
+	{
+		FPendingPetSpawn& Request = Entry.Value;
+		if (Request.PetDataHandle && Request.PetDataHandle->IsLoadingInProgress())
+		{
+			Request.PetDataHandle->CancelHandle();
+		}
+		if (Request.WeaponWork)
+		{
+			Request.WeaponWork->Cancel();
+		}
+	}
+	PendingPetSpawns.Reset();
 	const TArray<TObjectPtr<APetCompanionCharacter>> PetsToDestroy = PetList;
 	PetList.Reset();
 	for (APetCompanionCharacter* Pet : PetsToDestroy)
@@ -203,6 +325,26 @@ bool UPetManagerComponent::TryGiveItemToPet(APetCompanionCharacter* TargetPet, F
 	return true;
 }
 
+
+bool UPetManagerComponent::TryGivePreparedWeaponToPet(APetCompanionCharacter* TargetPet, FName RowName, const FGuid& RequestId)
+{
+	if (bEndingPlay || !IsValid(TargetPet) || TargetPet->IsActorBeingDestroyed() || !PetList.Contains(TargetPet) || !TargetPet->GetItemComponent())
+	{
+		return false;
+	}
+	FGuid InstanceId;
+	if (!TargetPet->GetItemComponent()->TryCommitPreparedWeapon(RowName, RequestId, InstanceId))
+	{
+		return false;
+	}
+	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P07][M01][C2] 준비 무기 지급 완료 요청=%s Pet=%s 행=%s 아이템=%s"),
+		*RequestId.ToString(), *GetNameSafe(TargetPet), *RowName.ToString(), *InstanceId.ToString());
+	if (IsValid(TargetPet) && !TargetPet->IsActorBeingDestroyed() && PetList.Contains(TargetPet))
+	{
+		OnPetItemReceived.Broadcast(TargetPet);
+	}
+	return true;
+}
 
 void UPetManagerComponent::RemoveItemFromPet(APetCompanionCharacter* TargetPet, const FGuid& InstanceId)
 {

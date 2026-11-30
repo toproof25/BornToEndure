@@ -78,7 +78,8 @@ void APetCompanionCharacter::InitializeFromDataAsset(FName RowName, UPetBaseData
 	}
 }
 
-bool APetCompanionCharacter::TryInitializePet(FName RowName, UPetBaseDataAsset* Data, APawn* InFollowPawn, const FGuid& InstanceId)
+bool APetCompanionCharacter::TryInitializePet(FName RowName, UPetBaseDataAsset* Data, APawn* InFollowPawn, const FGuid& InstanceId,
+	TSharedPtr<const FWeaponEffectAssetLease> Lease)
 {
 	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P01][TryInitializePet] 준비 요청 Pet=%s GUID=%s 행=%s DA=%s Owner=%s World=%s"),
 		*GetName(), *InstanceId.ToString(), *RowName.ToString(), *GetPathNameSafe(Data), *GetNameSafe(InFollowPawn), *GetNameSafe(GetWorld()));
@@ -108,8 +109,8 @@ bool APetCompanionCharacter::TryInitializePet(FName RowName, UPetBaseDataAsset* 
 		return false;
 	}
 
-	USkeletalMesh* LoadedPetMesh = Data->PetMesh.LoadSynchronous();
-	UBehaviorTree* Tree = Data->BehaviorTree.LoadSynchronous();
+	USkeletalMesh* LoadedPetMesh = Lease ? Data->PetMesh.Get() : Data->PetMesh.LoadSynchronous();
+	UBehaviorTree* Tree = Lease ? Data->BehaviorTree.Get() : Data->BehaviorTree.LoadSynchronous();
 	if (!LoadedPetMesh || !Tree || !Tree->BlackboardAsset || !Items->GetWeaponItemDataRowByID(Data->StartWeaponID))
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[APetCompanionCharacter] [P01][TryInitializePet] 준비 실패 Pet=%s Mesh=%s BT=%s 시작무기=%s"),
@@ -121,7 +122,10 @@ bool APetCompanionCharacter::TryInitializePet(FName RowName, UPetBaseDataAsset* 
 	PetStatComp->InitializeBaseStats(Data->BaseStats);
 	GetMesh()->SetSkeletalMesh(LoadedPetMesh);
 	GetCharacterMovement()->MaxWalkSpeed = PetStatComp->GetFinalStat(EPetStatType::MoveSpeed);
-	if (!PetItemComp->TryAddStarterWeapon(FItemDataHandle(EItemType::Weapon, Data->StartWeaponID)))
+	const bool bStarterEquipped = Lease
+		? PetItemComp->TryAddPreparedStarterWeapon(Data->StartWeaponID, MoveTemp(Lease))
+		: PetItemComp->TryAddStarterWeapon(FItemDataHandle(EItemType::Weapon, Data->StartWeaponID));
+	if (!bStarterEquipped)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[APetCompanionCharacter] [P01][TryInitializePet] 준비 실패 Pet=%s 사유=시작 무기"), *GetName());
 		return false;

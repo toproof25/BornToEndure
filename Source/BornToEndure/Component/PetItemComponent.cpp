@@ -3,6 +3,8 @@
  * @brief Pet의 소유 아이템과 아이템이 부여하는 스탯 및 시너지를 관리합니다.
  */
 #include "Component/PetItemComponent.h"
+#include "Async/Async.h"
+#include "Combat/WeaponEffectAssetPreloader.h"
 #include "Component/PetStatComponent.h"
 #include "Data/PetItemDataAsset.h"
 #include "Data/PetSynergyDataAsset.h"
@@ -50,7 +52,140 @@ void UPetItemComponent::RebuildOwnedItems()
 	}
 }
 
+FGuid UPetItemComponent::RequestWeaponPreparation(FName RowName, TFunction<void(FGuid, bool)> OnComplete)
+{
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	UWorld* World = GetWorld();
+	UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+	UItemPoolSubsystem* Items = GI ? GI->GetSubsystem<UItemPoolSubsystem>() : nullptr;
+	const FWeaponItemDataRow* Row = Items ? Items->GetWeaponItemDataRowByID(RowName) : nullptr;
+	if (!IsValid(Pet) || !Pet->IsPetReady() || !Pet->HasAuthority() || !World || World->bIsTearingDown
+		|| bItemMutationInProgress || !Row || Row->WeaponItemDataAsset.IsNull() || !OnComplete)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[UPetItemComponent] [P07][M01][C2] 준비 요청 거부 Pet=%s 행=%s"),
+			*GetNameSafe(Pet), *RowName.ToString());
+		return {};
+	}
+
+	// 새 요청이 이전 요청을 대체
+	if (PendingWeaponPreparation)
+	{
+		CancelWeaponPreparation(PendingWeaponPreparation->RequestId);
+	}
+	FPendingWeaponPreparation& Pending = PendingWeaponPreparation.Emplace();
+	const FGuid RequestId = FGuid::NewGuid();
+	Pending.RequestId = RequestId;
+	Pending.PetInstanceId = Pet->GetPetInstanceId();
+	Pending.RowName = RowName;
+	Pending.WeaponPath = Row->WeaponItemDataAsset.ToSoftObjectPath();
+	Pending.World = World;
+	Pending.Completion = MoveTemp(OnComplete);
+	const TWeakObjectPtr<UPetItemComponent> WeakThis(this);
+	Pending.Work = FWeaponEffectAssetPreloader::Request(Pending.WeaponPath, {},
+		[WeakThis, RequestId](TSharedPtr<const FWeaponEffectAssetLease> Lease, FString Error)
+		{
+			if (UPetItemComponent* Item = WeakThis.Get())
+			{
+				Item->OnWeaponPreparationCompleted(RequestId, MoveTemp(Lease), MoveTemp(Error));
+			}
+		});
+	UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P07][M01][C2] 지급 준비 요청 요청=%s Pet=%s 행=%s DA=%s"),
+		*RequestId.ToString(), *Pending.PetInstanceId.ToString(), *RowName.ToString(), *Pending.WeaponPath.ToString());
+	return RequestId;
+}
+
+void UPetItemComponent::CancelWeaponPreparation(const FGuid& RequestId)
+{
+	if (!PendingWeaponPreparation || PendingWeaponPreparation->RequestId != RequestId)
+	{
+		return;
+	}
+	FPendingWeaponPreparation Cancelled = MoveTemp(PendingWeaponPreparation.GetValue());
+	PendingWeaponPreparation.Reset();
+	if (Cancelled.Work)
+	{
+		Cancelled.Work->Cancel();
+	}
+	UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P07][M01][C2] 지급 준비 취소 요청=%s Pet=%s 행=%s"),
+		*Cancelled.RequestId.ToString(), *Cancelled.PetInstanceId.ToString(), *Cancelled.RowName.ToString());
+	if (Cancelled.Completion)
+	{
+		AsyncTask(ENamedThreads::GameThread, [Id = Cancelled.RequestId, Done = MoveTemp(Cancelled.Completion)]() mutable
+		{
+			Done(Id, false);
+		});
+	}
+}
+
+bool UPetItemComponent::CanCommitWeaponPreparation(FName RowName, const FGuid& RequestId) const
+{
+	if (!PendingWeaponPreparation || !RequestId.IsValid() || PendingWeaponPreparation->RequestId != RequestId
+		|| PendingWeaponPreparation->RowName != RowName || !PendingWeaponPreparation->Lease || bItemMutationInProgress)
+	{
+		return false;
+	}
+	const FPendingWeaponPreparation& Pending = PendingWeaponPreparation.GetValue();
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	UWorld* World = GetWorld();
+	UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+	UItemPoolSubsystem* Items = GI ? GI->GetSubsystem<UItemPoolSubsystem>() : nullptr;
+	const FWeaponItemDataRow* Row = Items ? Items->GetWeaponItemDataRowByID(RowName) : nullptr;
+	return IsValid(Pet) && Pet->IsPetReady() && Pet->HasAuthority() && Pet->GetPetInstanceId() == Pending.PetInstanceId
+		&& World && Pending.World.Get() == World && !World->bIsTearingDown && Row
+		&& Row->WeaponItemDataAsset.ToSoftObjectPath() == Pending.WeaponPath
+		&& Pending.Lease->GetWeaponPath() == Pending.WeaponPath && IsValid(Pending.Lease->GetWeapon());
+}
+
+void UPetItemComponent::OnWeaponPreparationCompleted(
+	FGuid RequestId, TSharedPtr<const FWeaponEffectAssetLease> Lease, FString Error)
+{
+	if (!PendingWeaponPreparation || PendingWeaponPreparation->RequestId != RequestId)
+	{
+		return;
+	}
+	FPendingWeaponPreparation& Pending = PendingWeaponPreparation.GetValue();
+	Pending.Work.Reset();
+	Pending.Lease = MoveTemp(Lease);
+	const bool bReady = CanCommitWeaponPreparation(Pending.RowName, RequestId);
+	TFunction<void(FGuid, bool)> Done = MoveTemp(Pending.Completion);
+	UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P07][M01][C2] 지급 준비 재검증 요청=%s Pet=%s 행=%s 참조=%p 성공=%d 사유=%s"),
+		*RequestId.ToString(), *Pending.PetInstanceId.ToString(), *Pending.RowName.ToString(), Pending.Lease.Get(), bReady, *Error);
+	if (!bReady)
+	{
+		PendingWeaponPreparation.Reset();
+	}
+	Done(RequestId, bReady);
+}
+
+bool UPetItemComponent::TryCommitPreparedWeapon(FName RowName, const FGuid& RequestId, FGuid& OutInstanceId)
+{
+	OutInstanceId.Invalidate();
+	if (!CanCommitWeaponPreparation(RowName, RequestId))
+	{
+		CancelWeaponPreparation(RequestId);
+		return false;
+	}
+	const TSharedPtr<const FWeaponEffectAssetLease> Lease = MoveTemp(PendingWeaponPreparation->Lease);
+	PendingWeaponPreparation.Reset();
+	const bool bCommitted = TryAddItemInternal({EItemType::Weapon, RowName}, OutInstanceId, Lease);
+	UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P07][M01][C2] 준비 지급 결과 요청=%s 행=%s 참조=%p 아이템=%s 성공=%d"),
+		*RequestId.ToString(), *RowName.ToString(), Lease.Get(), *OutInstanceId.ToString(), bCommitted);
+	return bCommitted;
+}
+
+bool UPetItemComponent::TryAddPreparedStarterWeapon(FName RowName, TSharedPtr<const FWeaponEffectAssetLease> Lease)
+{
+	FGuid InstanceId;
+	return Lease && TryAddItemInternal({EItemType::Weapon, RowName}, InstanceId, MoveTemp(Lease));
+}
+
 bool UPetItemComponent::TryAddItem(FItemDataHandle ItemData, FGuid& OutInstanceId)
+{
+	return TryAddItemInternal(ItemData, OutInstanceId, nullptr);
+}
+
+bool UPetItemComponent::TryAddItemInternal(FItemDataHandle ItemData, FGuid& OutInstanceId,
+	TSharedPtr<const FWeaponEffectAssetLease> Lease)
 {
 	OutInstanceId.Invalidate();
 	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
@@ -99,13 +234,14 @@ bool UPetItemComponent::TryAddItem(FItemDataHandle ItemData, FGuid& OutInstanceI
 		{
 			return false;
 		}
-		UPetWeaponItemDataAsset* Data = Row->WeaponItemDataAsset.LoadSynchronous();
-		if (!IsValid(Data))
+		const UPetWeaponItemDataAsset* Data = Lease ? Lease->GetWeapon() : Row->WeaponItemDataAsset.LoadSynchronous();
+		if (!IsValid(Data) || (Lease && Lease->GetWeaponPath() != Row->WeaponItemDataAsset.ToSoftObjectPath())
+			|| (!Lease && (!Data->OnHitEffects.IsEmpty() || !Data->EventEffects.IsEmpty())))
 		{
 			return false;
 		}
 		NewInstance.SynergyTags = Data->SynergyTags;
-		Candidate = Combat->PrepareWeapon(*Row);
+		Candidate = Combat->PrepareWeapon(*Row, Lease);
 		if (!IsValid(Candidate))
 		{
 			return false;
@@ -145,6 +281,10 @@ bool UPetItemComponent::TryAddItem(FItemDataHandle ItemData, FGuid& OutInstanceI
 			RebuildOwnedItems();
 			if (Candidate)
 			{
+				if (PendingWeaponPreparation)
+				{
+					CancelWeaponPreparation(PendingWeaponPreparation->RequestId);
+				}
 				Combat->CommitPreparedWeapon(Candidate);
 			}
 		});
@@ -207,6 +347,10 @@ bool UPetItemComponent::TryRemoveItem(const FGuid& InstanceId)
 			RebuildOwnedItems();
 			if (bWeapon)
 			{
+				if (PendingWeaponPreparation)
+				{
+					CancelWeaponPreparation(PendingWeaponPreparation->RequestId);
+				}
 				Pet->GetCombatComponent()->UnequipWeapon();
 			}
 		});
@@ -686,6 +830,11 @@ void UPetItemComponent::RetrySynergyRebuild(uint32 Revision)
 
 void UPetItemComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (PendingWeaponPreparation)
+	{
+		CancelWeaponPreparation(PendingWeaponPreparation->RequestId);
+	}
+
 	// 이전 콜백 및 Pet 전용 예약 해제
 	++SynergyLoadRevision;
 	bSynergyDataReady = false;

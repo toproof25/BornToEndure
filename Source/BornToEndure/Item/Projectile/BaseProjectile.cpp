@@ -15,7 +15,7 @@
 #include "UObject/PrimaryAssetId.h"
 #include "Component/PetCombatComponent.h"
 #include "Data/CombatTypes.h"
-#include "Data/CombatDamageEvent.h"
+#include "Combat/CombatHitResolver.h"
 #include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Character/Player/PlayerCharacter.h"
@@ -181,8 +181,25 @@ void ABaseProjectile::DeactivateActor_Implementation()
 	UE_LOG(LogBaseProjectile, Verbose, TEXT("[ABaseProjectile] [P03][DeactivateActor] 반환 완료 탄=%s 세대=%u"), *GetName(), ActivationGeneration);
 }
 
+void ABaseProjectile::AppendImpactEffectAssetIds(TArray<FPrimaryAssetId>& OutIds) const
+{
+	if (HitSoundId.IsValid())
+	{
+		OutIds.Emplace(FPrimaryAssetType(TEXT("SoundDataAsset")), HitSoundId.PrimaryAssetName);
+	}
+	if (HitNiagaraId.IsValid())
+	{
+		OutIds.Emplace(FPrimaryAssetType(TEXT("NiagaraDataAsset")), HitNiagaraId.PrimaryAssetName);
+	}
+}
+
 void ABaseProjectile::ResetProjectileContext()
 {
+	if (CurrentAttackInfo.AssetLease)
+	{
+		UE_LOG(LogBaseProjectile, Verbose, TEXT("[ABaseProjectile] [P07][M01][C3] 탄 리소스 참조 정리 탄=%s 참조=%p"),
+			*GetName(), CurrentAttackInfo.AssetLease.Get());
+	}
 	CurrentAttackInfo = FPetAttackInfo();
 	ProjectileDamage = 0.f;
 	TargetActor = nullptr;
@@ -219,28 +236,39 @@ void ABaseProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* Othe
 		|| OtherActor->IsA<APetCompanionCharacter>() || OtherActor->IsA<APlayerCharacter>()) { return; }
 	bImpactHandled = true;
 	const uint32 ImpactGeneration = ActivationGeneration;
-	FPetAttackInfo Snapshot = CurrentAttackInfo;
 	const FVector ImpactLocation = GetActorLocation();
-	float Applied = 0.f;
+	// 콜백 중 풀 반환에 대비한 스펙과 실행 상태 확보
+	const FCombatAttackSpec AttackSpec = MoveTemp(CurrentAttackInfo.AttackSpec);
+	const TSharedPtr<FRootAttackRuntimeState> RuntimeState = MoveTemp(CurrentAttackInfo.RuntimeState);
+	const TSharedPtr<const FWeaponEffectAssetLease> AssetLease = MoveTemp(CurrentAttackInfo.AssetLease);
+	if (AssetLease)
+	{
+		UE_LOG(LogBaseProjectile, Verbose, TEXT("[ABaseProjectile] [P07][M01][C3] 명중 처리 리소스 보유 루트=%s 탄=%s 참조=%p"),
+			*AttackSpec.RootAttackId.ToString(), *GetName(), AssetLease.Get());
+	}
+	CurrentAttackInfo.AttackSpec.AttackInstanceId = AttackSpec.AttackInstanceId;
+	const int32 StatusEffectCount = AttackSpec.DamageContext.StatusEffects.Num();
+	FCombatHitResult Result;
+
+	// 충돌 대상의 활성화 세대와 발사 시점 문맥 전달
 	if (ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(OtherActor))
 	{
-		if (Snapshot.DamageContext.Target.Actor.Get() != Enemy)
-		{
-			Snapshot.DamageContext.Target = FCombatTargetRef::Capture(Enemy);
-		}
-		if (Snapshot.DamageContext.Target.IsCurrent())
-		{
-			FCombatDamageEvent Event(Snapshot.DamageContext);
-			Event.DamageTypeClass = DamageType.Get() ? DamageType.Get() : UDamageType::StaticClass();
-			Applied = Enemy->TakeDamage(Snapshot.FinalDamage, Event, Snapshot.DamageContext.SourceController.Get(), this);
-		}
+		const FCombatTargetRef& AimedTarget = AttackSpec.DamageContext.Target;
+		FCombatHitRequest Request;
+		Request.Target = AimedTarget.Actor.Get() == Enemy ? AimedTarget : FCombatTargetRef::Capture(Enemy);
+		Request.AttackId = FGuid::NewGuid();
+		Request.DamageTypeClass = DamageType.Get();
+		Request.DamageCauser = this;
+		Result = FCombatHitResolver::ResolveHit(Request, AttackSpec, RuntimeState.Get());
 	}
-	UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P03][OnProjectileHit] 명중 처리 탄=%s 세대=%u 공격=%s 대상=%s 적용=%.2f"),
-		*GetName(), ImpactGeneration, *Snapshot.DamageContext.AttackId.ToString(), *GetNameSafe(OtherActor), Applied);
-	if (!Snapshot.DamageContext.StatusEffects.IsEmpty())
+
+	UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P07][M01] 탄 명중 결과 탄=%s 탄세대=%u 루트=%s 공격인스턴스=%s 타격=%s 대상=%s 대상세대=%u 유효명중=%d 적용=%.2f 처치=%d"),
+		*GetName(), ImpactGeneration, *AttackSpec.RootAttackId.ToString(), *AttackSpec.AttackInstanceId.ToString(),
+		*Result.AttackId.ToString(), *GetNameSafe(OtherActor), Result.Target.ActivationGeneration, Result.bAcceptedHit, Result.AppliedDamage, Result.bKilled);
+	if (StatusEffectCount > 0)
 	{
-		UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P05][OnProjectileHit] 효과가 설정된 탄 명중 탄=%s 공격=%s 대상=%s 효과수=%d 적용=%.2f"),
-			*GetName(), *Snapshot.DamageContext.AttackId.ToString(), *GetNameSafe(OtherActor), Snapshot.DamageContext.StatusEffects.Num(), Applied);
+		UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P07][M01] 기존 명중 효과가 설정된 탄 탄=%s 타격=%s 대상=%s 효과수=%d 적용=%.2f"),
+			*GetName(), *Result.AttackId.ToString(), *GetNameSafe(OtherActor), StatusEffectCount, Result.AppliedDamage);
 	}
 	if (IsActorBeingDestroyed() || !bProjectileActive || ActivationGeneration != ImpactGeneration)
 	{
@@ -274,22 +302,30 @@ void ABaseProjectile::FireProjectile(const FProjectileData& ProjectileData, cons
 
 bool ABaseProjectile::TryFireProjectile(const FProjectileData& ProjectileData, const FPetAttackInfo& AttackInfo, const FVector& Direction)
 {
-	if (!bProjectileActive || !bImpactHandled || IsActorBeingDestroyed() || CurrentAttackInfo.DamageContext.AttackId.IsValid() || !AttackInfo.DamageContext.AttackId.IsValid()
-		|| !AttackInfo.DamageContext.Target.IsCurrent() || !FMath::IsFinite(AttackInfo.FinalDamage) || AttackInfo.FinalDamage <= 0.f
+	const FCombatAttackSpec& AttackSpec = AttackInfo.AttackSpec;
+	const float Damage = AttackSpec.DamageBeforeTargetModifiers;
+	if (!bProjectileActive || !bImpactHandled || IsActorBeingDestroyed() || CurrentAttackInfo.AttackSpec.AttackInstanceId.IsValid()
+		|| !AttackSpec.RootAttackId.IsValid() || !AttackSpec.DamageContext.Target.IsCurrent() || !FMath::IsFinite(Damage) || Damage <= 0.f
 		|| Direction.ContainsNaN() || Direction.IsNearlyZero() || !FMath::IsFinite(ProjectileData.ProjectileSpeed) || ProjectileData.ProjectileSpeed <= 0.f
 		|| !FMath::IsFinite(ProjectileData.ProjectileSize) || ProjectileData.ProjectileSize <= 0.f
 		|| !FMath::IsFinite(ProjectileLifespan) || ProjectileLifespan <= 0.f)
 	{
-		UE_LOG(LogBaseProjectile, Warning, TEXT("[ABaseProjectile] [P03][TryFireProjectile] 발사 입력 거부 탄=%s"), *GetName());
+		UE_LOG(LogBaseProjectile, Warning, TEXT("[ABaseProjectile] [P07][M01] 발사 입력 거부 탄=%s 루트=%s"),
+			*GetName(), *AttackSpec.RootAttackId.ToString());
 		return false;
 	}
+	// 발사체별 공격 인스턴스 확정 및 콜백 전 로그 입력 보존
+	const FGuid RootAttackId = AttackSpec.RootAttackId;
+	const FGuid AttackInstanceId = FGuid::NewGuid();
+	const FGameplayTag Element = AttackInfo.ElementTag;
 	CurrentAttackInfo = AttackInfo;
-	ProjectileDamage = AttackInfo.FinalDamage;
+	CurrentAttackInfo.AttackSpec.AttackInstanceId = AttackInstanceId;
+	ProjectileDamage = Damage;
 	bImpactHandled = false;
 	const uint32 FireGeneration = ActivationGeneration;
 	ProjectileMovementComp->SetUpdatedComponent(SphereComp);
 	ProjectileMovementComp->Velocity = Direction.GetSafeNormal() * ProjectileData.ProjectileSpeed;
-	if (AActor* Source = AttackInfo.DamageContext.SourceActor.Get())
+	if (AActor* Source = AttackSpec.DamageContext.SourceActor.Get())
 	{
 		SphereComp->IgnoreActorWhenMoving(Source, true);
 		if (Source->GetOwner())
@@ -309,7 +345,7 @@ bool ABaseProjectile::TryFireProjectile(const FProjectileData& ProjectileData, c
 	NiagaraComp->ResetSystem();
 	NiagaraComp->Activate();
 	AudioComp->Play();
-	UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P03][TryFireProjectile] 발사 완료 탄=%s 세대=%u 공격=%s 속성=%s 피해=%.2f"),
-		*GetName(), FireGeneration, *AttackInfo.DamageContext.AttackId.ToString(), *AttackInfo.ElementTag.ToString(), AttackInfo.FinalDamage);
+	UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P07][M01] 발사 완료 탄=%s 탄세대=%u 루트=%s 공격인스턴스=%s 속성=%s 피해=%.2f"),
+		*GetName(), FireGeneration, *RootAttackId.ToString(), *AttackInstanceId.ToString(), *Element.ToString(), Damage);
 	return true;
 }

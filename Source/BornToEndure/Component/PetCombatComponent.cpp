@@ -3,6 +3,8 @@
  * @brief Pet의 무기를 장착하고 공격 대상과 발사 주기를 관리합니다.
  */
 #include "Component/PetCombatComponent.h"
+#include "Combat/RootAttackRuntimeState.h"
+#include "Combat/WeaponEffectAssetPreloader.h"
 
 #include "Subsystem/EffectSubsystem.h"
 #include "Subsystem/ObjectPoolSubsystem.h"
@@ -97,13 +99,20 @@ bool UPetCombatComponent::TryInitializeDefaultWeapon(const FWeaponItemDataRow& W
 	return DefaultWeaponClassTest == Candidate;
 }
 
-ABaseWeapon* UPetCombatComponent::PrepareWeapon(const FWeaponItemDataRow& Row)
+ABaseWeapon* UPetCombatComponent::PrepareWeapon(const FWeaponItemDataRow& Row,
+	TSharedPtr<const FWeaponEffectAssetLease> Lease)
 {
 	if (bShuttingDown || IsValid(PreparedWeapon) || !GetWorld() || !IsValid(GetOwner()) || GetOwner()->IsActorBeingDestroyed())
 	{
 		return nullptr;
 	}
-	UPetWeaponItemDataAsset* Data = Row.WeaponItemDataAsset.LoadSynchronous();
+	const UPetWeaponItemDataAsset* Data = Lease
+		? Lease->GetWeapon()
+		: Row.WeaponItemDataAsset.LoadSynchronous();
+	if (Lease && Lease->GetWeaponPath() != Row.WeaponItemDataAsset.ToSoftObjectPath())
+	{
+		return nullptr;
+	}
 	if (!IsValid(Data) || !Data->WeaponClass || Data->WeaponClass->HasAnyClassFlags(CLASS_Abstract))
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[UPetCombatComponent] [P02][PrepareWeapon] 데이터 거부 Pet=%s 행=%s 기존무기=%s"),
@@ -117,7 +126,7 @@ ABaseWeapon* UPetCombatComponent::PrepareWeapon(const FWeaponItemDataRow& Row)
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	ABaseWeapon* Candidate = GetWorld()->SpawnActor<ABaseWeapon>(Data->WeaponClass, FTransform::Identity, Params);
 	PreparedWeapon = Candidate;
-	if (!IsValid(Candidate) || !Candidate->TryInitializeWeapon(*Data) || !IsValid(Candidate)
+	if (!IsValid(Candidate) || !(Lease ? Candidate->TryInitializePreparedWeapon(Lease) : Candidate->TryInitializeWeapon(*Data)) || !IsValid(Candidate)
 		|| Candidate->IsActorBeingDestroyed() || !IsValid(GetOwner()) || GetOwner()->IsActorBeingDestroyed()
 		|| !Candidate->AttachToActor(GetOwner(), FAttachmentTransformRules::KeepRelativeTransform))
 	{
@@ -138,7 +147,8 @@ ABaseWeapon* UPetCombatComponent::PrepareWeapon(const FWeaponItemDataRow& Row)
 void UPetCombatComponent::CommitPreparedWeapon(ABaseWeapon* PreparedWeaponActor)
 {
 	if (bShuttingDown || !IsValid(PreparedWeaponActor) || PreparedWeaponActor->IsActorBeingDestroyed()
-		|| PreparedWeapon != PreparedWeaponActor)
+		|| PreparedWeapon != PreparedWeaponActor || !IsValid(GetOwner()) || GetOwner()->IsActorBeingDestroyed()
+		|| PreparedWeaponActor->GetOwner() != GetOwner())
 	{
 		return;
 	}
@@ -413,20 +423,49 @@ FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
 	{
 		return Info;
 	}
-	Info.DamageContext.AttackId = FGuid::NewGuid();
-	Info.DamageContext.SourceActor = GetOwner();
-	Info.DamageContext.SourceController = Pet->GetController();
-	Info.DamageContext.SourcePetRowName = Pet->GetPetRowName();
-	Info.DamageContext.SourcePetInstanceId = Pet->GetPetInstanceId();
-	Info.DamageContext.Element = DefaultWeaponClassTest->GetAttackElement();
-	Info.DamageContext.StatusEffects = DefaultWeaponClassTest->GetOnDamageStatusEffects();
-	if (!Info.DamageContext.StatusEffects.IsEmpty())
+	// 기본 공격의 계보·발동 범위와 발사 시점 피해 문맥 고정
+	FCombatAttackSpec& AttackSpec = Info.AttackSpec;
+	AttackSpec.RootAttackId = FGuid::NewGuid();
+	AttackSpec.ProcAttackScopeId = AttackSpec.RootAttackId;
+	AttackSpec.CascadeId = FGuid::NewGuid();
+
+	FCombatDamageContext& DamageContext = AttackSpec.DamageContext;
+	DamageContext.SourceActor = GetOwner();
+	DamageContext.SourceController = Pet->GetController();
+	DamageContext.SourcePetRowName = Pet->GetPetRowName();
+	DamageContext.SourcePetInstanceId = Pet->GetPetInstanceId();
+	DamageContext.Element = DefaultWeaponClassTest->GetAttackElement();
+	DamageContext.StatusEffects = DefaultWeaponClassTest->GetOnDamageStatusEffects();
+
+	// 준비된 장착 효과를 이번 공격에 고정
+	Info.AssetLease = DefaultWeaponClassTest->GetEffectAssetLease();
+	if (const UPetWeaponItemDataAsset* Weapon = Info.AssetLease ? Info.AssetLease->GetWeapon() : nullptr)
 	{
-		UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P05][BuildAttackInfo] 명중 효과 전달 Pet=%s 공격=%s 무기=%s 효과수=%d"),
-			*Pet->GetName(), *Info.DamageContext.AttackId.ToString(), *GetNameSafe(DefaultWeaponClassTest.Get()), Info.DamageContext.StatusEffects.Num());
+		AttackSpec.EffectOwnerId = Info.AssetLease->GetWeaponPath();
+		AttackSpec.OnHitEffects = Weapon->OnHitEffects;
+		for (const FWeaponEffectBinding& Binding : Weapon->EventEffects)
+		{
+			if (Binding.Trigger == EWeaponEffectTrigger::BeforeDamage)
+			{
+				AttackSpec.BeforeDamageEffects.Add(Binding);
+			}
+		}
+		if (!AttackSpec.OnHitEffects.IsEmpty() || !AttackSpec.BeforeDamageEffects.IsEmpty())
+		{
+			Info.RuntimeState = MakeShared<FRootAttackRuntimeState>(AttackSpec.CascadeId, FMath::Rand(), FCombatCascadeLimits());
+			Info.RuntimeState->BindWeaponCooldownState(DefaultWeaponClassTest->GetWeaponCooldownState(), GetWorld());
+		}
+		UE_LOG(LogTemp, Verbose, TEXT("[UPetCombatComponent] [P07][M01][C3] 효과 스냅샷 루트=%s DA=%s 사전=%d 명중=%d 참조=%p"),
+			*AttackSpec.RootAttackId.ToString(), *AttackSpec.EffectOwnerId.ToString(),
+			AttackSpec.BeforeDamageEffects.Num(), AttackSpec.OnHitEffects.Num(), Info.AssetLease.Get());
 	}
-	Info.DamageContext.Target = FCombatTargetRef::Capture(CurrentTarget.Get());
-	Info.ElementTag = Info.DamageContext.Element;
+	if (!DamageContext.StatusEffects.IsEmpty())
+	{
+		UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P07][M01] 기존 명중 효과 전달 Pet=%s 루트=%s 무기=%s 효과수=%d"),
+			*Pet->GetName(), *AttackSpec.RootAttackId.ToString(), *GetNameSafe(DefaultWeaponClassTest.Get()), DamageContext.StatusEffects.Num());
+	}
+	DamageContext.Target = FCombatTargetRef::Capture(CurrentTarget.Get());
+	Info.ElementTag = DamageContext.Element;
 	Info.FireDamageBonus = StatProvider->GetFinalStat(EPetStatType::FireDamageBonus);
 	Info.IceDamageBonus = StatProvider->GetFinalStat(EPetStatType::IceDamageBonus);
 	Info.WindDamageBonus = StatProvider->GetFinalStat(EPetStatType::WindDamageBonus);
@@ -457,9 +496,11 @@ FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
 	Info.bIsCritical = FMath::FRand() < FMath::Clamp(StatProvider->GetFinalStat(EPetStatType::CriticalRate), 0.f, 1.f);
 	Info.CriticalMultiplier = Info.bIsCritical ? StatProvider->GetFinalStat(EPetStatType::CriticalDamage) : 1.f;
 	const double Damage = static_cast<double>(StatProvider->GetFinalStat(EPetStatType::AttackPower)) * Info.CriticalMultiplier * (1.0 + Bonus);
-	Info.FinalDamage = FMath::IsFinite(Damage) && Damage > 0.0 && Damage <= MAX_flt ? static_cast<float>(Damage) : 0.f;
-	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P03][BuildAttackInfo] 공격 확정 Pet=%s 인스턴스=%s 공격=%s 속성=%s 피해=%.2f 치명타=%d 보너스=%.2f 대상세대=%u"),
-		*Pet->GetName(), *Info.DamageContext.SourcePetInstanceId.ToString(), *Info.DamageContext.AttackId.ToString(), *Info.ElementTag.ToString(), Info.FinalDamage, Info.bIsCritical, Bonus, Info.DamageContext.Target.ActivationGeneration);
+	AttackSpec.DamageBeforeTargetModifiers = FMath::IsFinite(Damage) && Damage > 0.0 && Damage <= MAX_flt ? static_cast<float>(Damage) : 0.f;
+	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P07][M01] 공격 확정 Pet=%s Pet인스턴스=%s 루트=%s 발동범위=%s 파생범위=%s 속성=%s 피해=%.2f 치명타=%d 보너스=%.2f 대상세대=%u"),
+		*Pet->GetName(), *DamageContext.SourcePetInstanceId.ToString(), *AttackSpec.RootAttackId.ToString(),
+		*AttackSpec.ProcAttackScopeId.ToString(), *AttackSpec.CascadeId.ToString(), *Info.ElementTag.ToString(),
+		AttackSpec.DamageBeforeTargetModifiers, Info.bIsCritical, Bonus, DamageContext.Target.ActivationGeneration);
 	return Info;
 }
 

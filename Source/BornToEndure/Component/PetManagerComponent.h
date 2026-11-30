@@ -18,6 +18,9 @@
 class APetCompanionCharacter;
 class UPetItemDataAsset;
 class UPetBaseDataAsset;
+class FWeaponEffectAssetLease;
+class FWeaponEffectAssetPreloader;
+struct FStreamableHandle;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogPetManager, Log, All);
 
@@ -52,6 +55,10 @@ public:
      */
 	UFUNCTION(BlueprintCallable, Category = "Pet")
 	APetCompanionCharacter* SpawnAndAddPet(FName RowName, TSoftObjectPtr<UPetBaseDataAsset> PetDataAsset = nullptr);
+
+	/** 준비 완료 후 현재 Owner에 Pet을 등록합니다. 무효 GUID는 요청 거부입니다. */
+	FGuid RequestSpawnAndAddPet(FName RowName, TSoftObjectPtr<UPetBaseDataAsset> PetData,
+		TFunction<void(FGuid, APetCompanionCharacter*)> OnComplete);
 
     /**
 	 * @brief Pet을 관리 목록에서 제거하고, Destroy하는 함수
@@ -102,6 +109,7 @@ public:
 
 	/** 소유 Pet에게 성공한 변경만 통지합니다. 기존 노출 함수는 이 경로에 위임합니다. */
 	bool TryGiveItemToPet(APetCompanionCharacter* TargetPet, FItemDataHandle ItemData);
+	bool TryGivePreparedWeaponToPet(APetCompanionCharacter* TargetPet, FName RowName, const FGuid& RequestId);
 	bool TryRemoveItemFromPet(APetCompanionCharacter* TargetPet, const FGuid& InstanceId);
 
     UFUNCTION(BlueprintPure, Category = "Pet")
@@ -130,6 +138,24 @@ public:
 
 private:
 	bool bEndingPlay = false;
+
+	struct FPendingPetSpawn
+	{
+		FName RowName = NAME_None;
+		FName WeaponRow = NAME_None;
+		TSoftObjectPtr<UPetBaseDataAsset> Data;
+		TWeakObjectPtr<UWorld> World;
+		TWeakObjectPtr<AController> Controller;
+		TWeakObjectPtr<UClass> PetClass;
+		TSharedPtr<FStreamableHandle> PetDataHandle;
+		TSharedPtr<FWeaponEffectAssetPreloader> WeaponWork;
+		TFunction<void(FGuid, APetCompanionCharacter*)> Completion;
+	};
+
+	TMap<FGuid, FPendingPetSpawn> PendingPetSpawns;
+	void CompletePendingPetSpawn(FGuid RequestId, TSharedPtr<const FWeaponEffectAssetLease> Lease);
+	APetCompanionCharacter* SpawnPreparedPet(FName RowName, UPetBaseDataAsset* PetData,
+		TSharedPtr<const FWeaponEffectAssetLease> Lease);
 
 	UFUNCTION()
 	void HandlePetDestroyed(AActor* DestroyedActor);

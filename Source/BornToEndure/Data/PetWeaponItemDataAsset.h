@@ -6,6 +6,7 @@
 
 #include "CoreMinimal.h"
 #include "Data/PetItemDataAsset.h"
+#include "Data/WeaponEffectTypes.h"
 #include "UObject/PrimaryAssetId.h"
 
 #include "PetWeaponItemDataAsset.generated.h"
@@ -57,6 +58,14 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data")
 	TArray<FWeaponStatusApplication> OnDamageStatusEffects;
 
+	/** 피해 전후에 평가할 효과 바인딩입니다. 기존 상태이상 목록과 함께 저장됩니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data|Effects")
+	TArray<FWeaponEffectBinding> OnHitEffects;
+
+	/** 장착, 공격 확정, 시너지 변경 시점의 바인딩입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data|Effects")
+	TArray<FWeaponEffectBinding> EventEffects;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data")
 	TSubclassOf<ABaseWeapon> WeaponClass;
 
@@ -66,6 +75,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data")
 	FWeaponPrimaryAssetIds WeaponPrimaryAssetIds;
 
+
+#if WITH_EDITOR
+	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
 
 	virtual void ApplyToComponent(UPetItemComponent* ItemComp) const override;
 	virtual void RemoveFromComponent(UPetItemComponent* ItemComp, const FGuid& InstanceId) const override;

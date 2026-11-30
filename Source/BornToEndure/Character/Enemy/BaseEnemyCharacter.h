@@ -1,6 +1,6 @@
 ﻿/**
 * @file BaseEnemyCharacter.h
-* @brief 적 캐릭터의 기본 클래스
+* @brief 풀에서 활성화되는 적의 피격과 사망 보상 계약을 정의합니다.
 * 
 * - Poolable 인터페이스 기반 활성화/비활성화
 * - DataTable 기반 스탯 초기화
@@ -70,6 +70,12 @@ public:
 	bool MarkEnemyCombatReady();
 	bool IsCombatReady() const { return bEnemyActive && bCombatDataReady && !bDeathHandled && CurrentHealth > 0.f; }
 	uint32 GetActivationGeneration() const { return ActivationGeneration; }
+
+	/** 현재 세대에서 중복 또는 재진입 없이 새 공격 ID를 수신할 수 있는지 확인합니다. */
+	bool CanAcceptCombatHit(const FCombatTargetRef& Target, const FGuid& AttackId) const;
+
+	/** 발동이 확정된 상태를 살아 있는 같은 세대에 적용합니다. */
+	bool TryApplyWeaponStatus(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context);
 
     void SetOwningSpawner(AActor* Spawner) { OwningSpawner = Spawner; }
 
@@ -170,7 +176,8 @@ private:
 
 	void DelegateBindng();
 	void DelegateUnbinding();
-	void HandleDeath(bool bGrantPetReward);
+	/** 해당 활성화 세대의 사망을 확정하고 선택적인 피격 결과에 처치를 기록합니다. */
+	void HandleDeath(bool bGrantPetReward, FCombatHitResult* CapturedResult);
 
 	/** 공격 범위 안의 유효한 Player·Pet 중 최근접 대상을 반환합니다. */
 	AActor* FindNearestAttackTarget() const;

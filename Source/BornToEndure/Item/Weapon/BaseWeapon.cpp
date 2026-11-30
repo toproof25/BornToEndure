@@ -3,6 +3,8 @@
  * @brief Pet 무기의 공통 외형과 공격 효과 데이터를 초기화합니다.
  */
 #include "Item/Weapon/BaseWeapon.h"
+#include "Combat/RootAttackRuntimeState.h"
+#include "Combat/WeaponEffectAssetPreloader.h"
 #include "Data/CombatStatusEffectDataAsset.h"
 
 #include "Subsystem/EffectSubsystem.h"
@@ -29,7 +31,8 @@ ABaseWeapon::ABaseWeapon()
 
 bool ABaseWeapon::TryInitializeWeapon(const UPetWeaponItemDataAsset& ItemData)
 {
-	if (IsActorBeingDestroyed())
+	if (IsActorBeingDestroyed() || (EffectAssetLease && EffectAssetLease->GetWeapon() != &ItemData)
+		|| (!EffectAssetLease && (!ItemData.OnHitEffects.IsEmpty() || !ItemData.EventEffects.IsEmpty())))
 	{
 		return false;
 	}
@@ -40,9 +43,30 @@ bool ABaseWeapon::TryInitializeWeapon(const UPetWeaponItemDataAsset& ItemData)
 	return bReady;
 }
 
+bool ABaseWeapon::TryInitializePreparedWeapon(TSharedPtr<const FWeaponEffectAssetLease> Lease)
+{
+	const UPetWeaponItemDataAsset* Data = Lease ? Lease->GetWeapon() : nullptr;
+	if (!IsValid(Data) || EffectAssetLease || IsActorBeingDestroyed())
+	{
+		return false;
+	}
+
+	EffectAssetLease = MoveTemp(Lease);
+	WeaponCooldownState = MakeShared<FWeaponCooldownState>();
+	if (!TryInitializeWeapon(*Data))
+	{
+		EffectAssetLease.Reset();
+		WeaponCooldownState.Reset();
+		return false;
+	}
+	UE_LOG(LogBaseWeapon, Display, TEXT("[ABaseWeapon] [P07][M01][C2] 장착 리소스 보유 무기=%s DA=%s 참조=%p"),
+		*GetName(), *Data->GetPathName(), EffectAssetLease.Get());
+	return true;
+}
+
 void ABaseWeapon::InitializeWeapon(const UPetWeaponItemDataAsset& ItemData)
 {
-	WeaponStaticMesh->SetStaticMesh(ItemData.WeaponStaticMesh.LoadSynchronous());
+	WeaponStaticMesh->SetStaticMesh(EffectAssetLease ? ItemData.WeaponStaticMesh.Get() : ItemData.WeaponStaticMesh.LoadSynchronous());
 	WeaponStaticMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	WeaponStaticMesh->SetSimulatePhysics(false);
 	WeaponStaticMesh->SetCollisionProfileName(TEXT("IgnoreAll"));
@@ -123,9 +147,9 @@ void ABaseWeapon::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	// 사용하던 사운드 애셋, 나이아가라 제거
 	if (UWorld* World = GetWorld())
 	{
-		if (UEffectSubsystem* EffectSubsystem = GetWorld()->GetSubsystem<UEffectSubsystem>())
+		if (UEffectSubsystem* EffectSubsystem = World->GetSubsystem<UEffectSubsystem>(); EffectSubsystem && !EffectAssetLease)
 		{
-			// 사용하는 Asset Unload
+			// 기존 초기화 경로의 효과 해제
 			EffectSubsystem->UnloadEffectAssets(SpawnSoundId);
 			EffectSubsystem->UnloadEffectAssets(SpawnNiagaraId);
 
@@ -134,6 +158,8 @@ void ABaseWeapon::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		}
 	}
 
+	EffectAssetLease.Reset();
+	WeaponCooldownState.Reset();
 	Super::EndPlay(EndPlayReason);
 }
 

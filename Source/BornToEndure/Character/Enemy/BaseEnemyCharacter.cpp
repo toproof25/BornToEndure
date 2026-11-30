@@ -302,18 +302,38 @@ void ABaseEnemyCharacter::DeactivateActor_Implementation()
     UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P03][DeactivateActor] 비활성화 적=%s"), *GetName());
 }
 
+bool ABaseEnemyCharacter::CanAcceptCombatHit(const FCombatTargetRef& Target, const FGuid& AttackId) const
+{
+	return !bDamageInProgress && AttackId.IsValid() && Target.Actor.Get() == this && Target.IsCurrent()
+		&& !AppliedAttackIds.Contains(AttackId);
+}
+
+bool ABaseEnemyCharacter::TryApplyWeaponStatus(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context)
+{
+	if (Context.Target.Actor.Get() != this || !Context.Target.IsCurrent() || !IsValid(StatusEffectComp))
+	{
+		return false;
+	}
+
+	// 발동 판정 결과를 기존 상태이상 처리에 전달
+	FCombatStatusApplication Application;
+	Application.EffectSpec = EffectSpec;
+	Application.Chance = 1.f;
+	return StatusEffectComp->TryApplyStatus(Application, Context, MaxHealth);
+}
+
 float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
 	if (!IsCombatReady() || !CanBeDamaged() || bDamageInProgress || !FMath::IsFinite(DamageAmount) || DamageAmount <= 0.f)
 	{
 		return 0.f;
 	}
-	const FCombatDamageContext* Context = nullptr;
-	if (DamageEvent.IsOfType(FCombatDamageEvent::ClassID))
+	const FCombatDamageEvent* CombatEvent = DamageEvent.IsOfType(FCombatDamageEvent::ClassID)
+		? &static_cast<const FCombatDamageEvent&>(DamageEvent) : nullptr;
+	const FCombatDamageContext* Context = CombatEvent ? &CombatEvent->Context : nullptr;
+	if (Context)
 	{
-		Context = &static_cast<const FCombatDamageEvent&>(DamageEvent).Context;
-		if (!Context->AttackId.IsValid() || Context->Target.Actor.Get() != this || !Context->Target.IsCurrent()
-			|| AppliedAttackIds.Contains(Context->AttackId))
+		if (!CanAcceptCombatHit(Context->Target, Context->AttackId))
 		{
 			UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P03][TakeDamage] 문맥 거부 적=%s 세대=%u 공격=%s"), *GetName(), ActivationGeneration, *Context->AttackId.ToString());
 			return 0.f;
@@ -323,6 +343,13 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 	if (Context)
 	{
 		AppliedAttackIds.Add(Context->AttackId);
+	}
+
+	// 유효 명중 기록 및 수신자 저항 반영
+	FCombatHitResult* const CapturedResult = CombatEvent ? CombatEvent->CapturedResult : nullptr;
+	if (CapturedResult)
+	{
+		CapturedResult->bAcceptedHit = true;
 	}
 	const FGameplayTag Element = Context ? Context->Element : FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Normal"));
 	const float Resolved = ResolveDamage(DamageAmount, Element);
@@ -338,6 +365,15 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 	}
 	const uint32 DamageGeneration = ActivationGeneration;
 	CurrentHealth = FMath::Max(0.f, CurrentHealth - Applied);
+
+	// 외부 피해 콜백 전에 해당 세대의 실제 피해 보존
+	if (CapturedResult)
+	{
+		CapturedResult->AppliedDamage = Applied;
+		UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P07][M01] HP 감소 기록 공격=%s 적=%s 세대=%u 적용=%.2f"),
+			*CapturedResult->AttackId.ToString(), *GetName(), DamageGeneration, Applied);
+	}
+
 	const bool bPetSource = Context && Context->SourcePetInstanceId.IsValid() && !Context->SourcePetRowName.IsNone();
 	if (bPetSource)
 	{
@@ -361,6 +397,11 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 	Super::TakeDamage(Applied, DamageEvent, EventInstigator, DamageCauser);
 	if (ActivationGeneration != DamageGeneration || IsActorBeingDestroyed())
 	{
+		if (CapturedResult)
+		{
+			UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P07][M01] 피해 콜백 후 대상 무효 공격=%s 이전세대=%u 현재세대=%u 파괴중=%d"),
+				*CapturedResult->AttackId.ToString(), DamageGeneration, ActivationGeneration, IsActorBeingDestroyed());
+		}
 		return Applied;
 	}
 	if (HitEnemySoundId.IsValid())
@@ -373,7 +414,7 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 	}
 	if (ActivationGeneration == DamageGeneration && bLethal)
 	{
-		HandleDeath(bPetSource);
+		HandleDeath(bPetSource, CapturedResult);
 	}
 	else if (Context && ActivationGeneration == DamageGeneration && IsCombatReady() && !IsActorBeingDestroyed())
 	{
@@ -426,7 +467,7 @@ void ABaseEnemyCharacter::DelegateUnbinding()
 	AttackRangeCollision->OnComponentBeginOverlap.RemoveDynamic(this, &ABaseEnemyCharacter::OnAttackBeginOverlap);
 }
 
-void ABaseEnemyCharacter::HandleDeath(bool bGrantPetReward)
+void ABaseEnemyCharacter::HandleDeath(bool bGrantPetReward, FCombatHitResult* CapturedResult)
 {
 	if (bDeathHandled || !bEnemyActive)
 	{
@@ -442,7 +483,20 @@ void ABaseEnemyCharacter::HandleDeath(bool bGrantPetReward)
 	// 충돌 해제 콜백에서도 반환·재사용될 수 있으므로 이전 사망 처리를 이어가지 않습니다.
 	if (IsActorBeingDestroyed() || ActivationGeneration != DeathGeneration)
 	{
+		if (CapturedResult)
+		{
+			UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P07][M01] 사망 확정 전 대상 무효 공격=%s 이전세대=%u 현재세대=%u 파괴중=%d"),
+				*CapturedResult->AttackId.ToString(), DeathGeneration, ActivationGeneration, IsActorBeingDestroyed());
+		}
 		return;
+	}
+
+	// 보상 방송 전에 해당 활성화 세대의 처치 확정
+	if (CapturedResult)
+	{
+		CapturedResult->bKilled = true;
+		UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P07][M01] 처치 결과 확정 공격=%s 적=%s 세대=%u"),
+			*CapturedResult->AttackId.ToString(), *GetName(), DeathGeneration);
 	}
 	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P03][HandleDeath] 사망 확정 적=%s 세대=%u Pet보상=%d"), *GetName(), DeathGeneration, bGrantPetReward);
 	if (bGrantPetReward)
