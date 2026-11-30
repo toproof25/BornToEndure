@@ -9,6 +9,7 @@
 #include "GameplayTagContainer.h"
 #include "Data/DataTableRow/ItemDataRow.h"
 #include "Data/PetWeaponItemDataAsset.h"
+#include "Data/CombatDamageEvent.h"
 #include "CombatTypes.generated.h"
 
  /**
@@ -22,6 +23,8 @@ USTRUCT()
 struct BORNTOENDURE_API FPetAttackInfo
 {
 	GENERATED_BODY()
+
+	FCombatDamageContext DamageContext;
 
 	// 최종 데미지, 크리티컬 여부, 크리티컬 배율
 	float FinalDamage = 0.f;

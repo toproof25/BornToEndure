@@ -43,6 +43,14 @@ enum class EPetStatType : uint8
     WindDamageBonus     UMETA(DisplayName = "바람 데미지 보너스"),
     PoisonDamageBonus   UMETA(DisplayName = "독 데미지 보너스"),
     BleedDamageBonus    UMETA(DisplayName = "출혈 데미지 보너스"),
+	WaterDamageBonus    UMETA(DisplayName = "물 데미지 보너스"),
+};
+
+/** Pet의 행동 가능 상태입니다. Downed는 제거와 별개입니다. */
+enum class EPetLifeState : uint8
+{
+	Alive,
+	Downed
 };
 
 /**
@@ -75,7 +83,7 @@ struct BORNTOENDURE_API FStatModifier
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
     float Value = 0.f;
 
-    // 아이템 인스턴스의 고유 ID (각 부분에서 추적하기 위해 사용)
+    // 아이템·시너지 등 효과 출처의 고유 ID. 같은 Source의 수정자는 함께 제거합니다.
     FGuid SourceId;
 };
 

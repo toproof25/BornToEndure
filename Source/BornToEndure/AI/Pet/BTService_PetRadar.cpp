@@ -1,4 +1,8 @@
-﻿#include "AI/Pet/BTService_PetRadar.h"
+﻿/**
+ * @file BTService_PetRadar.cpp
+ * @brief Pet 복귀 거리와 준비된 적 후보 및 공격 접근 위치를 갱신합니다.
+ */
+#include "AI/Pet/BTService_PetRadar.h"
 
 #include "AIController.h"
 #include "BehaviorTree/BlackboardComponent.h"
@@ -61,7 +65,7 @@ void UBTService_PetRadar::TickNode(UBehaviorTreeComponent& OwnerComp, uint8* Nod
 
     for (const TWeakObjectPtr<ABaseEnemyCharacter>& EnemyPtr : EnemyList)
     {
-        if (!EnemyPtr.IsValid()) continue;
+        if (!EnemyPtr.IsValid() || !EnemyPtr->IsCombatReady()) continue;
 
         const float DistSq = FVector::DistSquaredXY(PetLoc, EnemyPtr->GetActorLocation());
         if (DistSq < ClosestDistSq)

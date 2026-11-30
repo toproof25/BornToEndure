@@ -1,4 +1,8 @@
-﻿#pragma once
+﻿/**
+ * @file PetItemComponent.h
+ * @brief Pet 아이템 인스턴스와 스탯 수정자 및 시너지 조회 계약을 정의합니다.
+ */
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
@@ -15,8 +19,8 @@ class UPetSynergyDataAsset;
 /**
  * @brief 아이템 인스턴스를 표현하는 구조체
  * @details
- * - DataAsset 포인터와 고유 ID(를 함께 관리하여 같은 아이템이라도 각각의 아이템으로 취급
- * - 같은 아이템 DataAsset을 두 번 획득하면 InstanceId가 다르기에 독립적으로 존재한다
+ * - 지급 행 핸들·태그 snapshot·고유 ID를 보관합니다.
+ * - Stat은 독립 인스턴스이며 무기는 교체 시 이전 인스턴스 소유가 종료됩니다.
  */
 USTRUCT()
 struct FPetItemInstance
@@ -28,6 +32,10 @@ struct FPetItemInstance
 
 	FItemDataHandle ItemDataHandle;
 
+	/** 지급 시점의 행 태그입니다. P06의 시너지 집계에서 사용할 원본을 보존합니다. */
+	UPROPERTY()
+	FGameplayTagContainer SynergyTags;
+
     // 실제 아이템 데이터
     UPROPERTY()
     TObjectPtr<UPetItemDataAsset> LoadedData = nullptr;
@@ -38,7 +46,7 @@ struct FPetItemInstance
  * @brief Pet이 보유한 모든 아이템을 관리하는 컴포넌트
  * @details
  * - 아이템 추가/제거
- * - 아이템 추가/제거 시 StatComponent에 modifier 반영 (DataAsset의 Apply/Remove 호출)
+ * - 아이템 추가/제거 시 StatComponent의 Source 배치로 modifier 반영
  * - 아이템 추가마다 시너지 조건 검사
  * - 발사체 modifier 집계
  */
@@ -54,13 +62,17 @@ public:
     //virtual FWeaponModifierData GetAggregatedWeaponModifier() const override;
     virtual FGameplayTag GetDominantElementTag() const override;
 
+	/** 시작 무기 장착 성공 후에만 인스턴스를 등록합니다. 실패 시 목록과 마지막 성공 GUID를 유지합니다. */
+	bool TryAddStarterWeapon(FItemDataHandle ItemData);
 	/**
-	 * @brief 아이템 추가
-	 * @param ItemData PetManagerComponent에서 아이템 DataAsset을 보내준다
-	 * @details
-	 * - 파라미터로 온 아이템의 FPetItemInstance를 생성한 후 OwnedItems에 추가한다
-	 * - 각 ItemData의 ApplyToComponent를 호출하여 적절하게 반영됨
+	 * 행을 검증하고 준비된 장비 또는 Source 스탯을 소유 목록과 함께 확정합니다.
+	 * @param OutInstanceId 성공한 새 인스턴스 ID이며 실패 시 무효입니다.
+	 * @return 반영 성공 여부. 실패 시 기존 슬롯·스탯·마지막 성공 GUID를 보존합니다.
+	 * @note 변경 통지 중 재진입 요청은 거부합니다.
 	 */
+	bool TryAddItem(FItemDataHandle ItemData, FGuid& OutInstanceId);
+	/** @return 보유 GUID 제거 성공 여부. 과거·타 Pet GUID나 반영 중 요청은 변경 없이 false입니다. */
+	bool TryRemoveItem(const FGuid& InstanceId);
 	void AddItem(FItemDataHandle ItemData);
 
 
@@ -69,7 +81,7 @@ public:
      * @param InstanceId 제거할 Id의 고유 FGuid값 
      * @details
      * - 보유 아이템 OwnedItems에서 같인 ID를 찾아 제거한다 
-	 * - 제거할 아이템 DataAsset의 RemoveFromComponent를 호출하여 적절하게 반영됨
+	 * - TryRemoveItem으로 위임하며 기존 노출 API를 유지한다
      */
     void RemoveItem(const FGuid& InstanceId);
 
@@ -89,7 +101,7 @@ public:
 	 */
 	void RemoveStatModifiersBySource(const FGuid& SourceId);
 
-	const TArray<FStatModifier>& GetStatModifiers() const { return ActiveStatModifiers; }
+	const TArray<FStatModifier>& GetStatModifiers() const;
 	 
 
 	// 아이템 추가, 제거, 시너지 변경 Delegate (UI 업데이트 등에 활용하여 아직 구독된 곳 없음)
@@ -107,11 +119,16 @@ protected:
 
 private:
 
-	FItemDataHandle WeaponItemDataHandle;
-    TArray<FPetItemInstance> OwnedItems;
+	TOptional<FPetItemInstance> EquippedWeaponItem;
 
-	/** * @brief 현재 적용이 되는 모든 Stat 증감 아이템 수치 리스트 */
-	TArray<FStatModifier> ActiveStatModifiers;
+	UPROPERTY()
+	TArray<FPetItemInstance> OwnedStatItems;
+
+	/** 기존 UI/디버그 API가 사용하는 완성된 읽기 뷰입니다. */
+	UPROPERTY()
+	TArray<FPetItemInstance> OwnedItems;
+	bool bItemMutationInProgress = false;
+	void RebuildOwnedItems();
 
     /** @brief활성화된 시너지 목록 */
     UPROPERTY()

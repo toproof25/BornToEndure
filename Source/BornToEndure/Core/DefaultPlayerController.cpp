@@ -364,7 +364,17 @@ void ADefaultPlayerController::PurchaseStoreItem(int32 Index)
 	const int32 Cost = Row->ItemCost;
 	const FString PetName = Pet->GetPetName().ToString();
 	const FString PetActorName = Pet->GetName();
-	if (!PlayerExpComp->TrySpendGold(Cost))
+	const bool bPurchased = PlayerExpComp->TrySpendGoldForPurchase(Cost, [&]()
+	{
+		StoreSold[Index] = true;
+		const bool bGranted = PetManager->TryGiveItemToPet(Pet, FItemDataHandle(EItemType::Weapon, PurchasedID));
+		if (!bGranted && StoreSold.IsValidIndex(Index))
+		{
+			StoreSold[Index] = false;
+		}
+		return bGranted;
+	});
+	if (!bPurchased)
 	{
 		return;
 	}
@@ -377,9 +387,9 @@ void ADefaultPlayerController::PurchaseStoreItem(int32 Index)
 		ItemStoreWidgetInstance->MarkSold(Index);
 	}
 
-	PetManager->GiveItemToPet(Pet, FItemDataHandle(EItemType::Weapon, PurchasedID));
 
-	UE_LOG(LogTemp, Log, TEXT("[ADefaultPlayerController] 상점 구매: Pet=%s (%s), 아이템=%s, 비용=%d, 남은 골드=%d"),
+
+	UE_LOG(LogTemp, Log, TEXT("[ADefaultPlayerController] [P02][PurchaseStoreItem] 상점 구매 확정 Pet=%s (%s), 아이템=%s, 비용=%d, 남은 골드=%d"),
 		*PetName, *PetActorName, *PurchasedID.ToString(), Cost, PlayerExpComp->GetCurrentGold());
 }
 

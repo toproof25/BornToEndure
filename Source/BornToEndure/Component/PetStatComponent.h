@@ -1,4 +1,8 @@
-﻿#pragma once
+﻿/**
+ * @file PetStatComponent.h
+ * @brief Pet의 기본값과 Source별 수정자로 일관된 최종 스탯을 제공합니다.
+ */
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
@@ -76,5 +80,31 @@ public:
     void RecalculateStat(EPetStatType StatType);
     void InvalidateCache();
 
-	const TMap<EPetStatType, float>& GetFinalStats() const { return CachedFinalStats; }
+
+	/**
+	 * 동일 Source를 배치 교체하고 완성된 캐시를 저장한 뒤 변경 스탯만 통지합니다.
+	 * @param SourceId 유효한 출처 GUID. 기존 Source의 부여 순서는 유지합니다.
+	 * @param Modifiers 유한 값과 유효 enum을 가진 수정자. 빈 목록이면 Source를 제거합니다.
+	 * @note 무효 입력·통지 중 재진입은 변경 없이 거부합니다. 입력이 내부 배열을 참조해도 복사 후 반영합니다.
+	 */
+	void ReplaceModifiersForSource(const FGuid& SourceId, TConstArrayView<FStatModifier> Modifiers);
+	void RemoveModifiersForSource(const FGuid& SourceId);
+	const TArray<FStatModifier>& GetStatModifiers() const { return ActiveStatModifiers; }
+	bool IsApplyingModifiers() const { return bStatMutationInProgress; }
+	/** @return 개별 조회·캐시 구성 이력과 무관하게 모든 유효 스탯을 포함하는 snapshot입니다. */
+	TMap<EPetStatType, float> BuildFinalStatSnapshot() const;
+	const TMap<EPetStatType, float>& GetFinalStats() const;
+
+	/** 초기 HP를 설정합니다. 같은 인스턴스의 재호출은 HP를 복구하지 않습니다. */
+	void InitializeHealthFromBase();
+	/** 검증된 피해를 적용하고 실제 감소량을 반환합니다. 생명 상태 통지는 Pet이 담당합니다. */
+	float ApplyHealthDamage(float ResolvedDamage);
+	float GetCurrentHealth() const { return CurrentHealth; }
+
+private:
+	float CurrentHealth = 0.f;
+	bool bHealthInitialized = false;
+
+	TArray<FStatModifier> ActiveStatModifiers;
+	bool bStatMutationInProgress = false;
 };

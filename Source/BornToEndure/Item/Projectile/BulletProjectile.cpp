@@ -1,4 +1,7 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
+﻿/**
+ * @file BulletProjectile.cpp
+ * @brief 탄환의 명중을 부모의 공통 피해·반환 경로로 전달합니다.
+ */
 
 
 #include "BulletProjectile.h"
@@ -28,50 +31,7 @@ void ABulletProjectile::OnProjectileHit(
 	const FHitResult& Hit
 )
 {
-
-	UE_LOG(LogBulletProjectile, Display, TEXT("OnProjectileHit called. OtherActor: %s"), OtherActor ? *OtherActor->GetName() : TEXT("nullptr"));
-
-	if ((OtherActor != nullptr) && (OtherActor != this) && (OtherComp != nullptr))
-	{
-
-		// 디버그 체크용도들
-		if (OtherActor->IsA(ABaseEnemyCharacter::StaticClass()))
-		{
-			UE_LOG(LogBaseProjectile, Display, TEXT("Target is ABaseEnemyCharacter or child."));
-		}
-		else
-		{
-			UE_LOG(LogBaseProjectile, Warning, TEXT("Target is NOT ABaseEnemyCharacter: %s"), *OtherActor->GetName());
-		}
-
-		const AController* InstigatorCtrl = GetInstigatorController();
-		UE_LOG(LogBaseProjectile, Display, TEXT("InstigatorController: %s"), InstigatorCtrl ? *InstigatorCtrl->GetName() : TEXT("nullptr"));
-
-		if (DamageType == nullptr)
-		{
-			UE_LOG(LogBaseProjectile, Warning, TEXT("DamageType is nullptr!"));
-		}
-
-		// OtherActor에 ProjectileDamage만큼 피해를 입히는 ApplyDamage 함수 호출
-		UE_LOG(LogBaseProjectile, Display, TEXT("Bullet hit: %s"), *OtherActor->GetName());
-		ABaseEnemyCharacter* HitEnemy = Cast<ABaseEnemyCharacter>(OtherActor);
-		if (HitEnemy)
-		{
-			HitEnemy->SetHitInfo(CurrentAttackInfo);
-		}
-
-		UGameplayStatics::ApplyDamage(
-			OtherActor,
-			ProjectileDamage,
-			GetInstigatorController(),
-			this,
-			DamageType
-		);
-
-
-		// 부모 클래스에서 제거됨
-		Super::OnProjectileHit(HitComp, OtherActor, OtherComp, NormalImpulse, Hit);
-	}
+	Super::OnProjectileHit(HitComp, OtherActor, OtherComp, NormalImpulse, Hit);
 }
 
 void ABulletProjectile::Tick(float DeltaTime)

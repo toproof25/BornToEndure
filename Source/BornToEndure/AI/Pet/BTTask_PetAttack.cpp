@@ -1,8 +1,13 @@
-﻿#include "AI/Pet/BTTask_PetAttack.h"
+﻿/**
+ * @file BTTask_PetAttack.cpp
+ * @brief 유효 사거리의 준비된 적을 공격하고 무효 대상의 공격을 종료합니다.
+ */
+#include "AI/Pet/BTTask_PetAttack.h"
 #include "AIController.h"
 #include "BehaviorTree/BlackboardComponent.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Component/PetCombatComponent.h"
+#include "Character/Enemy/BaseEnemyCharacter.h"
 
 UBTTask_PetAttack::UBTTask_PetAttack()
 {
@@ -23,7 +28,11 @@ EBTNodeResult::Type UBTTask_PetAttack::ExecuteTask(
     if (!BBComp) return EBTNodeResult::Failed;
 
     AActor* Enemy = Cast<AActor>(BBComp->GetValueAsObject(TargetEnemyKey.SelectedKeyName));
-    if (!IsValid(Enemy)) return EBTNodeResult::Failed;
+	UPetCombatComponent* TargetCombat = PetChar->GetCombatComponent();
+	if (!TargetCombat || !TargetCombat->IsValidAttackTarget(Enemy))
+	{
+		return EBTNodeResult::Failed;
+	}
 
     // CombatComponent에 공격 타겟 설정, 타이머는 CombatComponent가 관리
     UPetCombatComponent* CombatComp = PetChar->GetCombatComponent();
@@ -48,7 +57,8 @@ void UBTTask_PetAttack::TickTask(
 
     // 타겟이 Blackboard에서 사라졌으면 공격 중지
     AActor* Enemy = Cast<AActor>(BBComp->GetValueAsObject(TargetEnemyKey.SelectedKeyName));
-    if (!IsValid(Enemy))
+	const APetCompanionCharacter* AttackPet = OwnerComp.GetAIOwner() ? Cast<APetCompanionCharacter>(OwnerComp.GetAIOwner()->GetPawn()) : nullptr;
+	if (!AttackPet || !AttackPet->GetCombatComponent() || !AttackPet->GetCombatComponent()->IsValidAttackTarget(Enemy))
     {
         if (AAIController* AICon = OwnerComp.GetAIOwner())
         {

@@ -64,6 +64,13 @@ public:
     ) override;
 
 
+	/** 초기화 성공 후에도 MarkEnemyCombatReady 전까지 피격·공격을 허용하지 않습니다. */
+	bool TryInitializeEnemy(const FEnemyDataRow& EnemyData, const FWaveDifficultyValues& DifficultyValues);
+	/** @return 데이터·활성 상태가 유효하여 충돌과 AI 시작을 허용했는지 여부입니다. */
+	bool MarkEnemyCombatReady();
+	bool IsCombatReady() const { return bEnemyActive && bCombatDataReady && !bDeathHandled && CurrentHealth > 0.f; }
+	uint32 GetActivationGeneration() const { return ActivationGeneration; }
+
     void SetOwningSpawner(AActor* Spawner) { OwningSpawner = Spawner; }
 
     /**
@@ -89,7 +96,7 @@ public:
 
 	UBehaviorTree* GetEnemyBehaviorTree() {	return BehaviorTreeAsset; }
 
-	void SetHitInfo(const FPetAttackInfo& HitInfo) { CurrentHitInfo = HitInfo; }
+
 
 
 
@@ -107,13 +114,6 @@ protected:
 		const FHitResult& SweepResult
 	);
 
-	UFUNCTION()
-	void OnAttackEndOverlap(
-		UPrimitiveComponent* OverlappedComponent,
-		AActor* OtherActor,
-		UPrimitiveComponent* OtherComp,
-		int32 OtherBodyIndex
-	);
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stats")
     float MaxHealth = 100.f;
@@ -132,7 +132,15 @@ protected:
 
 private:
 
-	float ResolveDamage(float DamageAmount, const FPetAttackInfo& HitInfo);
+	float ResolveDamage(float DamageAmount, const FGameplayTag& ElementTag);
+
+	uint32 ActivationGeneration = 0;
+	bool bEnemyActive = false;
+	bool bCombatDataReady = false;
+	bool bEnemyDataInitialized = false;
+	bool bDeathHandled = false;
+	bool bDamageInProgress = false;
+	TSet<FGuid> AppliedAttackIds;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Enemy|Combat", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UElementCombatComponent> ElementCombatComp;
@@ -150,27 +158,19 @@ private:
     FTimerHandle AttackTimerHandle;
 	bool bCanAttack = true;
 	float AttackCooldown = 3.0f; 
-	TWeakObjectPtr<APlayerCharacter> TargetPlayerCharacter = nullptr;
 
-	FPetAttackInfo CurrentHitInfo;
+
 
 	TObjectPtr<UEnemyDataAsset> CurrentEnemyDataAsset = nullptr;
 
 	void DelegateBindng();
 	void DelegateUnbinding();
-	void HandleDeath();
+	void HandleDeath(bool bGrantPetReward);
 
-    /**
-     * @brief 플레이어에게 공격을 수행하는 함수
-	 * @note 
-	 * - AttackRangeCollision의 OnComponentBeginOverlap 이벤트에서 호출되며, 공격 쿨타임이 끝나면 공격을 수행한다.
-	 * - 공격의 경우 ApplayDamage를 통해 플레이어에게 데미지 준다
-     */
-    void AttackPlayer();
+	/** 공격 범위 안의 유효한 Player·Pet 중 최근접 대상을 반환합니다. */
+	AActor* FindNearestAttackTarget() const;
+	void TryAttackNearestTarget();
 
-    /**
-	 * @brief 공격 상태를 초기화 하는 함수로 AttackPlayer()에서 공격 후 호출 AttackCooldown 시간 후에 bCanAttack을 true로 설정한다
-     */
     void ResetAttack();
 
 };

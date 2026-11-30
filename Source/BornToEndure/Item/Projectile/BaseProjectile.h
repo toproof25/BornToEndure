@@ -1,4 +1,7 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
+﻿/**
+ * @file BaseProjectile.h
+ * @brief 발사체의 세대와 발사 준비 및 공통 명중·반환 계약을 정의합니다.
+ */
 
 #pragma once
 
@@ -75,6 +78,10 @@ public:
 
 	void SetHomingTarget(AActor* NewTarget);
 	void FireProjectile(const FProjectileData& ProjectileData, const FPetAttackInfo& AtkInfo, const FVector& Direction);
+	/** @return 유한한 발사 입력과 현재 대상이 유효하여 발사를 완료한 경우 true입니다. 실패 후보는 호출자가 반환합니다. */
+	bool TryFireProjectile(const FProjectileData& ProjectileData, const FPetAttackInfo& AttackInfo, const FVector& Direction);
+	/** 반환할 때 이전 공격·타깃·소유자·유도 상태를 제거합니다. */
+	void ResetProjectileContext();
 
 	const FPetAttackInfo& GetCurrentAttackInfo() const { return CurrentAttackInfo; }
 protected:
@@ -94,6 +101,12 @@ protected:
 	FPetAttackInfo CurrentAttackInfo;
 
 private:
+	uint32 ActivationGeneration = 0;
+	bool bProjectileActive = false;
+	bool bImpactHandled = true;
+	/** 수명 타이머나 피격 콜백이 이후 재사용된 발사체를 반환하지 못하게 합니다. */
+	void ReturnToPool(uint32 ExpectedGeneration);
+
 	FOnProjectileHitSound OnProjectileHitSound;
 	FOnProjectileHitNiagara OnProjectileHitNiagara;
 

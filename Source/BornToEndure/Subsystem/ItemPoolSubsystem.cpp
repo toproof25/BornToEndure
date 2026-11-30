@@ -118,79 +118,35 @@ const FPetDataRow* UItemPoolSubsystem::GetPetDataRowByID(const FName& PetID)
 
 const FItemDataRow* UItemPoolSubsystem::GetItemDataRowByID(const EItemType ItemType, const FName& ItemID)
 {
-	FItemDataRow* FoundRow = nullptr;
 	switch (ItemType)
 	{
-		case EItemType::Stat:
-		{
-			const FStatItemDataRow* StatRow =
-				StatDataTable->FindRow<FStatItemDataRow>(
-					ItemID,
-					TEXT("Apply Stat Item")
-				);
-
-			if (StatRow)
-			{
-				// StatRow->StatModifiers 사용 가능
-				// StatRow->SynergyTags 사용 가능
-				return StatRow;
-			}
-			break;
-		}
-
-		case EItemType::Weapon:
-		{
-			const FWeaponItemDataRow* WeaponRow =
-				WeaponDataTable->FindRow<FWeaponItemDataRow>(
-					ItemID,
-					TEXT("Apply Weapon Item")
-				);
-
-			if (WeaponRow)
-			{
-				// Weapon 전용 데이터 접근
-				return WeaponRow;
-			}
-			break;
-		}
+	case EItemType::Stat:
+		return GetStatItemDataRowByID(ItemID);
+	case EItemType::Weapon:
+		return GetWeaponItemDataRowByID(ItemID);
+	default:
+		return nullptr;
 	}
-	return nullptr;
 }
+
 
 
 const FStatItemDataRow* UItemPoolSubsystem::GetStatItemDataRowByID(const FName& ItemID)
 {
-	const FStatItemDataRow* StatRow =
-		StatDataTable->FindRow<FStatItemDataRow>(
-			ItemID,
-			TEXT("Apply Stat Item")
-		);
-
-	if (StatRow)
-	{
-		// StatRow->StatModifiers 사용 가능
-		// StatRow->SynergyTags 사용 가능
-		return StatRow;
-	}
-
-	return nullptr;
-}
-const FWeaponItemDataRow* UItemPoolSubsystem::GetWeaponItemDataRowByID(const FName& ItemID)
-{
-	if (!WeaponDataTable)
+	if (ItemID.IsNone() || !IsValid(StatDataTable) || !StatDataTable->GetRowStruct()
+		|| !StatDataTable->GetRowStruct()->IsChildOf(FStatItemDataRow::StaticStruct()))
 	{
 		return nullptr;
 	}
-	const FWeaponItemDataRow* WeaponRow =
-		WeaponDataTable->FindRow<FWeaponItemDataRow>(
-			ItemID,
-			TEXT("Apply Weapon Item")
-		);
+	return StatDataTable->FindRow<FStatItemDataRow>(ItemID, TEXT("GetStatItemDataRowByID"), false);
+}
 
-	if (WeaponRow)
+const FWeaponItemDataRow* UItemPoolSubsystem::GetWeaponItemDataRowByID(const FName& ItemID)
+{
+	if (ItemID.IsNone() || !IsValid(WeaponDataTable) || !WeaponDataTable->GetRowStruct()
+		|| !WeaponDataTable->GetRowStruct()->IsChildOf(FWeaponItemDataRow::StaticStruct()))
 	{
-		// Weapon 전용 데이터 접근
-		return WeaponRow;
+		return nullptr;
 	}
-	return nullptr;
+	return WeaponDataTable->FindRow<FWeaponItemDataRow>(ItemID, TEXT("GetWeaponItemDataRowByID"), false);
 }

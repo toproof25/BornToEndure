@@ -45,7 +45,14 @@ void UPlayerExperienceComponent::OnEnemyKilledHandler(const FEnemyRewardPayload&
 	OnChangeExpDelegate.Broadcast(CurrentEXP, MaxExpForLevelUp);
 
 	CurrentGold += Payload.GoldReward;
-	OnGoldChanged.Broadcast(CurrentGold);
+	if (bGoldPurchaseInProgress)
+	{
+		bGoldNotificationPending = true;
+	}
+	else
+	{
+		OnGoldChanged.Broadcast(CurrentGold);
+	}
 
 	if (CurrentEXP >= MaxExpForLevelUp)
 	{
@@ -71,7 +78,7 @@ void UPlayerExperienceComponent::OnEnemyKilledHandler(const FEnemyRewardPayload&
 
 bool UPlayerExperienceComponent::TrySpendGold(int32 Amount)
 {
-	if (Amount < 0 || CurrentGold < Amount)
+	if (bGoldPurchaseInProgress || Amount < 0 || CurrentGold < Amount)
 	{
 		return false;
 	}
@@ -81,4 +88,35 @@ bool UPlayerExperienceComponent::TrySpendGold(int32 Amount)
 	OnGoldChanged.Broadcast(CurrentGold);
 
 	return true;
+}
+
+bool UPlayerExperienceComponent::TrySpendGoldForPurchase(int32 Amount, TFunctionRef<bool()> CommitPurchase)
+{
+	if (bGoldPurchaseInProgress || Amount < 0 || CurrentGold < Amount)
+	{
+		UE_LOG(LogPlayerExperienceComponent, Display, TEXT("[UPlayerExperienceComponent] [P02][TrySpendGoldForPurchase] 구매 거부 비용=%d 잔액=%d 중복=%d"),
+			Amount, CurrentGold, bGoldPurchaseInProgress);
+		return false;
+	}
+
+	bool bCommitted = false;
+	bool bNotify = false;
+	{
+		TGuardValue<bool> PurchaseGuard(bGoldPurchaseInProgress, true);
+		CurrentGold -= Amount;
+		bCommitted = CommitPurchase();
+		if (!bCommitted)
+		{
+			CurrentGold += Amount;
+		}
+		bNotify = bCommitted || bGoldNotificationPending;
+		bGoldNotificationPending = false;
+	}
+	UE_LOG(LogPlayerExperienceComponent, Display, TEXT("[UPlayerExperienceComponent] [P02][TrySpendGoldForPurchase] 구매 결과 성공=%d 비용=%d 잔액=%d"),
+		bCommitted, Amount, CurrentGold);
+	if (bNotify)
+	{
+		OnGoldChanged.Broadcast(CurrentGold);
+	}
+	return bCommitted;
 }

@@ -1,4 +1,9 @@
-﻿#include "Component/PetItemComponent.h"
+﻿/**
+ * @file PetItemComponent.cpp
+ * @brief Pet의 소유 아이템과 아이템이 부여하는 스탯 및 시너지를 관리합니다.
+ */
+#include "Component/PetItemComponent.h"
+#include "Algo/Count.h"
 #include "Component/PetStatComponent.h"
 #include "Data/PetItemDataAsset.h"
 #include "Data/PetSynergyDataAsset.h"
@@ -10,6 +15,7 @@
 #include "Data/DataTableRow/WeaponItemDataRow.h"
 
 #include "Component/PetCombatComponent.h"
+#include "Item/Weapon/BaseWeapon.h"
 
 #include "Subsystem/ObjectPoolSubsystem.h"
 #include "Subsystem/ItemPoolSubsystem.h"
@@ -27,133 +33,225 @@ void UPetItemComponent::BeginPlay()
     LoadSynergyDataAsync();
 }
 
-void UPetItemComponent::AddItem(FItemDataHandle ItemData)
+bool UPetItemComponent::TryAddStarterWeapon(FItemDataHandle ItemData)
 {
-	// 1. 아이템 인스턴스 생성
+	FGuid InstanceId;
+	return ItemData.ItemType == EItemType::Weapon && TryAddItem(ItemData, InstanceId);
+}
+
+void UPetItemComponent::RebuildOwnedItems()
+{
+	OwnedItems = OwnedStatItems;
+	if (EquippedWeaponItem.IsSet())
+	{
+		OwnedItems.Add(EquippedWeaponItem.GetValue());
+	}
+}
+
+bool UPetItemComponent::TryAddItem(FItemDataHandle ItemData, FGuid& OutInstanceId)
+{
+	OutInstanceId.Invalidate();
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	UWorld* World = GetWorld();
+	UGameInstance* GameInstance = World ? World->GetGameInstance() : nullptr;
+	UItemPoolSubsystem* Items = GameInstance ? GameInstance->GetSubsystem<UItemPoolSubsystem>() : nullptr;
+	UPetStatComponent* Stats = Pet ? Pet->GetStatComponent() : nullptr;
+	UPetCombatComponent* Combat = Pet ? Pet->GetCombatComponent() : nullptr;
+	if (bItemMutationInProgress || !IsValid(Pet) || Pet->IsActorBeingDestroyed() || !Pet->HasAuthority()
+		|| !Items || !Stats || Stats->IsApplyingModifiers() || !Combat || ItemData.ItemRowName.IsNone())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[UPetItemComponent] [P02][TryAddItem] 요청 거부 Pet=%s 행=%s"), *GetNameSafe(Pet), *ItemData.ItemRowName.ToString());
+		return false;
+	}
+	TGuardValue<bool> MutationGuard(bItemMutationInProgress, true);
 	FPetItemInstance NewInstance;
 	NewInstance.InstanceId = FGuid::NewGuid();
 	NewInstance.ItemDataHandle = ItemData;
-	LastAddedInstanceId = NewInstance.InstanceId;
-
-	UWorld* World = GetWorld();
-	if (World == nullptr) return;
-	UItemPoolSubsystem* ItemPoolSubsystem = World->GetGameInstance()->GetSubsystem<UItemPoolSubsystem>();
-	if (ItemPoolSubsystem == nullptr) return;
-
+	TArray<FStatModifier> Modifiers;
+	ABaseWeapon* Candidate = nullptr;
 	switch (ItemData.ItemType)
 	{
-		case EItemType::Stat:
+	case EItemType::Stat:
+	{
+		const FStatItemDataRow* Row = Items->GetStatItemDataRowByID(ItemData.ItemRowName);
+		if (!Row)
 		{
-			const FStatItemDataRow* StatItemDataRow = ItemPoolSubsystem->GetStatItemDataRowByID(ItemData.ItemRowName);
-
-			// 해당 아이템에 대한 FGuid를 모두 추가한 후 StatComponent에 Modifier로 추가한다 (Stat 추적 가능하도록)
-			for (FStatModifier Mod : StatItemDataRow->StatModifiers)
-			{
-				Mod.SourceId = LastAddedInstanceId;
-				UE_LOG(LogTemp, Log, TEXT("[PetItemComponent] AddItem: Adding StatModifier for SourceId: %s, StatType: %d, Value: %f"),
-					*Mod.SourceId.ToString(), static_cast<int32>(Mod.StatType), Mod.Value);
-				AddStatModifier(Mod);
-			}
-			break;
+			return false;
 		}
-
-		case EItemType::Weapon:
+		Modifiers = Row->StatModifiers;
+		for (const FStatModifier& Mod : Modifiers)
 		{
-			const FWeaponItemDataRow* WeaponItemDataRow = ItemPoolSubsystem->GetWeaponItemDataRowByID(ItemData.ItemRowName);
-			UPetCombatComponent* CombatComp = Cast<APetCompanionCharacter>(GetOwner())->GetCombatComponent();
-			WeaponItemDataHandle = ItemData;
-			if (CombatComp)
+			if (!FMath::IsFinite(Mod.Value) || (!StaticEnum<EPetStatType>()->IsValidEnumValue(static_cast<int64>(Mod.StatType))
+				|| static_cast<int64>(Mod.StatType) == StaticEnum<EPetStatType>()->GetMaxEnumValue())
+				|| (!StaticEnum<EStatModifierType>()->IsValidEnumValue(static_cast<int64>(Mod.ModType))
+				|| static_cast<int64>(Mod.ModType) == StaticEnum<EStatModifierType>()->GetMaxEnumValue()))
 			{
-				CombatComp->InitializeDefaultWeapon(*WeaponItemDataRow);
+				UE_LOG(LogTemp, Warning, TEXT("[UPetItemComponent] [P02][TryAddItem] 수정자 거부 행=%s"), *ItemData.ItemRowName.ToString());
+				return false;
 			}
-			break;
 		}
-		default:
-			break;
+		NewInstance.SynergyTags = Row->SynergyTags;
+		break;
+	}
+	case EItemType::Weapon:
+	{
+		const FWeaponItemDataRow* Row = Items->GetWeaponItemDataRowByID(ItemData.ItemRowName);
+		if (!Row)
+		{
+			return false;
+		}
+		UPetWeaponItemDataAsset* Data = Row->WeaponItemDataAsset.LoadSynchronous();
+		if (!IsValid(Data))
+		{
+			return false;
+		}
+		NewInstance.SynergyTags = Data->SynergyTags;
+		Candidate = Combat->PrepareWeapon(*Row);
+		if (!IsValid(Candidate))
+		{
+			return false;
+		}
+		break;
+	}
+	default:
+		return false;
 	}
 
-	OwnedItems.Add(NewInstance);
-
-	// 2. 시너지 재검사
-	CheckAndUpdateSynergies();
-
-	// 3. 외부에 방송
-	//OnItemAdded.Broadcast(ItemData);
-
-	//UE_LOG(LogTemp, Log, TEXT("[PetItemComponent] Item added: %s (InstanceId: %s)"), *ItemData->ItemName.ToString(), *LastAddedInstanceId.ToString());
+	FGuid ReplacedId;
+	if (ItemData.ItemType == EItemType::Weapon)
+	{
+		if (EquippedWeaponItem.IsSet())
+		{
+			ReplacedId = EquippedWeaponItem->InstanceId;
+		}
+		EquippedWeaponItem = NewInstance;
+	}
+	else
+	{
+		OwnedStatItems.Add(NewInstance);
+	}
+	LastAddedInstanceId = NewInstance.InstanceId;
+	OutInstanceId = NewInstance.InstanceId;
+	RebuildOwnedItems();
+	if (Candidate)
+	{
+		Combat->CommitPreparedWeapon(Candidate);
+	}
+	else
+	{
+		Stats->ReplaceModifiersForSource(NewInstance.InstanceId, Modifiers);
+	}
+	UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P02][TryAddItem] 지급 확정 Pet=%s 행=%s GUID=%s 전체=%d 무기=%d"),
+		*GetNameSafe(Pet), *ItemData.ItemRowName.ToString(), *OutInstanceId.ToString(), OwnedItems.Num(), EquippedWeaponItem.IsSet());
+	if (IsValid(Pet) && !Pet->IsActorBeingDestroyed())
+	{
+		CheckAndUpdateSynergies();
+		if (ReplacedId.IsValid())
+		{
+			OnItemRemoved.Broadcast(ReplacedId);
+		}
+	}
+	return true;
 }
+
+bool UPetItemComponent::TryRemoveItem(const FGuid& InstanceId)
+{
+	const FGuid RemovedId = InstanceId;
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	UPetStatComponent* Stats = Pet ? Pet->GetStatComponent() : nullptr;
+	if (bItemMutationInProgress || !RemovedId.IsValid() || !IsValid(Pet) || Pet->IsActorBeingDestroyed()
+		|| !Pet->HasAuthority() || !Stats || Stats->IsApplyingModifiers())
+	{
+		return false;
+	}
+	const bool bWeapon = EquippedWeaponItem.IsSet() && EquippedWeaponItem->InstanceId == RemovedId;
+	const int32 Index = OwnedStatItems.IndexOfByPredicate([&RemovedId](const FPetItemInstance& Item) { return Item.InstanceId == RemovedId; });
+	if (!bWeapon && Index == INDEX_NONE)
+	{
+		UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P02][TryRemoveItem] 미보유 GUID 제거 거부 Pet=%s GUID=%s"), *Pet->GetName(), *RemovedId.ToString());
+		return false;
+	}
+
+	TGuardValue<bool> MutationGuard(bItemMutationInProgress, true);
+	if (bWeapon)
+	{
+		EquippedWeaponItem.Reset();
+	}
+	else
+	{
+		OwnedStatItems.RemoveAt(Index);
+	}
+	RebuildOwnedItems();
+	if (bWeapon)
+	{
+		Pet->GetCombatComponent()->UnequipWeapon();
+	}
+	else
+	{
+		Stats->RemoveModifiersForSource(RemovedId);
+	}
+	UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P02][TryRemoveItem] 제거 확정 Pet=%s GUID=%s 전체=%d 무기=%d"),
+		*Pet->GetName(), *RemovedId.ToString(), OwnedItems.Num(), EquippedWeaponItem.IsSet());
+	if (IsValid(Pet) && !Pet->IsActorBeingDestroyed())
+	{
+		CheckAndUpdateSynergies();
+		OnItemRemoved.Broadcast(RemovedId);
+	}
+	return true;
+}
+
+
+void UPetItemComponent::AddItem(FItemDataHandle ItemData)
+{
+	FGuid InstanceId;
+	TryAddItem(ItemData, InstanceId);
+}
+
 
 void UPetItemComponent::RemoveItem(const FGuid& InstanceId)
 {
-    // 1.소유한 아이템에서 FGuid가 일치하는 아이템의 Index를 찾는다
-    const int32 Index = OwnedItems.IndexOfByPredicate([&InstanceId](const FPetItemInstance& Inst)
-        {
-            return Inst.InstanceId == InstanceId;
-        });
-
-    if (Index == INDEX_NONE)
-    {
-        UE_LOG(LogTemp, Warning, TEXT("[PetItemComponent] RemoveItem: InstanceId not found."));
-        return;
-    }
-
-    // 2.찾은 Index를 기반으로 DataAsset을 가져온다
-    UPetItemDataAsset* ItemData = OwnedItems[Index].LoadedData;
-    if (ItemData)
-    {
-		// 3.FGuid를 기반으로 아이템을 각 Component에서 제거한다
-        ItemData->RemoveFromComponent(this, InstanceId);
-    }
-	else
-	{
-		// 스탯 아이템의 경우 ItemData가 nullptr로 존재함
-		RemoveStatModifiersBySource(InstanceId);
-	}
-
-    // 4.최종적으로 소유한 아이템에서 제거할 아이템에 해당하는 Index를 제거한다
-    OwnedItems.RemoveAtSwap(Index);
-
-    // 5.시너지를 재계산한 후 외부에 방송한다
-    CheckAndUpdateSynergies();
-    OnItemRemoved.Broadcast(InstanceId);
+	TryRemoveItem(InstanceId);
 }
+
 
 void UPetItemComponent::AddStatModifier(const FStatModifier& Modifier)
 {
-	ActiveStatModifiers.Add(Modifier);
-
-	APetCompanionCharacter* PetChar = Cast<APetCompanionCharacter>(GetOwner());
-	UPetStatComponent* StatComp = PetChar->GetStatComponent();
-	StatComp->RecalculateStat(Modifier.StatType);
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	UPetStatComponent* Stats = Pet ? Pet->GetStatComponent() : nullptr;
+	if (!Stats || Stats->IsApplyingModifiers() || !Modifier.SourceId.IsValid())
+	{
+		return;
+	}
+	TArray<FStatModifier> SourceModifiers;
+	for (const FStatModifier& Existing : Stats->GetStatModifiers())
+	{
+		if (Existing.SourceId == Modifier.SourceId)
+		{
+			SourceModifiers.Add(Existing);
+		}
+	}
+	SourceModifiers.Add(Modifier);
+	Stats->ReplaceModifiersForSource(Modifier.SourceId, SourceModifiers);
 }
+
+const TArray<FStatModifier>& UPetItemComponent::GetStatModifiers() const
+{
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	const UPetStatComponent* Stats = Pet ? Pet->GetStatComponent() : nullptr;
+	static const TArray<FStatModifier> Empty;
+	return Stats ? Stats->GetStatModifiers() : Empty;
+}
+
 
 void UPetItemComponent::RemoveStatModifiersBySource(const FGuid& SourceId)
 {
-	// 1. 가진 모든 아이템에서 일치하는 타입들을 모두 수집 (중복은 없도록 Set으로 사용)
-	TSet<EPetStatType> AffectedStats;
-	for (const FStatModifier& Mod : ActiveStatModifiers)
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	if (Pet && Pet->GetStatComponent())
 	{
-		if (Mod.SourceId == SourceId)
-		{
-			AffectedStats.Add(Mod.StatType);
-		}
-	}
-
-	// 2. SourceId가 일치하는 modifier 모두 제거
-	ActiveStatModifiers.RemoveAllSwap([&SourceId](const FStatModifier& Mod)
-		{
-			return Mod.SourceId == SourceId;
-		}
-	);
-
-	// 3. 영향받은 스탯만 재계산
-	APetCompanionCharacter* PetChar = Cast<APetCompanionCharacter>(GetOwner());
-	UPetStatComponent* StatComp = PetChar->GetStatComponent();
-	for (EPetStatType StatType : AffectedStats)
-	{
-		StatComp->RecalculateStat(StatType);
+		Pet->GetStatComponent()->RemoveModifiersForSource(SourceId);
 	}
 }
+
 
 FGameplayTag UPetItemComponent::GetDominantElementTag() const
 {
@@ -186,18 +284,28 @@ FGameplayTag UPetItemComponent::GetDominantElementTag() const
 
 void UPetItemComponent::CheckAndUpdateSynergies()
 {
-    if (AllSynergyData.IsEmpty()) return;
+	if (AllSynergyData.IsEmpty())
+	{
+		UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P00][CheckAndUpdateSynergies] 평가 생략 Pet=%s 사유=로드된 시너지 DA 없음"),
+			*GetNameSafe(GetOwner()));
+		return;
+	}
 
     // 현재 아이템의 모든 태그 집계 *********************** 아마 Stat 아이템은 적용이 안될 수 있음 리펙토링 하면서 구조가 바뀌어서
     TMap<FGameplayTag, int32> CurrentTagCounts;
+    int32 ItemsWithLoadedData = 0;
     for (const FPetItemInstance& Instance : OwnedItems)
     {
         if (!Instance.LoadedData) continue;
+        ++ItemsWithLoadedData;
         for (const FGameplayTag& Tag : Instance.LoadedData->SynergyTags)
         {
             CurrentTagCounts.FindOrAdd(Tag)++;
         }
     }
+
+	UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P00][CheckAndUpdateSynergies] 태그 집계 Pet=%s 전체아이템=%d DA보유아이템=%d 태그종류=%d 시너지DA=%d"),
+		*GetNameSafe(GetOwner()), OwnedItems.Num(), ItemsWithLoadedData, CurrentTagCounts.Num(), AllSynergyData.Num());
 
     // StatComponent를 포인터 변수로 임시로 가져옴
     APetCompanionCharacter* PetChar = Cast<APetCompanionCharacter>(GetOwner());
@@ -227,8 +335,8 @@ void UPetItemComponent::CheckAndUpdateSynergies()
                 }
             }
             OnSynergyChanged.Broadcast(SynergyData, true);
-            UE_LOG(LogTemp, Log, TEXT("[PetItemComponent] Synergy activated: %s"),
-                *SynergyData->SynergyName.ToString());
+            UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P00][CheckAndUpdateSynergies] 시너지 활성 Pet=%s DA=%s 활성수=%d 스탯수정자수=%d"),
+				*GetNameSafe(GetOwner()), *GetNameSafe(SynergyData), ActiveSynergies.Num(), GetStatModifiers().Num());
         }
 
 		// 활성화 가능한 시너지가 없으면서 현재 활성화된 시너지가 존재하는 경우 -> 비활성화
@@ -240,6 +348,8 @@ void UPetItemComponent::CheckAndUpdateSynergies()
             // 시너지 modifier 제거는 별도 SourceId 추적 로직 필요
             // (심화 구현 단계에서 완성)
             OnSynergyChanged.Broadcast(SynergyData, false);
+            UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P00][CheckAndUpdateSynergies] 시너지 비활성 Pet=%s DA=%s 활성수=%d 스탯수정자수=%d"),
+				*GetNameSafe(GetOwner()), *GetNameSafe(SynergyData), ActiveSynergies.Num(), GetStatModifiers().Num());
         }
     }
 }
@@ -293,7 +403,8 @@ void UPetItemComponent::OnSynergyDataLoaded(TArray<FPrimaryAssetId> LoadedIds)
         }
     }
 
-    UE_LOG(LogTemp, Log, TEXT("[PetItemComponent] Synergy data loaded. Count: %d"), AllSynergyData.Num());
+    UE_LOG(LogTemp, Display, TEXT("[UPetItemComponent] [P00][OnSynergyDataLoaded] 시너지 DA 로드 결과 Pet=%s 요청=%d 로드=%d"),
+		*GetNameSafe(GetOwner()), LoadedIds.Num(), AllSynergyData.Num());
 }
 
 const TArray<FItemDataHandle> UPetItemComponent::GetOwnedItemRowHandles() const

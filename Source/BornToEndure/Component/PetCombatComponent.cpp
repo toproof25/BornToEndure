@@ -1,4 +1,8 @@
-﻿#include "Component/PetCombatComponent.h"
+﻿/**
+ * @file PetCombatComponent.cpp
+ * @brief Pet의 무기를 장착하고 공격 대상과 발사 주기를 관리합니다.
+ */
+#include "Component/PetCombatComponent.h"
 
 #include "Subsystem/EffectSubsystem.h"
 #include "Subsystem/ObjectPoolSubsystem.h"
@@ -16,6 +20,8 @@
 
 #include "TimerManager.h"
 #include "AIController.h"
+#include "Character/Pet/PetCompanionCharacter.h"
+#include "Character/Enemy/BaseEnemyCharacter.h"
 
 UPetCombatComponent::UPetCombatComponent()
 {
@@ -50,6 +56,7 @@ void UPetCombatComponent::BeginPlay()
 
 void UPetCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	ShutdownCombat();
     if (UWorld* World = GetWorld())
     {
         if (UEffectSubsystem* EffectSubsystem = GetWorld()->GetSubsystem<UEffectSubsystem>())
@@ -76,38 +83,124 @@ void UPetCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void UPetCombatComponent::InitializeDefaultWeapon(const FWeaponItemDataRow& WeaponItemDataRow)
 {
-	StopAttack();
+	TryInitializeDefaultWeapon(WeaponItemDataRow);
+}
 
-	if (DefaultWeaponClassTest)
+bool UPetCombatComponent::TryInitializeDefaultWeapon(const FWeaponItemDataRow& WeaponItemDataRow)
+{
+	ABaseWeapon* Candidate = PrepareWeapon(WeaponItemDataRow);
+	if (!IsValid(Candidate))
+	{
+		return false;
+	}
+	CommitPreparedWeapon(Candidate);
+	return DefaultWeaponClassTest == Candidate;
+}
+
+ABaseWeapon* UPetCombatComponent::PrepareWeapon(const FWeaponItemDataRow& Row)
+{
+	if (bShuttingDown || IsValid(PreparedWeapon) || !GetWorld() || !IsValid(GetOwner()) || GetOwner()->IsActorBeingDestroyed())
+	{
+		return nullptr;
+	}
+	UPetWeaponItemDataAsset* Data = Row.WeaponItemDataAsset.LoadSynchronous();
+	if (!IsValid(Data) || !Data->WeaponClass || Data->WeaponClass->HasAnyClassFlags(CLASS_Abstract))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[UPetCombatComponent] [P02][PrepareWeapon] 데이터 거부 Pet=%s 행=%s 기존무기=%s"),
+			*GetNameSafe(GetOwner()), *Row.ItemID.ToString(), *GetNameSafe(DefaultWeaponClassTest.Get()));
+		return nullptr;
+	}
+
+	FActorSpawnParameters Params;
+	Params.Owner = GetOwner();
+	Params.Instigator = Cast<APawn>(GetOwner());
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ABaseWeapon* Candidate = GetWorld()->SpawnActor<ABaseWeapon>(Data->WeaponClass, FTransform::Identity, Params);
+	PreparedWeapon = Candidate;
+	if (!IsValid(Candidate) || !Candidate->TryInitializeWeapon(*Data) || !IsValid(Candidate)
+		|| Candidate->IsActorBeingDestroyed() || !IsValid(GetOwner()) || GetOwner()->IsActorBeingDestroyed()
+		|| !Candidate->AttachToActor(GetOwner(), FAttachmentTransformRules::KeepRelativeTransform))
+	{
+		if (IsValid(Candidate))
+		{
+			Candidate->Destroy();
+		}
+		PreparedWeapon = nullptr;
+		UE_LOG(LogTemp, Warning, TEXT("[UPetCombatComponent] [P02][PrepareWeapon] 후보 회수 Pet=%s 행=%s 기존무기=%s"),
+			*GetNameSafe(GetOwner()), *Row.ItemID.ToString(), *GetNameSafe(DefaultWeaponClassTest.Get()));
+		return nullptr;
+	}
+	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P02][PrepareWeapon] 준비 완료 Pet=%s 후보=%s 기존무기=%s"),
+		*GetNameSafe(GetOwner()), *Candidate->GetName(), *GetNameSafe(DefaultWeaponClassTest.Get()));
+	return Candidate;
+}
+
+void UPetCombatComponent::CommitPreparedWeapon(ABaseWeapon* PreparedWeaponActor)
+{
+	if (bShuttingDown || !IsValid(PreparedWeaponActor) || PreparedWeaponActor->IsActorBeingDestroyed()
+		|| PreparedWeapon != PreparedWeaponActor)
+	{
+		return;
+	}
+
+	ABaseWeapon* Previous = DefaultWeaponClassTest.Get();
+	const FString PreviousName = GetNameSafe(Previous);
+	StopAttack();
+	DefaultWeaponClassTest = PreparedWeaponActor;
+	PreparedWeapon = nullptr;
+	if (IsValid(Previous))
+	{
+		Previous->Destroy();
+	}
+	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P02][CommitPreparedWeapon] 장착 확정 Pet=%s 이전=%s 현재=%s"),
+		*GetNameSafe(GetOwner()), *PreviousName, *GetNameSafe(DefaultWeaponClassTest.Get()));
+	if (CurrentTarget.IsValid())
+	{
+		StartAttack();
+	}
+}
+
+void UPetCombatComponent::UnequipWeapon()
+{
+	ClearAttackTarget();
+	ABaseWeapon* Previous = DefaultWeaponClassTest.Get();
+	DefaultWeaponClassTest = nullptr;
+	if (IsValid(Previous))
+	{
+		Previous->Destroy();
+	}
+	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P02][UnequipWeapon] 무기 해제 Pet=%s"), *GetNameSafe(GetOwner()));
+}
+
+
+void UPetCombatComponent::ShutdownCombat()
+{
+	if (bShuttingDown)
+	{
+		return;
+	}
+	bShuttingDown = true;
+	ClearAttackTarget();
+	const FString WeaponName = GetNameSafe(DefaultWeaponClassTest.Get());
+	if (IsValid(DefaultWeaponClassTest))
 	{
 		DefaultWeaponClassTest->Destroy();
-		DefaultWeaponClassTest = nullptr;
 	}
-
-	UPetWeaponItemDataAsset* WeaponDataAsset = WeaponItemDataRow.WeaponItemDataAsset.LoadSynchronous();
-	if (!WeaponDataAsset)
+	DefaultWeaponClassTest = nullptr;
+	if (IsValid(PreparedWeapon))
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[PetCombatComponent] Failed to load WeaponDataAsset for default weapon."));
-		return;
+		PreparedWeapon->Destroy();
 	}
-
-	ABaseWeapon* NewWeapon = GetWorld()->SpawnActor<ABaseWeapon>(WeaponDataAsset->WeaponClass);
-	if (!NewWeapon)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[PetCombatComponent] Failed to spawn default weapon actor."));
-		return;
-	}
-
-	NewWeapon->InitializeWeapon(*WeaponDataAsset);
-	DefaultWeaponClassTest = NewWeapon;
-
-	DefaultWeaponClassTest->SetOwner(GetOwner());
-	DefaultWeaponClassTest->SetInstigator(Cast<APawn>(GetOwner()));
-	DefaultWeaponClassTest->AttachToActor(GetOwner(), FAttachmentTransformRules::KeepRelativeTransform);
-
-	UE_LOG(LogTemp, Log, TEXT("[PetCombatComponent] Default weapon initialized: %s"), *NewWeapon->GetName());
-	StartAttack();
+	PreparedWeapon = nullptr;
+	StatProvider = nullptr;
+	ItemProvider = nullptr;
+	SoundDelegate.Unbind();
+	NiagaraDelegate.Unbind();
+	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P01][ShutdownCombat] 종료 정리 Pet=%s 이전무기=%s 무기잔류=%d 타이머잔류=%d 대상잔류=%d"),
+		*GetNameSafe(GetOwner()), *WeaponName, IsValid(DefaultWeaponClassTest),
+		GetWorld() && GetWorld()->GetTimerManager().TimerExists(AttackTimerHandle), CurrentTarget.IsValid());
 }
+
 
 void UPetCombatComponent::SetProviders(
     TScriptInterface<IPetStatProviderInterface> InStatProvider,
@@ -120,11 +213,24 @@ void UPetCombatComponent::SetProviders(
 
 void UPetCombatComponent::StartAttack()
 {
-	if (bIsAttacking) return;
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	if (bShuttingDown || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !IsValid(DefaultWeaponClassTest)
+		|| !IsValidAttackTarget(CurrentTarget.Get()) || !StatProvider.GetObject() || StatProvider->GetFinalStat(EPetStatType::AttackSpeed) <= 0.f)
+	{
+		UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P03][StartAttack] 공격 대기 Pet=%s 준비=%d 무기=%s 대상=%s 종료=%d"),
+			*GetNameSafe(Pet), Pet && Pet->IsPetReady(), *GetNameSafe(DefaultWeaponClassTest.Get()), *GetNameSafe(CurrentTarget.Get()), bShuttingDown);
+		return;
+	}
+	if (bIsAttacking)
+	{
+		return;
+	}
 	bIsAttacking = true;
 	RefreshAttackTimer();
-	UE_LOG(LogTemp, Log, TEXT("[PetCombatComponent] Attack started."));
+	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P03][StartAttack] 공격 시작 Pet=%s 대상=%s"),
+		*Pet->GetName(), *GetNameSafe(CurrentTarget.Get()));
 }
+
 
 void UPetCombatComponent::StopAttack()
 {
@@ -132,12 +238,18 @@ void UPetCombatComponent::StopAttack()
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(AttackTimerHandle);
-		UE_LOG(LogTemp, Log, TEXT("[PetCombatComponent] Attack stopped."));
+		UE_LOG(LogTemp, Log, TEXT("[UPetCombatComponent] [P02][StopAttack] 공격 중단"));
 	}
 }
 
 void UPetCombatComponent::OnAttack(const FVector& TargetLocation)
 {
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	if (bShuttingDown || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !IsValid(DefaultWeaponClassTest) || !IsValidAttackTarget(CurrentTarget.Get()) || !StatProvider.GetObject() || StatProvider->GetFinalStat(EPetStatType::AttackSpeed) <= 0.f)
+	{
+		return;
+	}
+
     CurrentTargetLocation = TargetLocation;
 
     if (!bIsAttacking)
@@ -155,22 +267,57 @@ void UPetCombatComponent::OnAttack(const FVector& TargetLocation)
 
 void UPetCombatComponent::OnStatChanged(EPetStatType StatType, float NewValue)
 {
-    if (StatType == EPetStatType::AttackSpeed && bIsAttacking)
-    {
-        // 공격 속도가 바뀌면 즉시 타이머 갱신
-        RefreshAttackTimer();
-    }
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	if (!Pet || !Pet->IsPetAlive())
+	{
+		return;
+	}
+
+	if (StatType != EPetStatType::AttackSpeed)
+	{
+		return;
+	}
+	if (NewValue <= 0.f)
+	{
+		StopAttack();
+	}
+	else if (bIsAttacking)
+	{
+		RefreshAttackTimer();
+	}
+	else if (CurrentTarget.IsValid())
+	{
+		StartAttack();
+	}
 }
+
 
 void UPetCombatComponent::RefreshAttackTimer()
 {
-    if (!StatProvider.GetObject()) return;
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	if (!Pet || !Pet->IsPetAlive())
+	{
+		return;
+	}
+
+	if (!StatProvider.GetObject())
+	{
+		return;
+	}
 
     UWorld* World = GetWorld();
-    if (!World) return;
+	if (!World)
+	{
+		return;
+	}
 
     const float AttackSpeed = StatProvider->GetFinalStat(EPetStatType::AttackSpeed);
-    const float Interval = (AttackSpeed > 0.f) ? (1.f / AttackSpeed) : 1.f;
+    if (!FMath::IsFinite(AttackSpeed) || AttackSpeed <= 0.f)
+	{
+		StopAttack();
+		return;
+	}
+	const float Interval = 1.f / AttackSpeed;
 
     // 기존 타이머 반복 주기를 교체
     World->GetTimerManager().SetTimer(
@@ -180,14 +327,19 @@ void UPetCombatComponent::RefreshAttackTimer()
         Interval,
         true
     );
-	UE_LOG(LogTemp, Log, TEXT("[PetCombatComponent] Attack timer refreshed. Interval: %f seconds."), Interval);
+	UE_LOG(LogTemp, Log, TEXT("[UPetCombatComponent] [P02][RefreshAttackTimer] 공격 주기 갱신 간격=%f초"), Interval);
 }
 
 void UPetCombatComponent::SetAttackTarget(AActor* NewTarget)
 {
-    if (!IsValid(NewTarget)) return;
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	if (bShuttingDown || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !IsValid(DefaultWeaponClassTest)
+		|| !IsValidAttackTarget(NewTarget))
+	{
+		return;
+	}
 
-    const bool bWasAttacking = CurrentTarget.IsValid();
+    const bool bWasAttacking = bIsAttacking;
     CurrentTarget = NewTarget;
 
     // Target을 향해 회전하도록 Focus 설정
@@ -222,10 +374,12 @@ void UPetCombatComponent::ClearAttackTarget()
 
 void UPetCombatComponent::ExecuteAttack()
 {
-    if (!CurrentTarget.IsValid())
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	if (bShuttingDown || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !IsValid(DefaultWeaponClassTest) || !IsValidAttackTarget(CurrentTarget.Get())
+		|| !StatProvider.GetObject() || StatProvider->GetFinalStat(EPetStatType::AttackSpeed) <= 0.f)
     {
         StopAttack();
-		UE_LOG(LogTemp, Warning, TEXT("[PetCombatComponent] ExecuteAttack called but CurrentTarget is invalid. Stopping attack."));
+		UE_LOG(LogTemp, Warning, TEXT("[UPetCombatComponent] [P03][ExecuteAttack] 공격 중단 사유=준비 또는 무기 또는 대상 무효"));
         return;
     }
 
@@ -235,61 +389,63 @@ void UPetCombatComponent::ExecuteAttack()
 
 FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
 {
-    FPetAttackInfo Info;
-
-    // StatProvider에서 공격력, 크리티컬 관련 스탯 아이템을 종합하여 적용
-    if (StatProvider.GetObject())
-    {
-        const float AttackPower = StatProvider->GetFinalStat(EPetStatType::AttackPower);
-        const float CritRate = StatProvider->GetFinalStat(EPetStatType::CriticalRate);
-        const float CritDamage = StatProvider->GetFinalStat(EPetStatType::CriticalDamage);
-
-		// 현재 자기 속성에 맞는 보너스 스탯 가져오기
-		const float FireDamageBonus = StatProvider->GetFinalStat(EPetStatType::FireDamageBonus);
-		const float IceDamageBonus = StatProvider->GetFinalStat(EPetStatType::IceDamageBonus);
-		const float WindDamageBonus = StatProvider->GetFinalStat(EPetStatType::WindDamageBonus);
-		const float PoisonDamageBonus = StatProvider->GetFinalStat(EPetStatType::PoisonDamageBonus);
-		const float BleedDamageBonus = StatProvider->GetFinalStat(EPetStatType::BleedDamageBonus);
-
-        // 크리티컬 판정 연산
-        Info.bIsCritical = FMath::FRand() < CritRate;
-        Info.CriticalMultiplier = Info.bIsCritical ? CritDamage : 1.f;
-        Info.FinalDamage = AttackPower * Info.CriticalMultiplier;
-    }
-
-	/*
-    // ItemProvider에서 발사체 아이템 종합 - 발사체에 대한 패턴, 크기, 속도 등을 정의함
-    if (ItemProvider.GetObject())
-    {
-        const FWeaponModifierData Modifier = ItemProvider->GetAggregatedWeaponModifier();
-        //Info.ElementTag = ItemProvider->GetDominantElementTag();
-		Info.ElementTag = Modifier.ElementType;
-
-        // 아이템이 Override를 지정했으면 사용, 없으면 기본값
-        if (!Modifier.OverrideWeaponClass.IsNull())
-		{
-			// Soft class를 동기 로드
-			Info.WeaponClass = Modifier.OverrideWeaponClass.Get();
-		}
-		else
-		{
-			Info.WeaponClass = DefaultWeaponClass;
-		}
-
-		Info.WeaponCount = FMath::Max(1, Modifier.WeaponCountAdd);
-		Info.WeaponSize = Modifier.SizeMultiplier;
-		Info.WeaponSpeed = 1200.f * Modifier.SpeedMultiplier;
-        Info.Pattern = Modifier.Pattern;
-    }
-    else
-    {
-        // 아이템 없으면 기본값
-        Info.WeaponClass = DefaultWeaponClass;
-		Info.WeaponCount = 1;
+	FPetAttackInfo Info;
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	if (!Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !StatProvider.GetObject() || !IsValid(DefaultWeaponClassTest))
+	{
+		return Info;
 	}
-	*/
-
+	Info.DamageContext.AttackId = FGuid::NewGuid();
+	Info.DamageContext.SourceActor = GetOwner();
+	Info.DamageContext.SourceController = Pet->GetController();
+	Info.DamageContext.SourcePetRowName = Pet->GetPetRowName();
+	Info.DamageContext.SourcePetInstanceId = Pet->GetPetInstanceId();
+	Info.DamageContext.Element = DefaultWeaponClassTest->GetAttackElement();
+	Info.DamageContext.Target = FCombatTargetRef::Capture(CurrentTarget.Get());
+	Info.ElementTag = Info.DamageContext.Element;
+	Info.FireDamageBonus = StatProvider->GetFinalStat(EPetStatType::FireDamageBonus);
+	Info.IceDamageBonus = StatProvider->GetFinalStat(EPetStatType::IceDamageBonus);
+	Info.WindDamageBonus = StatProvider->GetFinalStat(EPetStatType::WindDamageBonus);
+	Info.PoisonDamageBonus = StatProvider->GetFinalStat(EPetStatType::PoisonDamageBonus);
+	Info.BleedDamageBonus = StatProvider->GetFinalStat(EPetStatType::BleedDamageBonus);
+	float Bonus = 0.f;
+	const FName Element = Info.ElementTag.GetTagName();
+	if (Element == TEXT("Combat.Element.Fire"))
+	{
+		Bonus = Info.FireDamageBonus;
+	}
+	else if (Element == TEXT("Combat.Element.Ice"))
+	{
+		Bonus = Info.IceDamageBonus;
+	}
+	else if (Element == TEXT("Combat.Element.Poison"))
+	{
+		Bonus = Info.PoisonDamageBonus;
+	}
+	else if (Element == TEXT("Combat.Element.Bleed"))
+	{
+		Bonus = Info.BleedDamageBonus;
+	}
+	else if (Element == TEXT("Combat.Element.Water"))
+	{
+		Bonus = StatProvider->GetFinalStat(EPetStatType::WaterDamageBonus);
+	}
+	Info.bIsCritical = FMath::FRand() < FMath::Clamp(StatProvider->GetFinalStat(EPetStatType::CriticalRate), 0.f, 1.f);
+	Info.CriticalMultiplier = Info.bIsCritical ? StatProvider->GetFinalStat(EPetStatType::CriticalDamage) : 1.f;
+	const double Damage = static_cast<double>(StatProvider->GetFinalStat(EPetStatType::AttackPower)) * Info.CriticalMultiplier * (1.0 + Bonus);
+	Info.FinalDamage = FMath::IsFinite(Damage) && Damage > 0.0 && Damage <= MAX_flt ? static_cast<float>(Damage) : 0.f;
+	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P03][BuildAttackInfo] 공격 확정 Pet=%s 인스턴스=%s 공격=%s 속성=%s 피해=%.2f 치명타=%d 보너스=%.2f 대상세대=%u"),
+		*Pet->GetName(), *Info.DamageContext.SourcePetInstanceId.ToString(), *Info.DamageContext.AttackId.ToString(), *Info.ElementTag.ToString(), Info.FinalDamage, Info.bIsCritical, Bonus, Info.DamageContext.Target.ActivationGeneration);
 	return Info;
+}
+
+bool UPetCombatComponent::IsValidAttackTarget(AActor* Target) const
+{
+	const ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(Target);
+	if (!IsValid(Enemy) || Enemy->IsActorBeingDestroyed() || !Enemy->IsCombatReady()
+		|| !Enemy->CanBeDamaged() || Enemy->GetWorld() != GetWorld() || !GetOwner() || !StatProvider.GetObject()) { return false; }
+	const float Range = StatProvider->GetFinalStat(EPetStatType::AttackRange);
+	return FMath::IsFinite(Range) && Range > 0.f && FVector::DistSquaredXY(GetOwner()->GetActorLocation(), Enemy->GetActorLocation()) <= FMath::Square(static_cast<double>(Range));
 }
 
 void UPetCombatComponent::SpawnWeapons(
@@ -303,7 +459,7 @@ void UPetCombatComponent::SpawnWeapons(
 		return;
 	}
 
-	UE_LOG(LogTemp, Warning, TEXT("[UPetCombatComponent] SpawnWeapons: WeaponClass is valid. Proceeding with attack."));
+	UE_LOG(LogTemp, Verbose, TEXT("[UPetCombatComponent] [P03][SpawnWeapons] 무기에 공격 전달"));
 	DefaultWeaponClassTest->OnAttack(AttackInfo, TargetLocation);
 
 

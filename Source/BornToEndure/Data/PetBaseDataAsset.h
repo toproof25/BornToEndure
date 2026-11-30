@@ -37,6 +37,10 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Stats")
     FPetBaseStatSheet BaseStats;
 
+	/** 0~1 비율. 미설정 속성은 저항 0입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Combat")
+	TMap<FGameplayTag, float> ElementResistances;
+
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AI")
     TSoftObjectPtr<UBehaviorTree> BehaviorTree;
 

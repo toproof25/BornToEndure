@@ -1,4 +1,8 @@
-﻿#pragma once
+﻿/**
+ * @file PetCombatComponent.h
+ * @brief Pet의 무기 준비 결과와 공격 및 종료 수명 계약을 정의합니다.
+ */
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
@@ -60,7 +64,20 @@ public:
 
 	UPROPERTY()
 	TObjectPtr<ABaseWeapon> DefaultWeaponClassTest;
+
 	void InitializeDefaultWeapon(const FWeaponItemDataRow& WeaponItemDataRow);
+	/** 새 무기를 준비한 뒤 확정하며, 준비 실패 시 기존 장비를 보존합니다. */
+	bool TryInitializeDefaultWeapon(const FWeaponItemDataRow& WeaponItemDataRow);
+	/** 반복 호출할 수 있는 종료 처리입니다. 공격, 무기, Provider를 정리합니다. */
+	void ShutdownCombat();
+	/**
+	 * 기존 무기를 보존한 채 초기화·부착까지 준비합니다.
+	 * @return 확정 전까지 이 컴포넌트가 보관하는 후보 Actor. 실패 시 후보를 회수하고 nullptr입니다.
+	 */
+	ABaseWeapon* PrepareWeapon(const FWeaponItemDataRow& Row);
+	/** PrepareWeapon에서 받은 Actor만 확정합니다. 호출 전에 소유 목록을 일관된 상태로 반영해야 합니다. */
+	void CommitPreparedWeapon(ABaseWeapon* PreparedWeaponActor);
+	void UnequipWeapon();
 
 	/**
 	 * @brief StatProvider와 ItemProvider를 설정하는 함수
@@ -103,6 +120,10 @@ private:
 
 	FTimerHandle AttackTimerHandle;
 	bool bIsAttacking = false;
+	bool bShuttingDown = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<ABaseWeapon> PreparedWeapon;
 	FVector CurrentTargetLocation = FVector::ZeroVector;
 
 	/**
@@ -140,6 +161,8 @@ private:
 
 public:
 
+	/** 현재 월드의 준비된 적이며 피해 허용·최종 2D 사거리 안에 있는지 검사합니다. */
+	bool IsValidAttackTarget(AActor* Target) const;
 	void SetAttackTarget(AActor* NewTarget);
 	void ClearAttackTarget();
 	AActor* GetCurrentTarget() const { return CurrentTarget.Get(); }

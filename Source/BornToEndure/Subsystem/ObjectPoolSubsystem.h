@@ -1,4 +1,7 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
+﻿/**
+ * @file ObjectPoolSubsystem.h
+ * @brief Actor 클래스별 공유 풀과 사용 참조 수의 조회 및 수명 계약을 정의합니다.
+ */
 
 #pragma once
 
@@ -50,6 +53,9 @@ public:
 	void RemovePoolActor(TSubclassOf<AActor> PoolActor);
 
 public:
+	/** 등록되지 않은 클래스는 0을 반환합니다. */
+	int32 GetPoolUseCount(TSubclassOf<AActor> ActorClass) const;
+
 	/**
 	 * @brief 특정 발사체 클래스의 풀 상태를 반환합니다. (디버그 및 UI 용도)
 	 * @param ActorClass 조회할 클래스
@@ -77,6 +83,11 @@ private:
 	 * @note Key: AActor 클래스 타입, Value: 해당 클래스 타입의 풀 크기
 	 */
 	TMap<TSubclassOf<AActor>, int32> UsePoolCount;
+
+	/** 마지막 사용자가 해제됐지만 진행 중 발사체의 반환을 기다리는 클래스입니다. */
+	UPROPERTY(Transient)
+	TSet<TSubclassOf<AActor>> RetiringPoolClasses;
+	void CleanupReleasedPool(TSubclassOf<AActor> ActorClass);
 
 	// World가 절대 nullptr이 아님을 보장 (이렇게 해야 안전하다고 함..?)
 	UWorld* GetWorldChecked();

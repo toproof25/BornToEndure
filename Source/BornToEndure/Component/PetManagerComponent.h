@@ -39,6 +39,7 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 public:
 
@@ -99,6 +100,10 @@ public:
     UFUNCTION(BlueprintPure, Category = "Pet")
     APetCompanionCharacter* GetActivePet() const;
 
+	/** 소유 Pet에게 성공한 변경만 통지합니다. 기존 노출 함수는 이 경로에 위임합니다. */
+	bool TryGiveItemToPet(APetCompanionCharacter* TargetPet, FItemDataHandle ItemData);
+	bool TryRemoveItemFromPet(APetCompanionCharacter* TargetPet, const FGuid& InstanceId);
+
     UFUNCTION(BlueprintPure, Category = "Pet")
     int32 GetPetCount() const { return PetList.Num(); }
 
@@ -124,6 +129,11 @@ public:
     float SpawnOffsetDistance = 120.f;
 
 private:
+	bool bEndingPlay = false;
+
+	UFUNCTION()
+	void HandlePetDestroyed(AActor* DestroyedActor);
+
     UPROPERTY(VisibleAnywhere, Category = "Pet")
     TArray<TObjectPtr<APetCompanionCharacter>> PetList;
 

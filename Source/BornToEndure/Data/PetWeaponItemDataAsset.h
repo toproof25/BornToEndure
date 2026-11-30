@@ -1,4 +1,8 @@
-﻿#pragma once
+﻿/**
+ * @file PetWeaponItemDataAsset.h
+ * @brief Pet 무기의 클래스와 외형 및 공격 속성을 설정하는 공통 데이터입니다.
+ */
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Data/PetItemDataAsset.h"
@@ -33,6 +37,10 @@ class BORNTOENDURE_API UPetWeaponItemDataAsset : public UPetItemDataAsset
 	GENERATED_BODY()
 
 public:
+	/** 빈 값은 Normal이며 시너지 태그와 독립적인 무기의 단일 공격 속성입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data", meta = (Categories = "Combat.Element"))
+	FGameplayTag AttackElement;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data")
 	TSubclassOf<ABaseWeapon> WeaponClass;
 

@@ -1,4 +1,8 @@
-﻿#include "Item/Weapon/BaseWeapon.h"
+﻿/**
+ * @file BaseWeapon.cpp
+ * @brief Pet 무기의 공통 외형과 공격 효과 데이터를 초기화합니다.
+ */
+#include "Item/Weapon/BaseWeapon.h"
 
 #include "Subsystem/EffectSubsystem.h"
 #include "Data/DataTableRow/WeaponItemDataRow.h"
@@ -21,6 +25,20 @@ ABaseWeapon::ABaseWeapon()
 	WeaponStaticMesh->SetVisibility(false);
 }
 
+
+bool ABaseWeapon::TryInitializeWeapon(const UPetWeaponItemDataAsset& ItemData)
+{
+	if (IsActorBeingDestroyed())
+	{
+		return false;
+	}
+	InitializeWeapon(ItemData);
+	const bool bReady = !IsActorBeingDestroyed();
+	UE_LOG(LogBaseWeapon, Display, TEXT("[ABaseWeapon] [P01][TryInitializeWeapon] 공통 초기화 무기=%s DA=%s 성공=%d"),
+		*GetName(), *ItemData.GetPathName(), bReady);
+	return bReady;
+}
+
 void ABaseWeapon::InitializeWeapon(const UPetWeaponItemDataAsset& ItemData)
 {
 	WeaponStaticMesh->SetStaticMesh(ItemData.WeaponStaticMesh.LoadSynchronous());
@@ -30,6 +48,20 @@ void ABaseWeapon::InitializeWeapon(const UPetWeaponItemDataAsset& ItemData)
 	WeaponStaticMesh->SetVisibility(false);
 
 	WeaponType = EWeaponType::Fire;
+	AttackElement = ItemData.AttackElement;
+	const FGameplayTag ElementRoot = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element"));
+	if (!AttackElement.IsValid() || !AttackElement.MatchesTag(ElementRoot)
+		|| (AttackElement.GetTagName() != TEXT("Combat.Element.Normal")
+			&& AttackElement.GetTagName() != TEXT("Combat.Element.Fire")
+			&& AttackElement.GetTagName() != TEXT("Combat.Element.Water")
+			&& AttackElement.GetTagName() != TEXT("Combat.Element.Ice")
+			&& AttackElement.GetTagName() != TEXT("Combat.Element.Poison")
+			&& AttackElement.GetTagName() != TEXT("Combat.Element.Bleed")))
+	{
+		AttackElement = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Normal"));
+	}
+	UE_LOG(LogBaseWeapon, Display, TEXT("[ABaseWeapon] [P03][InitializeWeapon] 속성 적용 무기=%s 속성=%s"),
+		*GetName(), *AttackElement.ToString());
 
 	SpawnSoundId = ItemData.WeaponPrimaryAssetIds.SpawnSoundId;
 	SpawnNiagaraId = ItemData.WeaponPrimaryAssetIds.SpawnNiagaraId;

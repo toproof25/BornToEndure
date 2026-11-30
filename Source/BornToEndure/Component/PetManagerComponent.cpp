@@ -5,6 +5,7 @@
 #include "Component/PetManagerComponent.h"
 
 #include "Character/Pet/PetCompanionCharacter.h"
+#include "Character/Pet/PetCompanionAIController.h"
 #include "Data/PetItemDataAsset.h"
 #include "Engine/AssetManager.h"
 #include "Component/PetItemComponent.h"
@@ -33,52 +34,129 @@ void UPetManagerComponent::BeginPlay()
 APetCompanionCharacter* UPetManagerComponent::SpawnAndAddPet(FName RowName, TSoftObjectPtr<UPetBaseDataAsset> PetDataAsset)
 {
 	UWorld* World = GetWorld();
-	if (!World || !IsValid(DefaultPetClass.Get()))
+	APawn* OwnerPawn = Cast<APawn>(GetOwner());
+	if (bEndingPlay || !World || World->bIsTearingDown || !IsValid(OwnerPawn) || OwnerPawn->IsActorBeingDestroyed()
+		|| !OwnerPawn->HasAuthority() || RowName.IsNone() || !DefaultPetClass
+		|| DefaultPetClass->HasAnyClassFlags(CLASS_Abstract))
 	{
-		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] Pet을 스폰할 월드 또는 클래스가 없습니다: %s"), *RowName.ToString());
+		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] 요청 거부 행=%s 사유=Owner 또는 클래스 또는 종료 상태"), *RowName.ToString());
 		return nullptr;
 	}
-
 	UPetBaseDataAsset* LoadedPetData = PetDataAsset.LoadSynchronous();
 	if (!IsValid(LoadedPetData))
 	{
-		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] Pet DataAsset 로드 실패: %s"), *RowName.ToString());
+		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] DA 로드 실패 행=%s"), *RowName.ToString());
 		return nullptr;
 	}
 
-	const FTransform SpawnTransform = CalculateSpawnTransform(PetList.Num());
+	const FGuid InstanceId = FGuid::NewGuid();
+	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] 스폰 요청 GUID=%s 행=%s DA=%s Owner=%s World=%s"),
+		*InstanceId.ToString(), *RowName.ToString(), *GetPathNameSafe(LoadedPetData), *OwnerPawn->GetName(), *World->GetName());
 	FActorSpawnParameters SpawnParams;
-	SpawnParams.Owner = GetOwner();
+	SpawnParams.Owner = OwnerPawn;
+	SpawnParams.Instigator = OwnerPawn;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
-
-	APetCompanionCharacter* NewPet = World->SpawnActor<APetCompanionCharacter>(DefaultPetClass, SpawnTransform, SpawnParams);
+	APetCompanionCharacter* NewPet = World->SpawnActor<APetCompanionCharacter>(DefaultPetClass, CalculateSpawnTransform(PetList.Num()), SpawnParams);
 	if (!IsValid(NewPet))
 	{
-		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] Pet 스폰 실패: %s"), *RowName.ToString());
+		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] 스폰 실패 GUID=%s"), *InstanceId.ToString());
 		return nullptr;
 	}
 
-	NewPet->InitializeFromDataAsset(RowName, LoadedPetData);
-	PetList.Add(NewPet);
-
-	if (APawn* OwnerPawn = Cast<APawn>(GetOwner()))
+	if (!NewPet->TryInitializePet(RowName, LoadedPetData, OwnerPawn, InstanceId))
 	{
-		NewPet->SetFollowOwner(OwnerPawn);
+		NewPet->Destroy();
+		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] 준비 실패 회수 GUID=%s Added=0"), *InstanceId.ToString());
+		return nullptr;
 	}
 
-	UE_LOG(LogPetManager, Log, TEXT("[UPetManagerComponent] Pet 추가 완료: %s (보유 %d)"), *RowName.ToString(), PetList.Num());
+	PetList.Add(NewPet);
+	NewPet->OnDestroyed.AddUniqueDynamic(this, &UPetManagerComponent::HandlePetDestroyed);
+	NewPet->SetFollowOwner(OwnerPawn);
+	APetCompanionAIController* AI = Cast<APetCompanionAIController>(NewPet->GetController());
+	if (!AI || !AI->TryStartPetAI() || !IsValid(NewPet) || NewPet->IsActorBeingDestroyed())
+	{
+		NewPet->OnDestroyed.RemoveDynamic(this, &UPetManagerComponent::HandlePetDestroyed);
+		PetList.RemoveSingle(NewPet);
+		NewPet->Destroy();
+		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] AI 실패 등록 취소 GUID=%s Added=0 남은수=%d"),
+			*InstanceId.ToString(), PetList.Num());
+		return nullptr;
+	}
+
+	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] 등록 완료 Pet=%s GUID=%s 행=%s 보유=%d Added=1"),
+		*NewPet->GetName(), *InstanceId.ToString(), *RowName.ToString(), PetList.Num());
 	OnPetAdded.Broadcast(this);
-	return NewPet;
+	// 동기 Added 구독자가 Pet을 제거한 경우 소멸 중인 Actor를 반환하지 않습니다.
+	return IsValid(NewPet) && !NewPet->IsActorBeingDestroyed() && PetList.Contains(NewPet) ? NewPet : nullptr;
 }
+
 
 void UPetManagerComponent::RemovePet(APetCompanionCharacter* PetToRemove)
 {
-    if (!PetToRemove) return;
+	if (bEndingPlay || !IsValid(PetToRemove) || !PetList.Contains(PetToRemove))
+	{
+		UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][RemovePet] 제거 생략 Pet=%s 사유=미소유 또는 종료"),
+			*GetNameSafe(PetToRemove));
+		return;
+	}
 
-    PetList.RemoveSingle(PetToRemove);
-    OnPetRemoved.Broadcast(this);
-    PetToRemove->Destroy();
+	const FString PetName = PetToRemove->GetName();
+	const FGuid InstanceId = PetToRemove->GetPetInstanceId();
+	PetToRemove->OnDestroyed.RemoveDynamic(this, &UPetManagerComponent::HandlePetDestroyed);
+	PetList.RemoveSingle(PetToRemove);
+	const bool bDestroyed = PetToRemove->Destroy();
+	if (!bDestroyed && IsValid(PetToRemove) && !PetToRemove->IsActorBeingDestroyed())
+	{
+		PetList.Add(PetToRemove);
+		PetToRemove->OnDestroyed.AddUniqueDynamic(this, &UPetManagerComponent::HandlePetDestroyed);
+		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] [P01][RemovePet] 파괴 실패 목록 복구 Pet=%s GUID=%s"),
+			*PetName, *InstanceId.ToString());
+		return;
+	}
+	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][RemovePet] 제거 완료 Pet=%s GUID=%s 남은수=%d 파괴결과=%d Removed=1"),
+		*PetName, *InstanceId.ToString(), PetList.Num(), bDestroyed);
+	OnPetRemoved.Broadcast(this);
 }
+
+void UPetManagerComponent::HandlePetDestroyed(AActor* DestroyedActor)
+{
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(DestroyedActor);
+	if (!Pet || PetList.RemoveSingle(Pet) == 0)
+	{
+		return;
+	}
+	Pet->OnDestroyed.RemoveDynamic(this, &UPetManagerComponent::HandlePetDestroyed);
+	const bool bNotify = !bEndingPlay && GetWorld() && !GetWorld()->bIsTearingDown;
+	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][HandlePetDestroyed] 외부 파괴 정리 Pet=%s GUID=%s 남은수=%d Removed=%d"),
+		*Pet->GetName(), *Pet->GetPetInstanceId().ToString(), PetList.Num(), bNotify);
+	if (bNotify)
+	{
+		OnPetRemoved.Broadcast(this);
+	}
+}
+
+void UPetManagerComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	bEndingPlay = true;
+	const TArray<TObjectPtr<APetCompanionCharacter>> PetsToDestroy = PetList;
+	PetList.Reset();
+	for (APetCompanionCharacter* Pet : PetsToDestroy)
+	{
+		if (IsValid(Pet))
+		{
+			Pet->OnDestroyed.RemoveDynamic(this, &UPetManagerComponent::HandlePetDestroyed);
+			if (!Pet->IsActorBeingDestroyed())
+			{
+				Pet->Destroy();
+			}
+		}
+	}
+	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][EndPlay] 소유 Pet 정리 원인=%d 대상수=%d 목록잔류=%d UI방송=0"),
+		static_cast<int32>(EndPlayReason), PetsToDestroy.Num(), PetList.Num());
+	Super::EndPlay(EndPlayReason);
+}
+
 
 /*
 void UPetManagerComponent::RequestItemForPet(const FPrimaryAssetId& ItemAssetId)
@@ -102,38 +180,49 @@ void UPetManagerComponent::RequestItemForPet(const FPrimaryAssetId& ItemAssetId)
 */
 void UPetManagerComponent::GiveItemToPet(APetCompanionCharacter* TargetPet, FItemDataHandle ItemData)
 {
-	if (!TargetPet || ItemData.ItemRowName.IsNone()) return;
+	TryGiveItemToPet(TargetPet, ItemData);
+}
 
-	if (!PetList.Contains(TargetPet))
+bool UPetManagerComponent::TryGiveItemToPet(APetCompanionCharacter* TargetPet, FItemDataHandle ItemData)
+{
+	if (bEndingPlay || !IsValid(TargetPet) || TargetPet->IsActorBeingDestroyed() || !PetList.Contains(TargetPet) || !TargetPet->GetItemComponent())
 	{
-		UE_LOG(LogPetManager, Warning, TEXT("[PetManagerComponent] Target pet is not owned."));
-		return;
+		return false;
 	}
-
-	UPetItemComponent* ItemComp = TargetPet->GetItemComponent();
-	if (ItemComp)
+	FGuid InstanceId;
+	if (!TargetPet->GetItemComponent()->TryAddItem(ItemData, InstanceId))
 	{
-		ItemComp->AddItem(ItemData);
+		return false;
+	}
+	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P02][TryGiveItemToPet] 지급 성공 Pet=%s 행=%s GUID=%s"),
+		*GetNameSafe(TargetPet), *ItemData.ItemRowName.ToString(), *InstanceId.ToString());
+	if (IsValid(TargetPet) && !TargetPet->IsActorBeingDestroyed() && PetList.Contains(TargetPet))
+	{
 		OnPetItemReceived.Broadcast(TargetPet);
 	}
+	return true;
 }
+
 
 void UPetManagerComponent::RemoveItemFromPet(APetCompanionCharacter* TargetPet, const FGuid& InstanceId)
 {
-    if (!TargetPet || !InstanceId.IsValid()) return;
-    if (!PetList.Contains(TargetPet))
-    {
-        UE_LOG(LogPetManager, Warning, TEXT("[PetManagerComponent] Target pet is not owned."));
-        return;
-    }
-
-    UPetItemComponent* ItemComp = TargetPet->GetItemComponent();
-    if (ItemComp)
-    {
-		ItemComp->RemoveItem(InstanceId);
-        OnPetItemReceived.Broadcast(TargetPet);
-    }
+	TryRemoveItemFromPet(TargetPet, InstanceId);
 }
+
+bool UPetManagerComponent::TryRemoveItemFromPet(APetCompanionCharacter* TargetPet, const FGuid& InstanceId)
+{
+	if (bEndingPlay || !IsValid(TargetPet) || TargetPet->IsActorBeingDestroyed() || !PetList.Contains(TargetPet)
+		|| !TargetPet->GetItemComponent() || !TargetPet->GetItemComponent()->TryRemoveItem(InstanceId))
+	{
+		return false;
+	}
+	if (IsValid(TargetPet) && !TargetPet->IsActorBeingDestroyed() && PetList.Contains(TargetPet))
+	{
+		OnPetItemReceived.Broadcast(TargetPet);
+	}
+	return true;
+}
+
 
 APetCompanionCharacter* UPetManagerComponent::GetActivePet() const
 {

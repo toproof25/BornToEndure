@@ -851,10 +851,7 @@ void UDebugImGuiComponent::DrawPetInfo()
 		&& Manager->GetPetList().Contains(Pet) && IsValid(Pet->GetItemComponent())
 		&& IsValid(Pet->GetStatComponent()))
 	{
-		TWeakObjectPtr<UPetItemComponent> Items = Pet->GetItemComponent();
-		Manager->RemoveItemFromPet(Pet, RemoveId);
-		const bool bRemoved = Items.IsValid() && !Items->GetOwnedItems().ContainsByPredicate(
-			[RemoveId](const FPetItemInstance& Item) { return Item.InstanceId == RemoveId; });
+		const bool bRemoved = Manager->TryRemoveItemFromPet(Pet, RemoveId);
 		PetActionResult = bRemoved ? TEXT("선택한 인스턴스 제거를 확인했습니다.") : TEXT("제거 결과를 확인하지 못했습니다.");
 	}
 }

@@ -1,5 +1,10 @@
-﻿#include "UI/LevelUpRewardWidget.h"
+﻿/**
+ * @file LevelUpRewardWidget.cpp
+ * @brief 선택한 Pet에게 보상을 지급하고 성공한 경우 입력과 보상 화면을 정리합니다.
+ */
+#include "UI/LevelUpRewardWidget.h"
 #include "Components/Button.h"
+#include "Components/TextBlock.h"
 #include "Core/DefaultPlayerController.h"
 #include "UI/PetEntryWidget.h"
 #include "UI/ItemEntryWidget.h"
@@ -22,6 +27,7 @@ void ULevelUpRewardWidget::NativeOnInitialized()
 
 void ULevelUpRewardWidget::InitializeWithLevelUpData(const FLevelUpDataBundle& InLevelUpData)
 {
+	bRewardClaimed = false;
 	if (!PetListBox || !ItemListBox) return;
 
 	// WBP에서 임시 UI들을 제거
@@ -84,18 +90,33 @@ void ULevelUpRewardWidget::InitializeWithLevelUpData(const FLevelUpDataBundle& I
 
 void ULevelUpRewardWidget::ExitButtonClicked()
 {
-	if (!SelectedPet || SelectedItem.ItemRowName.IsNone()) return;
+	if (bRewardClaimed || bRewardInProgress || !IsValid(SelectedPet) || SelectedItem.ItemRowName.IsNone())
+	{
+		return;
+	}
+	ADefaultPlayerController* PC = GetOwningPlayer<ADefaultPlayerController>();
+	UPetManagerComponent* Manager = PC && PC->GetPawn() ? PC->GetPawn()->FindComponentByClass<UPetManagerComponent>() : nullptr;
+	if (!Manager)
+	{
+		return;
+	}
 
-	ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(GetOwningPlayer());
-	if (!PC) return;
-
-	UPetManagerComponent* PetManager = PC->GetPawn()->FindComponentByClass<UPetManagerComponent>();
-	if (!PetManager) return;
-
+	TGuardValue<bool> RewardGuard(bRewardInProgress, true);
+	if (!Manager->TryGiveItemToPet(SelectedPet, SelectedItem))
+	{
+		if (DescriptionText)
+		{
+			DescriptionText->SetText(FText::FromString(TEXT("보상 지급에 실패했습니다. Pet과 아이템 선택을 확인해 주세요.")));
+		}
+		UE_LOG(LogTemp, Warning, TEXT("[ULevelUpRewardWidget] [P02][ExitButtonClicked] 지급 실패 선택 유지"));
+		return;
+	}
+	bRewardClaimed = true;
 	PC->SetGameInputMode();
-	PetManager->GiveItemToPet(SelectedPet, SelectedItem);
 	RemoveFromParent();
+	UE_LOG(LogTemp, Display, TEXT("[ULevelUpRewardWidget] [P02][ExitButtonClicked] 지급 성공 보상 화면 종료"));
 }
+
 
 void ULevelUpRewardWidget::HandlePetSelected(APetCompanionCharacter* InSelectedPet)
 {

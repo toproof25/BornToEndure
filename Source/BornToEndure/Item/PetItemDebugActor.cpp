@@ -225,17 +225,14 @@ void APetItemDebugActor::GiveItem(EItemType Type, FName RowName)
 		}
 		LoadedWeaponItems.AddUnique(Asset);
 	}
-	TWeakObjectPtr<UPetItemComponent> ItemComponent = Pet->GetItemComponent();
-	const int32 Before = ItemComponent->GetOwnedItems().Num();
 	const FString PetName = PetItemDebug::GetDisplayName(Pet);
 	FItemDataHandle Handle;
 	Handle.ItemType = Type;
 	// FindRow resolves table row keys, not the optional ItemID field.
 	Handle.ItemRowName = RowName;
-	Manager->GiveItemToPet(Pet, Handle);
-	bLastSucceeded = ItemComponent.IsValid() && ItemComponent->GetOwnedItems().Num() == Before + 1;
+	bLastSucceeded = Manager->TryGiveItemToPet(Pet, Handle);
 	LastResult = FString::Printf(TEXT("%s · %s → %s"),
-		bLastSucceeded ? TEXT("인스턴스 추가 확인") : TEXT("추가 미확인"), *RowName.ToString(), *PetName);
+		bLastSucceeded ? TEXT("지급 성공") : TEXT("지급 실패"), *RowName.ToString(), *PetName);
 }
 #endif
 

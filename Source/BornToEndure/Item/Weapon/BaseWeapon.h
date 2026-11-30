@@ -35,9 +35,12 @@ public:
 	* @brief 무기 데이터 테이블 행 구조체를 설정하는 함수
 	* - WeaponItemDataRow 구조체를 기반으로 무기 데이터를 설정
 	* - 부모 클래스에서는 공통 데이터 설정만 수행하며, 자식 클래스에서 추가 데이터 설정 구현
-	* - 항상 자식 클래스에서는 Super::SetWeaponData(ItemData)를 호출해야 함
+	* - 공통 설정 후 파생 OnInitalizeWeapon에서 추가 데이터를 적용
 	*/
+
 	void InitializeWeapon(const UPetWeaponItemDataAsset& ItemData);
+	/** 기존 초기화 진입점을 유지하며 파생 무기의 준비 실패를 호출자에게 전달합니다. */
+	virtual bool TryInitializeWeapon(const UPetWeaponItemDataAsset& ItemData);
 
 	/**
 	* @brief 무기 공격 함수
@@ -47,7 +50,12 @@ public:
 	*/
 	virtual void OnAttack(const FPetAttackInfo& AtkInfo, const FVector& TargetLocation) PURE_VIRTUAL(ABaseWeapon::OnAttack, );
 
+	FGameplayTag GetAttackElement() const { return AttackElement; }
+
 protected:
+	/** 초기화 시 복사한 속성입니다. 빈 DA 속성은 Normal로 저장합니다. */
+	FGameplayTag AttackElement;
+
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void OnInitalizeWeapon(const UPetWeaponItemDataAsset& ItemData) PURE_VIRTUAL(ABaseWeapon::OnInitalizeWeapon, );
