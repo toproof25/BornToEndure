@@ -1,9 +1,15 @@
-// Distributed under the MIT License (MIT) (see accompanying LICENSE file)
+﻿// Distributed under the MIT License (MIT) (see accompanying LICENSE file)
+
+/**
+ * @file DebugExecBindings.cpp
+ * @brief 콘솔 명령 단축키를 기본 입력 객체와 실행 중인 플레이어 입력에 등록한다.
+ */
 
 #include "DebugExecBindings.h"
 
 #include "ImGuiModuleSettings.h"
 
+#include <GameFramework/InputSettings.h>
 #include <GameFramework/PlayerInput.h>
 #include <UObject/UObjectIterator.h>
 
@@ -85,8 +91,9 @@ namespace DebugExecBindings
 
 		const FKeyBind KeyBind = CreateKeyBind(KeyInfo, Command);
 
-		// Update default player input, so changes will be visible in all PIE sessions created after this point.
-		if (UPlayerInput* DefaultPlayerInput = GetMutableDefault<UPlayerInput>())
+		// 프로젝트 기본 입력 클래스의 CDO에 새 PIE 세션용 단축키 등록
+		UClass* DefaultPlayerInputClass = UInputSettings::GetDefaultPlayerInputClass();
+		if (UPlayerInput* DefaultPlayerInput = GetMutableDefault<UPlayerInput>(DefaultPlayerInputClass))
 		{
 			UpdatePlayerInput(DefaultPlayerInput, KeyBind);
 		}
