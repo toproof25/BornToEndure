@@ -154,7 +154,7 @@ P01 이후의 단계는 성공한 선행 단계 상태에서 개별 실행한다
 | P02 | 무기 슬롯·Stat 기본 계약 | 필수 | P01 | COMPLETED | 단일 무기·실패 보존·Stat 자동 검증과 무기 제거·중복·상점 품절·레벨업 보상·Stat 원복 사용자 확인 완료. |
 | P03 | 공격 속성·공통 피해 | 필수 | P02 | COMPLETED | UHT·빌드·자동 검증 6개 및 사용자 전투 로그·교체/제거·보상 회귀 확인 완료. |
 | P04 | Pet 피격·Downed | 필수 | P03 | COMPLETED | 자동 검증 8/8 통과. Pet HP 감소·Downed 후 공격 중단 사용자 확인. |
-| P05 | 상태이상 | 필수 | P04 | NOT_STARTED | 효과 데이터·기간·스택·반환 정리. |
+| P05 | 상태이상 | 필수 | P04 | COMPLETED | 공용 효과 DA, 기간·스택·반환 정리, 자동화 및 화상 실전 확인. |
 | P06 | 가역 시너지와 단계 | 필수 | P02 | NOT_STARTED | 정확 집계, tier 승강, Source 제거·재적용 결정성. |
 | P07 | 무기 특수 효과 | 기능 | P05, P06 | NOT_STARTED | 공격·적중·처치 트리거와 연쇄 한도. |
 | P08 | AI 고유 액티브·시너지 교체 | 기능 | P05, P06 | NOT_STARTED | 자동 사용, 취소, 교체 후 쿨타임 유지. |
@@ -658,33 +658,24 @@ Downed에 진입하면 생명 상태를 먼저 확정하고 AI·이동·공격�
 
 ### P05 — 상태이상
 
-**목적·상태** — 수신자별 데이터 효과와 시간·스택·정리 계약. 필수, P04, 최초 NOT_STARTED.
+**목적·상태** — 필수, 선행 P04. 공용 DA를 참조한 공격이 수신자에 상태이상을 부착하며, 주기 피해와 이동 둔화를 한 정의에 함께 구성할 수 있다. 상태는 6절을 따른다.
 
-**기존 → 목표** — 현재 피해는 한 번의 히트만 처리. 기본 속성과 상태이상 프로필을 독립적으로 정의하고 양수 피해 및 유효 대상에만 승인된 부착 규칙을 적용한다. Burning/Poisoned/Bleeding의 주기 피해, Wet의 상태 표식, Frostbite의 효과형 후보를 각각 시험한다.
+| 파일 | 역할 |
+|---|---|
+| `CombatStatusEffectTypes.h`, `CombatStatusEffectDataAsset.h` | 태그·기간·중첩과 독립적인 주기 피해·이동 둔화 설정, 이름·설명 및 유효성 검사. 둘 다 비활성인 설정은 표식이다. |
+| `PetWeaponItemDataAsset.h`, `BaseWeapon.h/.cpp` | 공용 DA 참조와 부착 확률을 저장하고 장착 시 유효한 설정을 값으로 복사. 동일 무기에서 같은 태그는 첫 유효 설정만 사용. |
+| `CombatDamageEvent.h`, `PetCombatComponent.cpp` | `BuildAttackInfo`에서 효과 설정을 발사 스냅샷에 추가. 발사체는 기존 컨텍스트 전달 경로를 사용한다. |
+| `BaseEnemyCharacter.h/.cpp`, `PetCompanionCharacter.h/.cpp` | `TakeDamage`에서 실제 양수 피해 및 콜백 후 대상 생존·활성 검증을 거쳐 적용. Enemy는 기본 이동 속도, Pet은 기존 Stat Source로 둔화를 계산. 풀 반환·Downed·EndPlay에서 효과를 정리한다. |
+| `CombatStatusEffectComponent.h/.cpp` | 태그별 레코드와 대상당 타이머 하나. 만료, 틱, 스택, 세대 및 revision 검증. |
+| `DefaultGameplayTags.ini`, `PetStatusEffectTests.cpp` | Burning·Wet·Frostbite·Poisoned·Bleeding·Plague 태그 및 임시 DA 기반 자동화. 실전 DA·DT와 BT는 편집하지 않는다. |
 
-| 작업 | 파일/애셋 | 수정 대상 | 작업 내용 | 이유 |
-|---|---|---|---|---|
-| ADD | `S/Data/CombatStatusEffectTypes.h`, `S/Component/CombatStatusEffectComponent.{h,cpp}` | `FCombatStatusEffectSpec`, 활성 인스턴스와 timer | 상태 ID·효과 타입·기간·주기·스택, 만료 및 초기화 | Enemy/Pet 공통 관리 |
-| MODIFY | `S/Data/PetWeaponItemDataAsset.h`, `S/Data/CombatDamageEvent.h`, `S/Component/PetCombatComponent.{h,cpp}` | 선택적 부착 spec, context 부착 배열 | 속성 하나와 별개로 효과 스냅샷 전달 | 발사 시 값 고정 |
-| MODIFY | `S/Character/Enemy/BaseEnemyCharacter.{h,cpp}`, `S/Character/Pet/PetCompanionCharacter.{h,cpp}` | native 상태 컴포넌트, `TakeDamage`, 활성/Downed/EndPlay | 피격 후 검증 및 상태 초기화·해제 | 풀 세대 간 누수 방지 |
-| MODIFY | `S/Component/PetStatComponent.{h,cpp}`, `Config/DefaultGameplayTags.ini` | 상태 source 등록·5 상태 태그 | 이동 스탯 변경과 상태 조회 | 일관된 적용·복구 |
-| REUSE | `/Game/Data/Items/WeaponItems/FireWeaopnItems/DA_Weapon_Fire_01`, Water/Ice DA, `/Game/Maps/PetTest` | 발사체·저항 경로 | 테스트 fixture로 값 검증. Production 상태 profile 값은 승인 전 보류 | 기존 DPS 보호 |
+**데이터 계약** — 주기 피해는 고정량 또는 부착 시점 최대 HP 비율, 이동 감소는 고정 cm/s 또는 0~1 비율. 스택은 수치에 곱한다. 서로 다른 상태의 고정 감소는 합산하고, 비율은 배율로 합성한다. Pet 이동 수정은 기존 가산·배율·Override 우선 규칙을 따른다. 대상·태그당 레코드 하나를 유지한다. `Ignore`는 유지, `Refresh`는 기존 스택으로 기간 갱신, `AddUpToCap`은 상한까지 중첩하고 기간 갱신한다. 같은 태그에 다른 정의가 들어오면 활성 정의를 보존한다. 갱신 시 주기·사용 횟수는 유지하며 최근 성공 적용의 출처와 피해 값을 사용한다.
 
-**C++ 명세** — 신규 `USTRUCT(BlueprintType) FCombatStatusEffectSpec`에 `StatusTag`, `DurationSeconds`, `TickIntervalSeconds`, `MaxStacks=1`, `StackPolicy`(Ignore/Refresh/AddUpToCap), `Magnitude`, `EffectKind`(Marker/PeriodicDamage/MoveSpeedModifier), `PeriodicElement`, 부착 확률 [0,1]. 데이터 필드는 `EditDefaultsOnly`이고 실행 원본 값은 복사한다. 한 대상/태그의 active record는 SourceGUID, source context, active generation, 만료/다음 tick 시각, stack을 갖는다. 기본안은 태그당 한 그룹, 중첩 시 최근 성공 적용의 source 귀속을 사용하며 source별 경쟁 정책은 10절 승인. `bool TryApplyStatus(const FCombatStatusEffectSpec&, const FCombatDamageContext&)`, `void ClearAllEffects()`, `bool HasStatus(FGameplayTag) const`, native `OnStatusChanged(FGameplayTag, int32 StackCount)`. `FTimerHandle` 하나로 가장 가까운 tick/만료를 예약. 매 처리 때 대상 활성 세대와 record revision 확인. 동일 시각에는 만료 우선, hitch당 처리 수 상한과 스킵 기준을 확정한다. 한 번의 DoT는 P03 TakeDamage를 호출하고 새로운 상태나 무기 proc을 유발하지 않는다.
+**시간·수명 계약** — 월드 시간 기준 가장 가까운 틱 또는 만료를 일회성 TimerManager로 예약한다. 동시에 도래하면 만료가 우선이다. 즉시 실행 설정은 명중의 피해 재진입 방지 구간이 끝난 뒤 다음 타이머 기회에 실행한다. 지연된 주기는 효과당 한 번과 콜백당 최대 8회만 실행하고 초과분은 건너뛴다. DoT는 틱마다 새 공격 ID를 사용하고 원래 출처를 유지하며 기존 저항·방어·보상 경로를 따른다. DoT에서 상태이상 재부착을 차단한다. 효과 처리 콜백 뒤 활성 세대와 레코드 revision을 검증해 풀 재사용이나 재부착 시 이전 실행을 폐기한다.
 
-Frostbite의 이동 수정은 Pet Stat source 경로 및 Enemy의 기본 이동 속도/활성 상태에서 계산. 제거 시 현재 기본값으로 복원하고 Reset 뒤 새 활성 Enemy의 이동은 이전 값과 독립. Downed는 Item/시너지를 유지하고 임시 상태이상의 정리 정책은 승인에서 확정한다. P05 기본안은 임시 상태를 정리한다. 추가 모듈 없음.
+**복합 설정 예시** — Plague DA 한 개에 30초, 초당 최대 HP 1% 원시 피해, 이동 속도 10% 감소를 설정한다. 첫 실행을 1초 뒤로 두면 1~29초에 최대 29회, 즉시 실행을 켜면 정상 프레임에서 최대 30회다. 무기별 부착 확률은 DA 참조에 둔다. P07/P08에서 범위 대상 선정과 proc·스킬 실행을 연결할 때 같은 설정을 재사용할 수 있다.
 
-**에디터 명세** — `Combat.Status.Burning`, Wet, Frostbite, Poisoned, Bleeding 태그를 제안. 테스트 DA 또는 native fixture에 예시 Duration 3초, 1초 간격, 최대 2스택을 둔다. 실제 무기·종 수치 보정은 승인 필요. 상태 태그와 속성 태그는 구분하고 Asset readback에서 각각 확인.
-
-**절차** — ① 다섯 태그와 명세를 추가한다. ② 대상별 timer·스택 및 pool 세대 검증 작성. ③ Projectile/직접 피격 이후 적용과 P03의 피해·귀속 재사용. ④ 최대 중첩, 동기 사망, 재사용, Pet 종료 정리 검증.
-
-| 목적 | 환경·사전 조건 | 절차 | 기대·실패 판정 |
-|---|---|---|---|
-| 효과 데이터 | Editor Build, 테스트 World clock·다섯 spec | hit/저항100%, 중첩·갱신·만료, Wet 조회/Frostbite 제거 | 조건 충족만 적용. Ignore/Refresh/Cap과 속도 복구 일치. 0 피해 및 만료 이후 추가 효과는 실패. |
-| 세대/Downed | PIE, 풀 적과 Pet, DoT 활성 | 죽는 tick 뒤 같은 객체 재활성, Pet HP 0, 블록된 시전/효과 취소 | 구 대상에 후속 tick/상태/이속 없음. HP·보상 한 번, 활성 시너지 유지. |
-| 지연·재진입 | 자동화, 만료=틱 경계 및 callback에 추가/제거 | 긴 프레임 후 세대 무효화와 다시 부착 | 한정된 스케줄 처리, 새 record 또는 다음 대상에 구 콜백 없음. |
-
-**위험·복구** — 상태 tick 중 pool 반환·delegate 재진입에서 활성 레코드를 계속 참조하지 않는다. 실패 시 Component/타입·태그·연결을 단계 단위 복구하고 P03/04 재시험. **완료** — 다섯 효과 fixture, 중첩·만료·귀속·재사용 통과.
+**검증 및 완료 조건** — UE 5.8.4 Editor 빌드, Pet 자동화, 화상의 실제 전투 부착·갱신·주기 피해·만료 확인. 실제 맵의 다수 대상 동시·분산 적용 성능 검증은 승인에 따라 P11로 이관한다. 자동화에서는 공용 DA, 확률 0/1, 저항 100%, 스택, 즉시/만료 경계, 프레임 지연, DoT 처치·풀 재사용, Pet Downed·종료를 검증한다. 실제 PIE와 성능 확인 결과는 진행 기록에 명시한다.
 
 ### P06 — 가역 시너지와 단계
 
@@ -880,7 +871,7 @@ Combat public native `bool CanUseActiveSkill(const FCombatTargetRef& Target) con
 - **자동화** — P02 Stat/소스/실패 원자성, P03 저항/활성 세대, P05 스택/만료, P06 tier diff, P07 deterministic random/한도, P08 슬롯 쿨다운, P09 명령 우선순위를 고정 입력으로 검증한다. `S/Tests/` 아래 신규 테스트는 해당 단계 Change Plan에 파일별 승인. P01 수명 자동화와 P02 계약 자동화를 추가·실행하며 단계별 결과는 해당 절에 기록한다.
 - **PIE/기능 회귀** — P00 기준선과 동일한 MainLobby→PetTest에서 두 종 및 동일 종 두 Actor, Guard가 필요한 장애물/NavMesh, 유효/무효 일반 Actor, Enemy pooled wave를 사용. 개별 UI 검증과 실제 전투 상호작용을 구분. 각 레벨업/상점 지급의 선택·Gold·Stat과 동일 적의 보상 이벤트 수를 기록한다.
 - **진입점 보호** — C++ 컴파일·UHT 결과, 각 수정 WBP/AnimBP의 Editor compile과 저장/재열기, BT/BB의 키 타입/관찰/Abort, 실제 UI 입력/포커스/PIE를 각각 기록한다. 테스트하지 않은 범위를 장부에서 표시하고 실패나 미검증으로 남은 필수 조건은 COMPLETED 불가.
-- **성능** — P00의 설정과 구간을 동일하게 맞추고 P11에서 BT 서비스/Navigation 요청, 활성 발사체/풀/타이머/상태, 게임 스레드 및 반복 종료 후 잔류를 수집한다. 프레임 기준·하드웨어·표본 수와 승인 허용치를 같이 기록하며 측정 전에는 개선 수치를 주장하지 않는다.
+- **성능** — P00의 설정과 구간을 동일하게 맞추고 P11에서 BT 서비스/Navigation 요청, 활성 발사체/풀/타이머/상태, 게임 스레드 및 반복 종료 후 잔류를 수집한다. 프레임 기준·하드웨어·표본 수와 승인 허용치를 같이 기록하며 측정 전에는 개선 수치를 주장하지 않는다. P05에서 이관된 실제 맵 PIE에서는 다수 대상에 상태이상을 동시·분산 적용하고 프레임당 타이머 콜백·피해 호출 횟수와 게임 스레드 시간을 비교한다.
 
 ## 9. Codex + UE-MCP 작업 규칙
 
@@ -929,3 +920,5 @@ Combat public native `bool CanUseActiveSkill(const FCombatTargetRef& Target) con
 | 2026-11-28 KST | P03 완료·사용자 로그 및 수동 결과 | PetSystemRework.md | 첨부1,544줄 분석: 피해115·명중115·준비81·사망81, 공격 ID/세대별 중복 사망·HP 수치 불일치 없음. Fire/Ice 명중·저항과 Bullet 활성3→2→1→0 후 정리 확인. 사용자 교체·Pet 제거·기존 플레이 보상 이상 없음 보고. Water 수동 로그·육안 FX는 별도 확인 근거 없음으로 유지. 기존 자동 검증6/6과 합산해 P03 COMPLETED, P04 이후 NOT_STARTED. 문서만 변경·추가 실행 없음. |
 | 2026-11-30 KST | P04 구현·자동 검증 | PetStatTypes.h, PetBaseDataAsset.h, PetStatComponent, PetCompanionCharacter, PetCompanionAIController, PetCombatComponent.cpp, BaseEnemyCharacter, PetHealthTests.cpp, PetSystemRework.md | HP·Downed·최근접 대상 전환, Downed 전 탄 유지 구현. Editor 빌드·링크 및 Pet 자동화 8/8 통과. 실제 맵 PIE 수동 검증 대기. |
 | 2026-11-30 KST | P04 완료·사용자 수동 결과 | PetSystemRework.md | Player 추적은 의도와 일치. HP 감소·Downed 후 공격 중단 사용자 확인. 이전 탄 명중은 자동 확인·수동 미확인. 빌드·자동화 8/8 및 사용자 결과를 합산해 P04 COMPLETED. |
+| 2026-11-30 KST | P05 공용 상태이상 구현·자동화·PIE 진입 확인 | CombatStatusEffectTypes.h, CombatStatusEffectDataAsset.h, CombatStatusEffectComponent.h/.cpp, CombatDamageEvent.h, PetWeaponItemDataAsset.h, BaseWeapon.h/.cpp, PetCombatComponent.cpp, BaseEnemyCharacter.h/.cpp, PetCompanionCharacter.h/.cpp, DefaultGameplayTags.ini, PetStatusEffectTests.cpp, PetSystemRework.md | UE 5.8.4 UHT·UBT·링크, git diff --check, Pet 자동화 9/9 통과. 초기 자동화는 추상 무기 클래스와 Pet 오너 누락 픽스처를 수정하고 재실행. 격리 월드 적 8마리에서 동시/분산 예약의 프레임 최대 DoT 피해 8/1회를 확인. /Game/Maps/PetTest PIE 진입 및 종료 확인, dirty package 0. 기존 DT 구조체 초기화 로그 유지. 실전 DA·DT는 수정하지 않았으며, 상태 적용이 설정된 실제 맵의 다수 대상 PIE 및 게임 스레드 시간 측정은 미실행. P05 IN_PROGRESS. |
+| 2026-11-30 KST | P05 완료·화상 실전 검증 | PetSystemRework.md | 상태이상 DA 6개 및 무기 DA 3개 연결 재조회. 첨부 로그 106줄에서 명중·직접 피해 ID 일치 21건, 화상 생성 3건·갱신 1건·주기 피해 13건·만료 3건 확인. 기존 UE 5.8.4 빌드·Pet 자동화 9/9와 합산해 P05 COMPLETED. Wet·Frostbite 실제 발동과 정확한 타이머 간격·해제는 첨부 로그에서 미확인. 실제 맵 다수 대상 성능 검증은 승인에 따라 P11로 이관. 이번 마무리는 문서만 변경했으며 추가 빌드·PIE 미실행. |

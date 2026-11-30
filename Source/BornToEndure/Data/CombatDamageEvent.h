@@ -6,6 +6,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DamageEvents.h"
+#include "Data/CombatStatusEffectTypes.h"
 #include "GameplayTagContainer.h"
 
 class AActor;
@@ -40,6 +41,7 @@ struct BORNTOENDURE_API FCombatDamageContext
 	FGameplayTag Element;
 	ECombatAttackOrigin Origin = ECombatAttackOrigin::BasicAttack;
 	FCombatTargetRef Target;
+	TArray<FCombatStatusApplication> StatusEffects;
 };
 
 /** TakeDamage 호출 동안 소유하는 불변 문맥이며 UObject 수명을 연장하지 않습니다. */

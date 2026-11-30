@@ -237,6 +237,11 @@ void ABaseProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* Othe
 	}
 	UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P03][OnProjectileHit] 명중 처리 탄=%s 세대=%u 공격=%s 대상=%s 적용=%.2f"),
 		*GetName(), ImpactGeneration, *Snapshot.DamageContext.AttackId.ToString(), *GetNameSafe(OtherActor), Applied);
+	if (!Snapshot.DamageContext.StatusEffects.IsEmpty())
+	{
+		UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P05][OnProjectileHit] 효과가 설정된 탄 명중 탄=%s 공격=%s 대상=%s 효과수=%d 적용=%.2f"),
+			*GetName(), *Snapshot.DamageContext.AttackId.ToString(), *GetNameSafe(OtherActor), Snapshot.DamageContext.StatusEffects.Num(), Applied);
+	}
 	if (IsActorBeingDestroyed() || !bProjectileActive || ActivationGeneration != ImpactGeneration)
 	{
 		return;

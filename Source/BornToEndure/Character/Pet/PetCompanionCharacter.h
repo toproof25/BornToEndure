@@ -78,6 +78,12 @@ public:
 	FGuid GetPetInstanceId() const { return PetInstanceId; }
 
 private:
+	UPROPERTY()
+	TObjectPtr<class UCombatStatusEffectComponent> StatusEffectComp = nullptr;
+
+	void HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount);
+	FGuid StatusMoveSpeedSourceId;
+
 	FGuid PetInstanceId;
 	TWeakObjectPtr<APawn> FollowPawn;
 	bool bPetReady = false;

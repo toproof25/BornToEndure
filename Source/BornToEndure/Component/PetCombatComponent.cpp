@@ -401,6 +401,12 @@ FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
 	Info.DamageContext.SourcePetRowName = Pet->GetPetRowName();
 	Info.DamageContext.SourcePetInstanceId = Pet->GetPetInstanceId();
 	Info.DamageContext.Element = DefaultWeaponClassTest->GetAttackElement();
+	Info.DamageContext.StatusEffects = DefaultWeaponClassTest->GetOnDamageStatusEffects();
+	if (!Info.DamageContext.StatusEffects.IsEmpty())
+	{
+		UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P05][BuildAttackInfo] 명중 효과 전달 Pet=%s 공격=%s 무기=%s 효과수=%d"),
+			*Pet->GetName(), *Info.DamageContext.AttackId.ToString(), *GetNameSafe(DefaultWeaponClassTest.Get()), Info.DamageContext.StatusEffects.Num());
+	}
 	Info.DamageContext.Target = FCombatTargetRef::Capture(CurrentTarget.Get());
 	Info.ElementTag = Info.DamageContext.Element;
 	Info.FireDamageBonus = StatProvider->GetFinalStat(EPetStatType::FireDamageBonus);

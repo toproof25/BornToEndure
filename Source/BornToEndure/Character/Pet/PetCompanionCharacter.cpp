@@ -3,6 +3,7 @@
  * @brief Pet 캐릭터에 데이터 에셋을 적용하고 추적과 전투 컴포넌트를 연결합니다.
  */
 #include "Character/Pet/PetCompanionCharacter.h"
+#include "Component/CombatStatusEffectComponent.h"
 
 #include "Character/Pet/PetCompanionAIController.h"
 #include "Character/Player/PlayerCharacter.h"
@@ -27,6 +28,9 @@
 
 APetCompanionCharacter::APetCompanionCharacter()
 {
+	StatusEffectComp = CreateDefaultSubobject<UCombatStatusEffectComponent>(TEXT("StatusEffectComponent"));
+	StatusEffectComp->OnStatusChanged.AddUObject(this, &APetCompanionCharacter::HandleStatusChanged);
+
 	PrimaryActorTick.bCanEverTick = false;
 
 	// AI Controller 설정
@@ -243,6 +247,12 @@ float APetCompanionCharacter::TakeDamage(float DamageAmount, const FDamageEvent&
 		|| IsFriendlyDamage(Context, EventInstigator, DamageCauser))
 	{
 		UE_LOG(LogTemp, Verbose, TEXT("[APetCompanionCharacter] [P04][TakeDamage] 피해 거부 Pet=%s"), *GetName());
+		if (Context && (!Context->StatusEffects.IsEmpty() || Context->Origin == ECombatAttackOrigin::DamageOverTime))
+		{
+			UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 피해 거부 Pet=%s 공격=%s 사유=%s"),
+				*GetName(), *Context->AttackId.ToString(),
+				Context->Target.Actor.Get() != this || !Context->Target.IsCurrent() ? TEXT("대상 무효") : TEXT("아군 피해"));
+		}
 		return 0.f;
 	}
 
@@ -257,6 +267,11 @@ float APetCompanionCharacter::TakeDamage(float DamageAmount, const FDamageEvent&
 	const float Applied = PetStatComp->ApplyHealthDamage(ResolvedDamage);
 	if (Applied <= 0.f)
 	{
+		if (Context && (!Context->StatusEffects.IsEmpty() || Context->Origin == ECombatAttackOrigin::DamageOverTime))
+		{
+			UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 적용 피해 없음 대상=%s GUID=%s 공격=%s 요청=%.2f 적용=0 HP=%.2f"),
+				*GetName(), *PetInstanceId.ToString(), *Context->AttackId.ToString(), DamageAmount, PetStatComp->GetCurrentHealth());
+		}
 		return 0.f;
 	}
 
@@ -268,6 +283,12 @@ float APetCompanionCharacter::TakeDamage(float DamageAmount, const FDamageEvent&
 	}
 	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P04][TakeDamage] 피해 반영 Pet=%s GUID=%s 원본=%.2f 적용=%.2f HP=%.2f"),
 		*GetName(), *PetInstanceId.ToString(), DamageAmount, Applied, Health);
+	if (Context && (!Context->StatusEffects.IsEmpty() || Context->Origin == ECombatAttackOrigin::DamageOverTime))
+	{
+		UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 피해 반영 대상=%s GUID=%s 공격=%s 주기피해=%d 효과수=%d 요청=%.2f 적용=%.2f HP=%.2f"),
+			*GetName(), *PetInstanceId.ToString(), *Context->AttackId.ToString(), Context->Origin == ECombatAttackOrigin::DamageOverTime,
+			Context->StatusEffects.Num(), DamageAmount, Applied, Health);
+	}
 	if (!IsActorBeingDestroyed())
 	{
 		OnPetHealthChanged.Broadcast(this, Health, PetStatComp->GetFinalStat(EPetStatType::MaxHealth));
@@ -276,7 +297,60 @@ float APetCompanionCharacter::TakeDamage(float DamageAmount, const FDamageEvent&
 	{
 		Super::TakeDamage(Applied, DamageEvent, EventInstigator, DamageCauser);
 	}
+	// 피해 통지 이후 살아 있는 Pet에만 부착
+	if (Context && IsPetReady() && IsPetAlive())
+	{
+		for (const FCombatStatusApplication& Application : Context->StatusEffects)
+		{
+			StatusEffectComp->TryApplyStatus(Application, *Context, PetStatComp->GetFinalStat(EPetStatType::MaxHealth));
+		}
+	}
 	return Applied;
+}
+
+void APetCompanionCharacter::HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount)
+{
+	float FlatReduction;
+	float Multiplier;
+	StatusEffectComp->GetMoveSpeedAdjustment(FlatReduction, Multiplier);
+	if (FlatReduction == 0.f && Multiplier == 1.f)
+	{
+		if (StatusMoveSpeedSourceId.IsValid())
+		{
+			PetStatComp->RemoveModifiersForSource(StatusMoveSpeedSourceId);
+			if (!bEndingPlay && !IsPetAlive())
+			{
+				GetCharacterMovement()->MaxWalkSpeed = PetStatComp->GetFinalStat(EPetStatType::MoveSpeed);
+			}
+		}
+		UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][HandleStatusChanged] 상태 반영 Pet=%s 상태=%s 스택=%d 이동속도=%.2f"),
+			*GetName(), *StatusTag.ToString(), StackCount, GetCharacterMovement()->MaxWalkSpeed);
+		return;
+	}
+
+	// 상태이상 전용 Source 갱신
+	if (!StatusMoveSpeedSourceId.IsValid())
+	{
+		StatusMoveSpeedSourceId = FGuid::NewGuid();
+	}
+	TArray<FStatModifier, TInlineAllocator<2>> Modifiers;
+	if (FlatReduction > 0.f)
+	{
+		FStatModifier& Modifier = Modifiers.AddDefaulted_GetRef();
+		Modifier.StatType = EPetStatType::MoveSpeed;
+		Modifier.ModType = EStatModifierType::Additive;
+		Modifier.Value = -FlatReduction;
+	}
+	if (Multiplier < 1.f)
+	{
+		FStatModifier& Modifier = Modifiers.AddDefaulted_GetRef();
+		Modifier.StatType = EPetStatType::MoveSpeed;
+		Modifier.ModType = EStatModifierType::Multiplicative;
+		Modifier.Value = Multiplier - 1.f;
+	}
+	PetStatComp->ReplaceModifiersForSource(StatusMoveSpeedSourceId, Modifiers);
+	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][HandleStatusChanged] 상태 반영 Pet=%s 상태=%s 스택=%d 이동속도=%.2f"),
+		*GetName(), *StatusTag.ToString(), StackCount, GetCharacterMovement()->MaxWalkSpeed);
 }
 
 void APetCompanionCharacter::EnterDowned()
@@ -288,6 +362,9 @@ void APetCompanionCharacter::EnterDowned()
 
 	// 장착·소유를 유지한 채 행동 정지
 	LifeState = EPetLifeState::Downed;
+	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][EnterDowned] 행동 불능 상태 정리 Pet=%s GUID=%s"),
+		*GetName(), *PetInstanceId.ToString());
+	StatusEffectComp->ClearAllEffects();
 	if (PetCombatComp)
 	{
 		PetCombatComp->ClearAttackTarget();
@@ -307,6 +384,9 @@ void APetCompanionCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bEndingPlay = true;
 	bPetReady = false;
+	UE_LOG(LogTemp, Verbose, TEXT("[APetCompanionCharacter] [P05][EndPlay] 종료 상태 정리 대상=%s"), *GetName());
+	StatusEffectComp->ClearAllEffects();
+	StatusEffectComp->OnStatusChanged.RemoveAll(this);
 	FollowPawn.Reset();
 	if (PetStatComp)
 	{

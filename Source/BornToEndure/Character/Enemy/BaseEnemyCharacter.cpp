@@ -3,6 +3,7 @@
  * @brief 적의 활성화별 준비와 공통 피해 및 사망 보상 처리를 관리합니다.
  */
 #include "Character/Enemy/BaseEnemyCharacter.h"
+#include "Component/CombatStatusEffectComponent.h"
 #include "Subsystem/ObjectPoolSubsystem.h"
 #include "Subsystem/EffectSubsystem.h"
 #include "AIController.h"
@@ -30,6 +31,9 @@ DEFINE_LOG_CATEGORY(LogBaseEnemyCharacter);
 
 ABaseEnemyCharacter::ABaseEnemyCharacter()
 {
+	StatusEffectComp = CreateDefaultSubobject<UCombatStatusEffectComponent>(TEXT("StatusEffectComponent"));
+	StatusEffectComp->OnStatusChanged.AddUObject(this, &ABaseEnemyCharacter::HandleStatusChanged);
+
     PrimaryActorTick.bCanEverTick = false;
 
     // AI Controller 자동 소유 설정
@@ -177,6 +181,9 @@ void ABaseEnemyCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
     }
 	GetWorldTimerManager().ClearTimer(AttackTimerHandle);
 
+	UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P05][EndPlay] 종료 상태 정리 대상=%s"), *GetName());
+	StatusEffectComp->ClearAllEffects();
+	StatusEffectComp->OnStatusChanged.RemoveAll(this);
     Super::EndPlay(EndPlayReason);
 }
 
@@ -257,6 +264,8 @@ void ABaseEnemyCharacter::DeactivateActor_Implementation()
 		++ActivationGeneration;
 	}
 	AppliedAttackIds.Reset();
+	UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P05][DeactivateActor] 풀 반환 상태 정리 대상=%s 현재세대=%u"), *GetName(), ActivationGeneration);
+	StatusEffectComp->ClearAllEffects();
 	// 제거(비활성화)될 때 ObjectPoolSubsystem에서 호출되는 함수
 
 	GetWorldTimerManager().ClearTimer(AttackTimerHandle);
@@ -320,6 +329,11 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 	const float Applied = FMath::Min(CurrentHealth, Resolved);
 	if (Applied <= 0.f)
 	{
+		if (Context && (!Context->StatusEffects.IsEmpty() || Context->Origin == ECombatAttackOrigin::DamageOverTime))
+		{
+			UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P05][TakeDamage] 적용 피해 없음 대상=%s 세대=%u 공격=%s 요청=%.2f 적용=0 HP=%.2f"),
+				*GetName(), ActivationGeneration, *Context->AttackId.ToString(), DamageAmount, CurrentHealth);
+		}
 		return 0.f;
 	}
 	const uint32 DamageGeneration = ActivationGeneration;
@@ -338,6 +352,12 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P03][TakeDamage] 피해 반영 적=%s 세대=%u 공격=%s 속성=%s 원본=%.2f 저항후=%.2f 적용=%.2f HP=%.2f Pet=%s"),
 		*GetName(), DamageGeneration, Context ? *Context->AttackId.ToString() : TEXT("일반"), *Element.ToString(), DamageAmount, Resolved, Applied, CurrentHealth,
 		Context ? *Context->SourcePetInstanceId.ToString() : TEXT("없음"));
+	if (Context && (!Context->StatusEffects.IsEmpty() || Context->Origin == ECombatAttackOrigin::DamageOverTime))
+	{
+		UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P05][TakeDamage] 피해 반영 대상=%s 세대=%u 공격=%s 주기피해=%d 효과수=%d 요청=%.2f 적용=%.2f HP=%.2f"),
+			*GetName(), ActivationGeneration, *Context->AttackId.ToString(), Context->Origin == ECombatAttackOrigin::DamageOverTime,
+			Context->StatusEffects.Num(), DamageAmount, Applied, CurrentHealth);
+	}
 	Super::TakeDamage(Applied, DamageEvent, EventInstigator, DamageCauser);
 	if (ActivationGeneration != DamageGeneration || IsActorBeingDestroyed())
 	{
@@ -355,7 +375,25 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 	{
 		HandleDeath(bPetSource);
 	}
+	else if (Context && ActivationGeneration == DamageGeneration && IsCombatReady() && !IsActorBeingDestroyed())
+	{
+		// 피격 콜백 이후 살아 있는 같은 세대에만 부착
+		for (const FCombatStatusApplication& Application : Context->StatusEffects)
+		{
+			StatusEffectComp->TryApplyStatus(Application, *Context, MaxHealth);
+		}
+	}
 	return Applied;
+}
+
+void ABaseEnemyCharacter::HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount)
+{
+	float FlatReduction;
+	float Multiplier;
+	StatusEffectComp->GetMoveSpeedAdjustment(FlatReduction, Multiplier);
+	GetCharacterMovement()->MaxWalkSpeed = FMath::Max(0.f, MoveSpeed - FlatReduction) * Multiplier;
+	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P05][HandleStatusChanged] 상태 반영 대상=%s 상태=%s 스택=%d 이동속도=%.2f"),
+		*GetName(), *StatusTag.ToString(), StackCount, GetCharacterMovement()->MaxWalkSpeed);
 }
 
 void ABaseEnemyCharacter::OnAttackBeginOverlap(

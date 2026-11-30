@@ -12,6 +12,19 @@
 
 class ABaseWeapon;
 class UStaticMesh;
+class UCombatStatusEffectDataAsset;
+
+USTRUCT(BlueprintType)
+struct FWeaponStatusApplication
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditDefaultsOnly)
+	TObjectPtr<UCombatStatusEffectDataAsset> Effect = nullptr;
+
+	UPROPERTY(EditDefaultsOnly, meta = (ClampMin = "0", ClampMax = "1"))
+	float Chance = 1.f;
+};
 
 USTRUCT(BlueprintType)
 struct BORNTOENDURE_API FWeaponPrimaryAssetIds
@@ -40,6 +53,9 @@ public:
 	/** 빈 값은 Normal이며 시너지 태그와 독립적인 무기의 단일 공격 속성입니다. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data", meta = (Categories = "Combat.Element"))
 	FGameplayTag AttackElement;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data")
+	TArray<FWeaponStatusApplication> OnDamageStatusEffects;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data")
 	TSubclassOf<ABaseWeapon> WeaponClass;

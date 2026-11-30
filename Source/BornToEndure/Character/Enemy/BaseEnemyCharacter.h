@@ -131,6 +131,11 @@ protected:
     FPrimaryAssetId HitEnemyNiagaraId;
 
 private:
+	UPROPERTY()
+	TObjectPtr<class UCombatStatusEffectComponent> StatusEffectComp = nullptr;
+
+	void HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount);
+
 
 	float ResolveDamage(float DamageAmount, const FGameplayTag& ElementTag);
 
