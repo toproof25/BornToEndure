@@ -61,6 +61,10 @@ public:
 	bool TryInitializePet(FName RowName, UPetBaseDataAsset* Data, APawn* InFollowPawn, const FGuid& InstanceId);
 	bool IsPetReady() const;
 	bool IsPetAlive() const;
+	EPetLifeState GetLifeState() const { return LifeState; }
+
+	/** 서버에서 살아 있는 Pet의 HP를 회복하고 실제 회복량을 반환합니다. */
+	float Heal(float Amount);
 
 	/** 적·환경 피해의 실제 HP 감소량을 반환합니다. Downed 및 아군 피해는 0입니다. */
 	virtual float TakeDamage(float DamageAmount, const FDamageEvent& DamageEvent,

@@ -151,6 +151,24 @@ bool APetCompanionCharacter::IsPetAlive() const
 	return LifeState == EPetLifeState::Alive && (!bPetReady || PetStatComp->GetCurrentHealth() > 0.f);
 }
 
+float APetCompanionCharacter::Heal(float Amount)
+{
+	if (!HasAuthority() || !IsPetReady() || !IsPetAlive() || bDamageInProgress)
+	{
+		return 0.f;
+	}
+
+	// 회복 적용 및 HP 변경 알림
+	const float Applied = PetStatComp->ApplyHealthHealing(Amount);
+	if (Applied > 0.f)
+	{
+		TGuardValue<bool> HealthGuard(bDamageInProgress, true);
+		OnPetHealthChanged.Broadcast(this, PetStatComp->GetCurrentHealth(),
+			PetStatComp->GetFinalStat(EPetStatType::MaxHealth));
+	}
+	return Applied;
+}
+
 void APetCompanionCharacter::BindComponentDelegates()
 {
 	if (!PetStatComp || !PetCombatComp || bEndingPlay)

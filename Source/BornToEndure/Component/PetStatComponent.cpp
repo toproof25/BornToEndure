@@ -192,3 +192,18 @@ float UPetStatComponent::ApplyHealthDamage(float ResolvedDamage)
 	CachedFinalStats.Add(EPetStatType::CurrentHealth, CurrentHealth);
 	return Previous - CurrentHealth;
 }
+
+float UPetStatComponent::ApplyHealthHealing(float Amount)
+{
+	if (!bHealthInitialized || bStatMutationInProgress || !FMath::IsFinite(Amount) || Amount <= 0.f)
+	{
+		return 0.f;
+	}
+
+	// 최대 HP 제한 및 현재 HP 캐시 갱신
+	const float Previous = CurrentHealth;
+	const float MissingHealth = FMath::Max(0.f, GetFinalStat(EPetStatType::MaxHealth) - Previous);
+	CurrentHealth += FMath::Min(Amount, MissingHealth);
+	CachedFinalStats.Add(EPetStatType::CurrentHealth, CurrentHealth);
+	return CurrentHealth - Previous;
+}

@@ -1,6 +1,6 @@
 ﻿/**
 * @file GameDebugActor.h
-* @brief 게임의 전체 흐름을 디버깅 및 테스트를 위한 액터
+* @brief 게임 진행과 플레이어·Pet 상태를 확인하고 조작하는 디버그 액터입니다.
 */
 #pragma once
 
@@ -10,6 +10,7 @@
 #include "GameDebugActor.generated.h"
 
 class ABornToEndureGameModeBase;
+class UPetDebugComponent;
 
 UCLASS()
 class BORNTOENDURE_API AGameDebugActor : public AActor
@@ -24,6 +25,9 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+	UPROPERTY()
+	TObjectPtr<UPetDebugComponent> PetDebugComponent = nullptr;
+
 #if !UE_BUILD_SHIPPING
 	// Debug requests only; this is not a copy of the game's runtime state.
 	enum class EGameDebugAction : uint8

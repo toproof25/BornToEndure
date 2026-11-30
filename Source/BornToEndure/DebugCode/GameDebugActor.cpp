@@ -2,7 +2,7 @@
 
 /**
  * @file GameDebugActor.cpp
- * @brief 게임 진행과 플레이어 상태를 확인하고 테스트하는 ImGui 디버그 액터입니다.
+ * @brief 게임 진행과 플레이어·Pet 상태를 확인하고 조작하는 ImGui 디버그 액터입니다.
  */
 
 #include "DebugCode/GameDebugActor.h"
@@ -11,6 +11,7 @@
 #include "Character/Player/PlayerCharacter.h"
 #include "Component/PlayerHealthComponent.h"
 #include "Core/BornToEndureGameModeBase.h"
+#include "DebugCode/PetDebugComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "ImGuiModule.h"
@@ -21,6 +22,9 @@
 AGameDebugActor::AGameDebugActor()
 {
 	PrimaryActorTick.bCanEverTick = false;
+#if !UE_BUILD_SHIPPING
+	PetDebugComponent = CreateDefaultSubobject<UPetDebugComponent>(TEXT("PetDebugComponent"));
+#endif
 }
 
 void AGameDebugActor::BeginPlay()
@@ -65,6 +69,8 @@ void AGameDebugActor::DrawDebugWindow()
 	}
 
 	EGameDebugAction RequestedAction = EGameDebugAction::None;
+	APlayerController* PlayerController = World->GetFirstPlayerController();
+	PetDebugComponent->SyncPets(PlayerController);
 	ImGui::SetNextWindowSize(ImVec2(530.0f, 370.0f), ImGuiCond_FirstUseEver);
 	if (ImGui::Begin(TCHAR_TO_UTF8(*WindowTitle)))
 	{
@@ -80,10 +86,18 @@ void AGameDebugActor::DrawDebugWindow()
 				RequestedAction = DrawPlayerTab();
 				ImGui::EndTabItem();
 			}
+			if (ImGui::BeginTabItem("Pet 관리"))
+			{
+				PetDebugComponent->DrawManagementTab();
+				ImGui::EndTabItem();
+			}
 			ImGui::EndTabBar();
 		}
 	}
 	ImGui::End();
+	PetDebugComponent->DrawPetOverlays(PlayerController);
+	PetDebugComponent->DrawPetDebugShapes();
+	PetDebugComponent->ApplyPendingAction();
 
 	// Finish all ImGui stacks before invoking a game operation.
 	if (RequestedAction != EGameDebugAction::None)

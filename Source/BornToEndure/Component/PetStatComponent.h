@@ -99,6 +99,8 @@ public:
 	void InitializeHealthFromBase();
 	/** 검증된 피해를 적용하고 실제 감소량을 반환합니다. 생명 상태 통지는 Pet이 담당합니다. */
 	float ApplyHealthDamage(float ResolvedDamage);
+	/** 최대 HP까지 회복하고 실제 증가량을 반환합니다. */
+	float ApplyHealthHealing(float Amount);
 	float GetCurrentHealth() const { return CurrentHealth; }
 
 private:
