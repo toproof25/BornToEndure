@@ -34,6 +34,7 @@ private:
 		bool bShowDetails = false;
 		bool bShowTargetLine = false;
 		bool bShowAttackRange = false;
+		FColor DebugColor = FColor::White;
 	};
 
 	struct FPendingPetAction

@@ -20,10 +20,16 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Item/Weapon/BaseWeapon.h"
+#include "Stat/PetStatTypes.h"
 #include "imgui.h"
 
 namespace
 {
+	const ImVec4 LabelColor(0.76f, 0.79f, 0.83f, 1.f);
+	const ImVec4 HealthColor(0.48f, 0.86f, 0.57f, 1.f);
+	const ImVec4 DownedColor(1.f, 0.43f, 0.43f, 1.f);
+	const ImVec4 DetailValueColor(0.55f, 0.85f, 1.f, 1.f);
+
 	const UPetManagerComponent* GetLocalPetManager(const APlayerController* Controller)
 	{
 		const APlayerCharacter* Player = IsValid(Controller) && Controller->IsLocalController()
@@ -39,12 +45,100 @@ namespace
 	void DrawPetSummary(const APetCompanionCharacter& Pet)
 	{
 		const UPetStatComponent* Stats = Pet.GetStatComponent();
-		ImGui::Text("%s | %s", TCHAR_TO_UTF8(*Pet.GetPetName().ToString()),
-			Pet.GetLifeState() == EPetLifeState::Alive ? "Alive" : "Downed");
+		const bool bAlive = Pet.GetLifeState() == EPetLifeState::Alive;
+		const ImVec4& StateColor = bAlive ? HealthColor : DownedColor;
+		ImGui::TextUnformatted(TCHAR_TO_UTF8(*Pet.GetPetName().ToString()));
+		ImGui::SameLine();
+		ImGui::TextColored(StateColor, "%s", bAlive ? "Alive" : "Downed");
 		if (IsValid(Stats))
 		{
-			ImGui::Text("HP %.1f / %.1f", Stats->GetCurrentHealth(), Stats->GetFinalStat(EPetStatType::MaxHealth));
+			const float Current = Stats->GetCurrentHealth();
+			const float Max = Stats->GetFinalStat(EPetStatType::MaxHealth);
+			const float Fraction = Max > 0.f ? FMath::Clamp(Current / Max, 0.f, 1.f) : 0.f;
+			ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(StateColor.x * 0.45f,
+				StateColor.y * 0.45f, StateColor.z * 0.45f, 1.f));
+			ImGui::ProgressBar(Fraction, ImVec2(176.f, 0.f), "");
+			ImGui::PopStyleColor();
+			ImGui::TextColored(StateColor, "HP %.1f / %.1f", Current, Max);
 		}
+	}
+
+	const char* GetPetStatLabel(EPetStatType StatType)
+	{
+		switch (StatType)
+		{
+		case EPetStatType::AttackPower: return "공격력";
+		case EPetStatType::MaxHealth: return "최대 체력";
+		case EPetStatType::CurrentHealth: return "현재 체력";
+		case EPetStatType::Defense: return "방어력";
+		case EPetStatType::CriticalRate: return "치명타 확률";
+		case EPetStatType::CriticalDamage: return "치명타 데미지";
+		case EPetStatType::AttackSpeed: return "공격 속도";
+		case EPetStatType::MoveSpeed: return "이동 속도";
+		case EPetStatType::DetectionRange: return "적 탐지 범위";
+		case EPetStatType::AttackRange: return "공격 범위";
+		case EPetStatType::Luck: return "행운";
+		case EPetStatType::FireDamageBonus: return "화염 데미지 보너스";
+		case EPetStatType::IceDamageBonus: return "냉기 데미지 보너스";
+		case EPetStatType::WindDamageBonus: return "바람 데미지 보너스";
+		case EPetStatType::PoisonDamageBonus: return "독 데미지 보너스";
+		case EPetStatType::BleedDamageBonus: return "출혈 데미지 보너스";
+		case EPetStatType::WaterDamageBonus: return "물 데미지 보너스";
+		default: return "미등록 스탯";
+		}
+	}
+
+	ImVec4 GetPetStatColor(EPetStatType StatType)
+	{
+		switch (StatType)
+		{
+		case EPetStatType::AttackPower: return ImVec4(1.f, 0.67f, 0.38f, 1.f);
+		case EPetStatType::MaxHealth:
+		case EPetStatType::CurrentHealth: return HealthColor;
+		case EPetStatType::Defense: return DetailValueColor;
+		case EPetStatType::CriticalRate:
+		case EPetStatType::CriticalDamage: return ImVec4(1.f, 0.88f, 0.42f, 1.f);
+		case EPetStatType::AttackSpeed:
+		case EPetStatType::MoveSpeed:
+		case EPetStatType::DetectionRange:
+		case EPetStatType::AttackRange: return ImVec4(0.52f, 0.91f, 0.80f, 1.f);
+		case EPetStatType::Luck: return ImVec4(0.83f, 0.66f, 1.f, 1.f);
+		case EPetStatType::FireDamageBonus: return ImVec4(1.f, 0.58f, 0.38f, 1.f);
+		case EPetStatType::IceDamageBonus: return ImVec4(0.68f, 0.93f, 1.f, 1.f);
+		case EPetStatType::WindDamageBonus: return ImVec4(0.66f, 1.f, 0.83f, 1.f);
+		case EPetStatType::PoisonDamageBonus: return ImVec4(0.78f, 0.95f, 0.41f, 1.f);
+		case EPetStatType::BleedDamageBonus: return DownedColor;
+		case EPetStatType::WaterDamageBonus: return ImVec4(0.53f, 0.72f, 1.f, 1.f);
+		default: return LabelColor;
+		}
+	}
+
+	void DrawPetStats(const TMap<EPetStatType, float>& Stats)
+	{
+		ImGui::Spacing();
+		ImGui::SeparatorText("최종 스탯");
+		ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8.f, 3.f));
+		if (ImGui::BeginTable("PetStats", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
+		{
+			ImGui::TableSetupColumn("스탯");
+			ImGui::TableSetupColumn("값");
+			const UEnum* StatTypes = StaticEnum<EPetStatType>();
+			for (int32 Index = 0; Index < StatTypes->NumEnums() - 1; ++Index)
+			{
+				const EPetStatType Type = static_cast<EPetStatType>(StatTypes->GetValueByIndex(Index));
+				if (const float* Value = Stats.Find(Type))
+				{
+					const ImVec4 Color = GetPetStatColor(Type);
+					ImGui::TableNextRow();
+					ImGui::TableSetColumnIndex(0);
+					ImGui::TextColored(Color, "%s", GetPetStatLabel(Type));
+					ImGui::TableSetColumnIndex(1);
+					ImGui::TextColored(Color, "%.2f", *Value);
+				}
+			}
+			ImGui::EndTable();
+		}
+		ImGui::PopStyleVar();
 	}
 }
 
@@ -59,7 +153,6 @@ void UPetDebugComponent::SyncPets(APlayerController* PlayerController)
 			if (IsManagedPetValid(Pet))
 			{
 				CurrentPetIds.Add(Pet->GetPetInstanceId());
-				PetDisplayOptions.FindOrAdd(Pet->GetPetInstanceId());
 			}
 		}
 	}
@@ -76,6 +169,50 @@ void UPetDebugComponent::SyncPets(APlayerController* PlayerController)
 	{
 		SelectedPetId.Invalidate();
 	}
+	if (PetDisplayOptions.Num() == CurrentPetIds.Num())
+	{
+		return;
+	}
+
+	// 기존 Pet의 색을 보존하고 신규 Pet에 미사용 색 배정
+	const FColor Palette[] = {
+		FColor(88, 200, 255), FColor(255, 171, 72), FColor(120, 232, 131), FColor(232, 118, 221),
+		FColor(255, 228, 96), FColor(164, 139, 255), FColor(255, 110, 122), FColor(81, 225, 196)
+	};
+	TSet<FColor> UsedColors;
+	for (const auto& Entry : PetDisplayOptions)
+	{
+		UsedColors.Add(Entry.Value.DebugColor);
+	}
+	uint32 ExtraColorIndex = 0;
+	for (const FGuid& PetId : CurrentPetIds)
+	{
+		if (PetDisplayOptions.Contains(PetId))
+		{
+			continue;
+		}
+
+		FColor Color = FColor::White;
+		for (const FColor& Candidate : Palette)
+		{
+			if (!UsedColors.Contains(Candidate))
+			{
+				Color = Candidate;
+				break;
+			}
+		}
+		if (Color == FColor::White)
+		{
+			do
+			{
+				const uint32 RGB = ExtraColorIndex++ * 0x9E3779B9u;
+				Color = FColor(128 + ((RGB >> 14) & 127), 128 + ((RGB >> 7) & 127), 128 + (RGB & 127));
+			}
+			while (UsedColors.Contains(Color));
+		}
+		UsedColors.Add(Color);
+		PetDisplayOptions.Add(PetId).DebugColor = Color;
+	}
 }
 
 void UPetDebugComponent::DrawManagementTab()
@@ -88,9 +225,9 @@ void UPetDebugComponent::DrawManagementTab()
 	}
 
 	// 전체 표시 설정 및 개별 Pet 선택
-	const bool bShowAll = ImGui::Button("전체 켜기");
+	const bool bShowAll = ImGui::Button("오버레이 전체 켜기");
 	ImGui::SameLine();
-	const bool bHideAll = ImGui::Button("전체 끄기");
+	const bool bHideAll = ImGui::Button("오버레이 전체 끄기");
 	if (bShowAll || bHideAll)
 	{
 		for (auto& Entry : PetDisplayOptions)
@@ -98,6 +235,17 @@ void UPetDebugComponent::DrawManagementTab()
 			Entry.Value.bShowOverlay = bShowAll;
 		}
 	}
+
+	ImGui::Spacing();
+	if (!ImGui::BeginTable("PetManagement", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp))
+	{
+		return;
+	}
+	ImGui::TableSetupColumn("Pet 목록 / 오버레이", ImGuiTableColumnFlags_WidthStretch, 0.38f);
+	ImGui::TableSetupColumn("선택 상세", ImGuiTableColumnFlags_WidthStretch, 0.62f);
+	ImGui::TableHeadersRow();
+	ImGui::TableNextRow();
+	ImGui::TableSetColumnIndex(0);
 
 	const APetCompanionCharacter* SelectedPet = nullptr;
 	for (const APetCompanionCharacter* Pet : Manager->GetPetList())
@@ -111,7 +259,15 @@ void UPetDebugComponent::DrawManagementTab()
 		FPetDisplayOptions& Options = PetDisplayOptions.FindChecked(PetId);
 		const FString Label = Pet->GetPetName().ToString() + TEXT("###") + PetId.ToString();
 		ImGui::PushID(TCHAR_TO_UTF8(*PetId.ToString()));
-		ImGui::Checkbox("오버레이", &Options.bShowOverlay);
+		ImGui::Checkbox("##Overlay", &Options.bShowOverlay);
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("오버레이 표시");
+		}
+		ImGui::SameLine();
+		const FColor Color = Options.DebugColor;
+		ImGui::ColorButton("##PetColor", ImVec4(Color.R / 255.f, Color.G / 255.f, Color.B / 255.f, 1.f),
+			ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, ImVec2(ImGui::GetFontSize(), ImGui::GetFontSize()));
 		ImGui::SameLine();
 		if (ImGui::Selectable(TCHAR_TO_UTF8(*Label), SelectedPetId == PetId))
 		{
@@ -123,20 +279,26 @@ void UPetDebugComponent::DrawManagementTab()
 			SelectedPet = Pet;
 		}
 	}
+	ImGui::TableSetColumnIndex(1);
 	if (!SelectedPet)
 	{
+		ImGui::TextDisabled("목록에서 Pet을 선택하세요");
+		ImGui::EndTable();
 		return;
 	}
 
-	ImGui::Separator();
+	DrawPetSummary(*SelectedPet);
+	ImGui::Spacing();
+	ImGui::SeparatorText("표시 설정");
 	const FGuid PetId = SelectedPet->GetPetInstanceId();
 	FPetDisplayOptions& Options = PetDisplayOptions.FindChecked(PetId);
 	ImGui::Checkbox("상세 오버레이", &Options.bShowDetails);
 	ImGui::Checkbox("타깃 선", &Options.bShowTargetLine);
-	ImGui::SameLine();
 	ImGui::Checkbox("공격 범위 표시", &Options.bShowAttackRange);
 
 	// 선택 Pet의 테스트 요청 예약
+	ImGui::Spacing();
+	ImGui::SeparatorText("테스트 조작");
 	ImGui::BeginDisabled(!SelectedPet->HasAuthority() || !SelectedPet->IsPetReady() || !SelectedPet->IsPetAlive());
 	bool bInvincible = !SelectedPet->CanBeDamaged();
 	if (ImGui::Checkbox("무적", &bInvincible))
@@ -161,8 +323,8 @@ void UPetDebugComponent::DrawManagementTab()
 	}
 	ImGui::EndDisabled();
 
-	DrawPetSummary(*SelectedPet);
 	DrawPetDetails(*SelectedPet);
+	ImGui::EndTable();
 }
 
 void UPetDebugComponent::DrawPetOverlays(APlayerController* PlayerController)
@@ -226,16 +388,35 @@ void UPetDebugComponent::DrawPetDetails(const APetCompanionCharacter& Pet) const
 	const UPetCombatComponent* Combat = Pet.GetCombatComponent();
 	const AActor* Target = Combat ? Combat->GetCurrentTarget() : nullptr;
 	const ABaseWeapon* Weapon = Combat ? Combat->DefaultWeaponClassTest.Get() : nullptr;
-	ImGui::Text("AI: %s (%s)", TCHAR_TO_UTF8(*GetNameSafe(AI)), Brain && Brain->IsRunning() ? "실행 중" : "정지");
-	ImGui::Text("Owner: %s", TCHAR_TO_UTF8(*GetNameSafe(Pet.GetOwner())));
-	ImGui::Text("타깃: %s", TCHAR_TO_UTF8(*GetNameSafe(Target)));
-	ImGui::Text("공격 범위: %.1f cm", Pet.GetAttackRange());
-	ImGui::Text("장착 무기: %s", TCHAR_TO_UTF8(*GetNameSafe(Weapon ? Weapon->GetClass() : nullptr)));
-	ImGui::Text("공격 속성: %s", Weapon ? TCHAR_TO_UTF8(*Weapon->GetAttackElement().ToString()) : "-");
+	const auto DrawDetail = [](const char* Label, const FString& Value)
+	{
+		ImGui::TextColored(LabelColor, "%s", Label);
+		ImGui::SameLine();
+		ImGui::PushStyleColor(ImGuiCol_Text, DetailValueColor);
+		ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*Value));
+		ImGui::PopStyleColor();
+	};
+
+	// 전투 상태와 최종 스탯 구획
+	ImGui::Spacing();
+	ImGui::SeparatorText("전투 상태");
+	DrawDetail("AI", FString::Printf(TEXT("%s (%s)"), *GetNameSafe(AI),
+		Brain && Brain->IsRunning() ? TEXT("실행 중") : TEXT("정지")));
+	DrawDetail("소유자", GetNameSafe(Pet.GetOwner()));
+	DrawDetail("타깃", GetNameSafe(Target));
+	DrawDetail("공격 범위", FString::Printf(TEXT("%.1f cm"), Pet.GetAttackRange()));
+	DrawPetStats(Pet.GetFinalStats());
+
+	ImGui::Spacing();
+	ImGui::SeparatorText("무기 및 시너지");
+	DrawDetail("장착 무기", GetNameSafe(Weapon ? Weapon->GetClass() : nullptr));
+	DrawDetail("공격 속성", Weapon ? Weapon->GetAttackElement().ToString() : FString(TEXT("-")));
 
 	if (const UPetItemComponent* Items = Pet.GetItemComponent())
 	{
-		ImGui::TextUnformatted("보유 무기");
+		ImGui::Spacing();
+		ImGui::TextColored(LabelColor, "보유 무기");
+		ImGui::PushStyleColor(ImGuiCol_Text, DetailValueColor);
 		for (const FPetItemInstance& Item : Items->GetOwnedItems())
 		{
 			if (Item.ItemDataHandle.ItemType == EItemType::Weapon)
@@ -243,8 +424,11 @@ void UPetDebugComponent::DrawPetDetails(const APetCompanionCharacter& Pet) const
 				ImGui::BulletText("%s", TCHAR_TO_UTF8(*Item.ItemDataHandle.ItemRowName.ToString()));
 			}
 		}
+		ImGui::PopStyleColor();
 
-		ImGui::Text("활성 시너지 (%d)", Items->GetActiveSynergies().Num());
+		ImGui::Spacing();
+		ImGui::TextColored(LabelColor, "활성 시너지 (%d)", Items->GetActiveSynergies().Num());
+		ImGui::PushStyleColor(ImGuiCol_Text, DetailValueColor);
 		for (const UPetSynergyDataAsset* Synergy : Items->GetActiveSynergies())
 		{
 			if (IsValid(Synergy))
@@ -252,13 +436,7 @@ void UPetDebugComponent::DrawPetDetails(const APetCompanionCharacter& Pet) const
 				ImGui::BulletText("%s", TCHAR_TO_UTF8(*Synergy->SynergyName.ToString()));
 			}
 		}
-	}
-
-	ImGui::TextUnformatted("최종 스탯");
-	for (const auto& Stat : Pet.GetFinalStats())
-	{
-		const FString StatName = UEnum::GetValueAsString(Stat.Key);
-		ImGui::BulletText("%s: %.2f", TCHAR_TO_UTF8(*StatName), Stat.Value);
+		ImGui::PopStyleColor();
 	}
 }
 
@@ -286,7 +464,7 @@ void UPetDebugComponent::DrawPetDebugShapes()
 			const AActor* Target = Combat ? Combat->GetCurrentTarget() : nullptr;
 			if (IsValid(Target) && !Target->IsActorBeingDestroyed() && Target->GetWorld() == World)
 			{
-				DrawDebugLine(World, Pet->GetActorLocation(), Target->GetActorLocation(), FColor::Yellow);
+				DrawDebugLine(World, Pet->GetActorLocation(), Target->GetActorLocation(), Options->DebugColor);
 			}
 		}
 		if (Options->bShowAttackRange)
@@ -294,7 +472,7 @@ void UPetDebugComponent::DrawPetDebugShapes()
 			const float Range = Pet->GetAttackRange();
 			if (FMath::IsFinite(Range) && Range > 0.f)
 			{
-				DrawDebugCircle(World, Pet->GetActorLocation(), Range, 48, FColor::Cyan,
+				DrawDebugCircle(World, Pet->GetActorLocation(), Range, 48, Options->DebugColor,
 					false, -1.f, 0, 1.f, FVector::ForwardVector, FVector::RightVector, false);
 			}
 		}
