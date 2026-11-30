@@ -21,6 +21,7 @@
 #include "Component/PetManagerComponent.h"
 #include "Component/PlayerExperienceComponent.h"
 #include "Core/BornToEndureGameModeBase.h"
+#include "Combat/CombatHitResolver.h"
 #include "Data/CombatDamageEvent.h"
 #include "Data/PetBaseDataAsset.h"
 #include "Data/PetFireWeaponItemDataAsset.h"
@@ -160,6 +161,132 @@ bool FPetDamageLifecycleTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetCombatHitResultTest, "BornToEndure.Pet.P07.HitResult",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetCombatHitResultTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
+	GameInstance->AddToRoot();
+	GameInstance->InitializeStandalone();
+	UWorld* World = GameInstance->GetWorld();
+	ON_SCOPE_EXIT
+	{
+		World->EndPlay(EEndPlayReason::EndPlayInEditor);
+		GameInstance->Shutdown();
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+		GameInstance->RemoveFromRoot();
+	};
+	const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/Engine.GameModeBase"), TRAVEL_Absolute);
+	if (!TestTrue(TEXT("[P07][M01] 격리 게임 모드 설정"), World->SetGameMode(URL)))
+	{
+		return false;
+	}
+	World->CreateAISystem();
+	World->InitializeActorsForPlay(URL);
+	World->BeginPlay();
+
+	// 테스트 대상과 두 가지 저항 설정
+	ABaseEnemyCharacter* Enemy = World->SpawnActor<ABaseEnemyCharacter>();
+	AActor* RewardOwner = World->SpawnActor<AActor>();
+	if (!TestNotNull(TEXT("[P07][M01] 적 생성"), Enemy)
+		|| !TestNotNull(TEXT("[P07][M01] 보상 소유자 생성"), RewardOwner))
+	{
+		return false;
+	}
+	UPlayerExperienceComponent* Experience = NewObject<UPlayerExperienceComponent>(RewardOwner);
+	Experience->RegisterEnemyPayload(Enemy);
+
+	FCombatAttackSpec AttackSpec;
+	AttackSpec.RootAttackId = FGuid::NewGuid();
+	AttackSpec.AttackInstanceId = FGuid::NewGuid();
+	AttackSpec.ProcAttackScopeId = AttackSpec.RootAttackId;
+	AttackSpec.CascadeId = FGuid::NewGuid();
+	AttackSpec.DamageBeforeTargetModifiers = 20.f;
+
+	FCombatDamageContext& Context = AttackSpec.DamageContext;
+	Context.SourcePetRowName = TEXT("Pet_P07");
+	Context.SourcePetInstanceId = FGuid::NewGuid();
+	Context.Element = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Fire"));
+	Context.Origin = ECombatAttackOrigin::Direct;
+
+	FEnemyDataRow Row {};
+	Row.Health = 100.f;
+	Row.RewardGold = 20;
+	Row.RewardExp = 10.f;
+	FEnemyElementResistanceEntry Resistance {};
+	Resistance.ElementTag = Context.Element;
+	Resistance.ResistanceValue = 1.f;
+	Row.ElementResistances.Add(Resistance);
+	if (!TestTrue(TEXT("[P07][M01] 저항 대상 준비"), Enemy->TryInitializeEnemy(Row, FWaveDifficultyValues())
+		&& Enemy->MarkEnemyCombatReady()))
+	{
+		return false;
+	}
+
+	// 0 피해 명중과 중복·이전 세대 거부
+	FCombatHitRequest Request;
+	Request.Target = FCombatTargetRef::Capture(Enemy);
+	Request.AttackId = FGuid::NewGuid();
+	const FCombatHitResult Resisted = FCombatHitResolver::ResolveHit(Request, AttackSpec);
+	TestTrue(TEXT("[P07][M01] 실피해 0도 유효 명중"), Resisted.bAcceptedHit);
+	TestEqual(TEXT("[P07][M01] 100% 저항의 실피해"), Resisted.AppliedDamage, 0.f);
+	TestFalse(TEXT("[P07][M01] 저항한 타격의 처치 없음"), Resisted.bKilled);
+
+	const FCombatHitResult Duplicate = FCombatHitResolver::ResolveHit(Request, AttackSpec);
+	TestFalse(TEXT("[P07][M01] 같은 공격 ID 재처리 거부"), Duplicate.bAcceptedHit);
+	TestEqual(TEXT("[P07][M01] 중복 타격 피해 없음"), Duplicate.AppliedDamage, 0.f);
+
+	IPoolable::Execute_DeactivateActor(Enemy);
+	IPoolable::Execute_ActivateActor(Enemy);
+	Row.ElementResistances.Reset();
+	if (!TestTrue(TEXT("[P07][M01] 다음 활성화 세대 준비"), Enemy->TryInitializeEnemy(Row, FWaveDifficultyValues())
+		&& Enemy->MarkEnemyCombatReady()))
+	{
+		return false;
+	}
+	const FCombatHitResult Stale = FCombatHitResolver::ResolveHit(Request, AttackSpec);
+	TestFalse(TEXT("[P07][M01] 이전 세대의 타격 거부"), Stale.bAcceptedHit);
+	TestEqual(TEXT("[P07][M01] 이전 세대의 피해 없음"), Stale.AppliedDamage, 0.f);
+
+	// 비치명타, 처치 확정 및 다음 세대 재사용
+	Request.Target = FCombatTargetRef::Capture(Enemy);
+	Request.AttackId = FGuid::NewGuid();
+	AttackSpec.DamageBeforeTargetModifiers = 25.f;
+	const FCombatHitResult Nonlethal = FCombatHitResolver::ResolveHit(Request, AttackSpec);
+	TestTrue(TEXT("[P07][M01] 비치명타 명중"), Nonlethal.bAcceptedHit);
+	TestEqual(TEXT("[P07][M01] 비치명타의 실피해"), Nonlethal.AppliedDamage, 25.f);
+	TestFalse(TEXT("[P07][M01] 비치명타 처치 없음"), Nonlethal.bKilled);
+	TestEqual(TEXT("[P07][M01] 비치명타 보상 없음"), Experience->GetCurrentGold(), 0);
+
+	Request.AttackId = FGuid::NewGuid();
+	AttackSpec.DamageBeforeTargetModifiers = 1000.f;
+	const FCombatHitResult Lethal = FCombatHitResolver::ResolveHit(Request, AttackSpec);
+	TestTrue(TEXT("[P07][M01] 치명타 명중"), Lethal.bAcceptedHit);
+	TestTrue(TEXT("[P07][M01] 같은 세대의 처치 확정"), Lethal.bKilled);
+	TestEqual(TEXT("[P07][M01] 치명타는 남은 HP만 반영"), Lethal.AppliedDamage, 75.f);
+	TestEqual(TEXT("[P07][M01] 처치 결과는 요청의 타격 ID 사용"), Lethal.AttackId, Request.AttackId);
+	TestFalse(TEXT("[P07][M01] 수신용 타격 ID는 공통 스펙을 변경하지 않음"), AttackSpec.DamageContext.AttackId.IsValid());
+	TestEqual(TEXT("[P07][M01] 골드 보상 1회"), Experience->GetCurrentGold(), 20);
+	TestEqual(TEXT("[P07][M01] 경험치 보상 1회"), Experience->GetCurrentEXP(), 10.f);
+	TestTrue(TEXT("[P07][M01] 적 반환 완료"), Enemy->IsHidden());
+
+	IPoolable::Execute_ActivateActor(Enemy);
+	if (!TestTrue(TEXT("[P07][M01] 처치된 적 재사용 준비"), Enemy->TryInitializeEnemy(Row, FWaveDifficultyValues())
+		&& Enemy->MarkEnemyCombatReady()))
+	{
+		return false;
+	}
+	TestEqual(TEXT("[P07][M01] 반환 후 기존 결과의 세대 보존"), Lethal.Target.ActivationGeneration, Request.Target.ActivationGeneration);
+	TestFalse(TEXT("[P07][M01] 기존 결과는 재활성 대상과 다른 세대"), Lethal.Target.IsCurrent());
+	const FCombatHitResult Replayed = FCombatHitResolver::ResolveHit(Request, AttackSpec);
+	TestFalse(TEXT("[P07][M01] 반환 전 치명타 재실행 거부"), Replayed.bAcceptedHit);
+	TestFalse(TEXT("[P07][M01] 반환 전 치명타 재처치 없음"), Replayed.bKilled);
+	TestEqual(TEXT("[P07][M01] 반환 전 치명타 재보상 없음"), Experience->GetCurrentGold(), 20);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetProjectilePoolTest, "BornToEndure.Pet.P03.ProjectilePool",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -267,13 +394,40 @@ bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	const FPetAttackInfo Snapshot = Shot->GetCurrentAttackInfo();
+
+	// 같은 기본 공격의 두 발사체에서 계보와 인스턴스 구분
+	ABaseProjectile* SecondShot = Cast<ABaseProjectile>(Pool->RequestPoolActor(Bullet));
+	if (!TestNotNull(TEXT("[P07][M01] 같은 기본 공격의 두 번째 탄 확보"), SecondShot))
+	{
+		return false;
+	}
+	SecondShot->SetActorLocation(Shot->GetActorLocation() + FVector(0.f, 50.f, 0.f));
+	const FVector SecondDirection = (Enemy->GetActorLocation() - SecondShot->GetActorLocation()).GetSafeNormal();
+	if (!TestTrue(TEXT("[P07][M01] 같은 스펙으로 두 번째 탄 발사"),
+		SecondShot->TryFireProjectile(FireData->ProjectileData, Snapshot, SecondDirection)))
+	{
+		return false;
+	}
+	const FCombatAttackSpec& SecondSpec = SecondShot->GetCurrentAttackInfo().AttackSpec;
+	TestTrue(TEXT("[P07][M01] 첫 탄의 루트·발동·파생 식별자 설정"),
+		Snapshot.AttackSpec.RootAttackId.IsValid() && Snapshot.AttackSpec.ProcAttackScopeId.IsValid()
+		&& Snapshot.AttackSpec.CascadeId.IsValid());
+	TestEqual(TEXT("[P07][M01] 기본 공격의 루트와 발동 범위 일치"), Snapshot.AttackSpec.RootAttackId, Snapshot.AttackSpec.ProcAttackScopeId);
+	TestEqual(TEXT("[P07][M01] 두 탄의 루트 공유"), SecondSpec.RootAttackId, Snapshot.AttackSpec.RootAttackId);
+	TestEqual(TEXT("[P07][M01] 두 탄의 발동 범위 공유"), SecondSpec.ProcAttackScopeId, Snapshot.AttackSpec.ProcAttackScopeId);
+	TestEqual(TEXT("[P07][M01] 두 탄의 파생 범위 공유"), SecondSpec.CascadeId, Snapshot.AttackSpec.CascadeId);
+	TestTrue(TEXT("[P07][M01] 두 탄의 인스턴스 ID는 각각 유효"),
+		Snapshot.AttackSpec.AttackInstanceId.IsValid() && SecondSpec.AttackInstanceId.IsValid());
+	TestTrue(TEXT("[P07][M01] 두 탄은 서로 다른 인스턴스"),
+		Snapshot.AttackSpec.AttackInstanceId != SecondSpec.AttackInstanceId);
+
 	TestEqual(TEXT("Fire 속성 적용"), Snapshot.ElementTag, Resistance.ElementTag);
-	TestTrue(TEXT("Fire10퍼센트 보너스"), FMath::IsNearlyEqual(Snapshot.FinalDamage, Stats->GetFinalStat(EPetStatType::AttackPower) * 1.1f, 0.001f));
+	TestTrue(TEXT("Fire10퍼센트 보너스"), FMath::IsNearlyEqual(Snapshot.AttackSpec.DamageBeforeTargetModifiers, Stats->GetFinalStat(EPetStatType::AttackPower) * 1.1f, 0.001f));
 	TestTrue(TEXT("초기 보너스 비율"), FMath::IsNearlyEqual(Stats->GetFinalStat(EPetStatType::FireDamageBonus), 0.1f));
 	FStatModifier Attack;
 	Attack.Value = 100.f;
 	Stats->ReplaceModifiersForSource(FGuid::NewGuid(), MakeArrayView(&Attack, 1));
-	TestEqual(TEXT("발사 후 Stat 변경 영향 없음"), Shot->GetCurrentAttackInfo().FinalDamage, Snapshot.FinalDamage);
+	TestEqual(TEXT("발사 후 Stat 변경 영향 없음"), Shot->GetCurrentAttackInfo().AttackSpec.DamageBeforeTargetModifiers, Snapshot.AttackSpec.DamageBeforeTargetModifiers);
 	TestTrue(TEXT("발사 중 Water 교체"), Manager->TryGiveItemToPet(Pet, { EItemType::Weapon, TEXT("Weapon_Water_01") }));
 	TestEqual(TEXT("구 Bullet 임대0"), Pool->GetPoolUseCount(Bullet), 0);
 	TestTrue(TEXT("진행 중 탄 유지"), IsValid(Shot) && !Shot->IsActorBeingDestroyed() && !Shot->IsHidden());
@@ -281,10 +435,16 @@ bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 	Shot->OnProjectileHit(nullptr, Pet, Cast<UPrimitiveComponent>(Pet->GetRootComponent()), FVector::ZeroVector, FHitResult());
 	TestFalse(TEXT("아군 명중 무시 후 탄 유지"), Shot->IsHidden());
 	Shot->OnProjectileHit(nullptr, Enemy, Cast<UPrimitiveComponent>(Enemy->GetRootComponent()), FVector::ZeroVector, FHitResult());
-	TestTrue(TEXT("구 무기 탄 피해·저항 보존"), FMath::IsNearlyEqual(Enemy->EnemyRewardPayload.PetDamageMap.FindRef(TEXT("Pet_02")), Snapshot.FinalDamage * 0.9f, 0.001f));
+	TestTrue(TEXT("구 무기 탄 피해·저항 보존"), FMath::IsNearlyEqual(Enemy->EnemyRewardPayload.PetDamageMap.FindRef(TEXT("Pet_02")), Snapshot.AttackSpec.DamageBeforeTargetModifiers * 0.9f, 0.001f));
 	const float BeforeDuplicate = Enemy->EnemyRewardPayload.TotalDamageReceiced;
 	Shot->OnProjectileHit(nullptr, Enemy, Cast<UPrimitiveComponent>(Enemy->GetRootComponent()), FVector::ZeroVector, FHitResult());
 	TestEqual(TEXT("동일 명중 중복 없음"), Enemy->EnemyRewardPayload.TotalDamageReceiced, BeforeDuplicate);
+	TestTrue(TEXT("[P07][M01] 첫 탄 반환 후 같은 공격의 두 번째 탄 유지"),
+		IsValid(SecondShot) && !SecondShot->IsActorBeingDestroyed() && !SecondShot->IsHidden());
+	SecondShot->OnProjectileHit(nullptr, Enemy, Cast<UPrimitiveComponent>(Enemy->GetRootComponent()), FVector::ZeroVector, FHitResult());
+	TestTrue(TEXT("[P07][M01] 같은 적에 두 번째 탄의 개별 피해 적용"),
+		FMath::IsNearlyEqual(Enemy->EnemyRewardPayload.TotalDamageReceiced - BeforeDuplicate,
+			Snapshot.AttackSpec.DamageBeforeTargetModifiers * 0.9f, 0.001f));
 	TestFalse(TEXT("마지막 탄 반환 후 풀 제거"), Pool->GetActorPools().Contains(Bullet));
 	FStatModifier WaterBonus;
 	WaterBonus.StatType = EPetStatType::WaterDamageBonus;
@@ -321,7 +481,7 @@ bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 		const bool bWater = WeaponId == TEXT("Weapon_Water_01");
 		TestEqual(TEXT("Arrow 공격 속성"), Arrow->GetCurrentAttackInfo().ElementTag, FGameplayTag::RequestGameplayTag(bWater ? FName(TEXT("Combat.Element.Water")) : FName(TEXT("Combat.Element.Ice"))));
 		const float ExpectedRaw = Stats->GetFinalStat(EPetStatType::AttackPower) * (bWater ? 1.25f : 1.2f);
-		TestTrue(TEXT("Water 신규 스탯·Ice 보너스"), FMath::IsNearlyEqual(Arrow->GetCurrentAttackInfo().FinalDamage, ExpectedRaw, 0.001f));
+		TestTrue(TEXT("Water 신규 스탯·Ice 보너스"), FMath::IsNearlyEqual(Arrow->GetCurrentAttackInfo().AttackSpec.DamageBeforeTargetModifiers, ExpectedRaw, 0.001f));
 		const float BeforeArrow = Enemy->EnemyRewardPayload.TotalDamageReceiced;
 		Arrow->OnProjectileHit(nullptr, Enemy, Cast<UPrimitiveComponent>(Enemy->GetRootComponent()), FVector::ZeroVector, FHitResult());
 		const float ExpectedApplied = ExpectedRaw * (bWater ? 0.1f : 1.f);
@@ -335,13 +495,26 @@ bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	const FTimerDelegate OldTimer = Shot->TimerDelegate;
+	const FGuid PreviousInstanceId = Shot->GetCurrentAttackInfo().AttackSpec.AttackInstanceId;
 	Pool->ReturnPoolActor(Shot);
+	const FCombatAttackSpec& ReturnedSpec = Shot->GetCurrentAttackInfo().AttackSpec;
+	TestFalse(TEXT("[P07][M01] 풀 반환 시 공격 식별자 초기화"),
+		ReturnedSpec.RootAttackId.IsValid() || ReturnedSpec.AttackInstanceId.IsValid()
+		|| ReturnedSpec.ProcAttackScopeId.IsValid() || ReturnedSpec.CascadeId.IsValid()
+		|| ReturnedSpec.DamageContext.AttackId.IsValid());
+	TestFalse(TEXT("[P07][M01] 풀 반환 시 이전 대상 해제"), ReturnedSpec.DamageContext.Target.Actor.IsValid());
+	TestTrue(TEXT("[P07][M01] 풀 반환 시 기존 상태이상 문맥 해제"), ReturnedSpec.DamageContext.StatusEffects.IsEmpty());
+	TestEqual(TEXT("[P07][M01] 풀 반환 시 스펙 피해 초기화"), ReturnedSpec.DamageBeforeTargetModifiers, 0.f);
+
 	ABaseProjectile* Reused = FireShot();
 	if (!TestNotNull(TEXT("재사용 발사"), Reused))
 	{
 		return false;
 	}
 	TestEqual(TEXT("동일 객체 재사용"), Reused, Shot);
+	const FGuid ReusedInstanceId = Reused->GetCurrentAttackInfo().AttackSpec.AttackInstanceId;
+	TestTrue(TEXT("[P07][M01] 재사용한 탄의 인스턴스는 새 값"),
+		ReusedInstanceId.IsValid() && ReusedInstanceId != PreviousInstanceId);
 	OldTimer.ExecuteIfBound();
 	TestFalse(TEXT("이전 세대 타이머 거부"), Reused->IsHidden());
 	const FGuid WeaponId = Pet->GetItemComponent()->GetOwnedItems().Last().InstanceId;
@@ -379,7 +552,7 @@ bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Pet 제거 후 진행 중 탄 유지"), IsValid(Shot) && !Shot->IsActorBeingDestroyed());
 	const float BeforeOrphan = Enemy->EnemyRewardPayload.TotalDamageReceiced;
 	Shot->OnProjectileHit(nullptr, Enemy, Cast<UPrimitiveComponent>(Enemy->GetRootComponent()), FVector::ZeroVector, FHitResult());
-	TestTrue(TEXT("원본 Pet 제거 후 snapshot 귀속"), FMath::IsNearlyEqual(Enemy->EnemyRewardPayload.TotalDamageReceiced - BeforeOrphan, LastSnapshot.FinalDamage * 0.9f, 0.001f));
+	TestTrue(TEXT("원본 Pet 제거 후 snapshot 귀속"), FMath::IsNearlyEqual(Enemy->EnemyRewardPayload.TotalDamageReceiced - BeforeOrphan, LastSnapshot.AttackSpec.DamageBeforeTargetModifiers * 0.9f, 0.001f));
 	TestFalse(TEXT("최종 탄 처리 후 풀 제거"), Pool->GetActorPools().Contains(Bullet));
 	return true;
 }
