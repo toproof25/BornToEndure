@@ -95,12 +95,14 @@
 | `APetCompanionCharacter` / 기존 `ACharacter` | DA, 종 ID, 인스턴스 ID, 준비 상태, 플레이어 참조, 외형 및 Alive/Downed 전이. 컴포넌트 준비와 AI 시작을 조정하고 마지막 피격·팀 검증을 수행. 팀 판단은 공격 Pawn과 소유 관계를 쓴다. Entity별 UI 이벤트는 변경 후 발행. |
 | `UPetStatComponent` / 기존 `UActorComponent` | 기본·최종 스탯, Source별 modifier, 스탯 변경 배치, 런타임 CurrentHealth. 최대 HP는 파생 스탯. 기존 `CurrentHealth` enum/직렬화와 표시는 호환하되 시트 값은 초기 HP의 fallback 입력이고 modifier 연산에는 참여하지 않는다. |
 | `UPetItemComponent` / 기존 `UActorComponent` | 한 무기 슬롯과 여러 Stat 인스턴스, 부여/제거 트랜잭션. 기존 목록 조회는 합성된 호환 뷰. 시너지 태그 스냅샷 집계, tier 활성 집합과 Source ID, 유효한 공격·스킬 설정 emit. 공속·스탯 변경 방송 전에 내부 목록이 일관된 상태에 도달한다. |
-| `UPetCombatComponent` / 기존 `UActorComponent` | 장착 무기 Actor·풀 등록 수명, 발사당 공격 스냅샷, 타이머/대상/Focus, 무기 트리거 평가, 자동 스킬 실행·쿨타임·취소. AI/UI는 요청을 보내고 Combat이 최종 안전 조건을 검증한다. |
+| `UPetCombatComponent` / 기존 `UActorComponent` | 장착 무기 Actor·풀 등록 수명, 발사당 공격 스냅샷, 타이머/대상/Focus, 기본타 이벤트 전달, 자동 스킬 실행·쿨타임·취소. AI/UI는 요청을 보내고 Combat이 최종 안전 조건을 검증한다. |
 | `APetCompanionAIController` / 기존 `AAIController` | Possess/초기화 양쪽에서 호출할 준비 게이트, BlackBoard·BT 시작/정지, 현재 전술 명령/세대와 유효 대상·목적지 검증. 행동은 BT·Combat의 파생 상태. Blackboard는 실행용 반영본. |
 | `UElementCombatComponent` / 기존 `UActorComponent` | 대상의 속성 저항과 공통 피해 수치 계산을 재사용. Enemy는 DA/DT의 기존 값, Pet은 Pet DA의 선택적 저항 맵. 회복은 별도 Health 경로. |
 | `UCombatStatusEffectComponent` / 신규 `UActorComponent` | Enemy/Pet의 효과별 활성 인스턴스와 틱/만료, 소스·대상 세대·스택·정리. 독립 액터에 같은 수명 규칙을 적용하고 반복 Delegate를 줄인다. 느려짐 등 실제 변경은 대상이 제공하는 기존 스탯/이동 계약을 통해 적용한다. |
 | `UPetActiveSkillDataAsset` / 신규 `UDataAsset` | Payload 종류, 평가·범위·시전·쿨타임, 피해/회복/버프 설정. 작고 고정된 실행 종류는 C++에서 처리한다. Pet DA와 시너지 DA가 참조하는 읽기 전용 정의. |
 | `ABaseEnemyCharacter`, 무기, 발사체, 풀 | Enemy가 현재 HP·활성 세대·사망 처리와 RowName 통계를 소유. 무기/발사체는 공격 실행과 히트 전달. 풀은 활성화·반환만 담당하고 효과·전리품 선택은 각 소유자가 담당한다. |
+| 공통 피격 Resolver·Effect Executor / P07 제안 | Resolver는 대상·세대 확인 후 피해 전 효과와 수신 경로를 조정한다. 수신자가 HP·저항·사망을 확정하고 풀 반환 전에 결과를 기록한다. Executor는 현재 공격의 OnHitEffects와 별도 EventEffects를 평가하고 신규 경로의 확률을 한 번 판정한다. |
+| 무기 효과 준비·공격 런타임 / P07 제안 | 장착 준비가 효과 참조 전체를 검증·비동기 로드한다. 실제 소비자가 Lease를 보유한다. 멀티샷의 가변 확률 캐시는 공격 스냅샷과 분리하고, 장판은 틱마다 독립 확률 범위와 파생 예산을 사용한다. |
 | UMG/Blueprint | UMG는 상태 표시·명령 전달. BT는 선택·취소 순서, DA/DT는 정의, AnimBP/Montage는 시각화. 승인 범위의 경험치·보상·상점 API는 유지하며 C++에서 실행/검증한다. |
 
 ### 주요 설계 선택
@@ -113,7 +115,7 @@
 | 체력 | 별도 PetHealthComponent는 적응·UI 경계를 분리하지만 기존 Stat의 MaxHealth와 동기화 지점이 늘어난다. Stat에 CurrentHealth를 별도 값으로 저장하고 Actor가 Alive/Downed 전이를 담당한다. 최대 HP 증가 시 현재값 보존, 감소 시 Max 이하로 clamp. Max 최소값은 살아 있는 종류에 양수를 요구한다. 은닉 상태나 외부 Damage 호출이 Downed를 해제하지 못하게 한다. |
 | 시너지와 Source ID | 활성 시너지 ID는 DA의 `FPrimaryAssetId`, 런타임 modifier Source는 Pet별 활성 tier마다 GUID 한 개. 프레임/재평가마다 새로 발급하지 않는다. 상위 단계가 낮아지면 남은 수량으로 낮은 tier를 복원. 서로 다른 그룹의 스탯은 합성, 무기·공격 특성·스킬·Pet trait의 단일 변경 슬롯은 Priority 내림차순→같은 그룹 Threshold 내림차순→PrimaryAssetId 오름차순. 스킬 적용 대상은 원본 Pet/스킬 슬롯으로 제한하며 결과를 다시 시너지 입력으로 사용하지 않는다. |
 | 무기 교체 | 현재 무기 선파괴 방식 대신 준비→커밋→통지. 실패한 DA/클래스/스폰/가격/소유 검증은 구 Actor, 슬롯 GUID, 타이머와 골드를 보존. 무기 DA는 공유 읽기 전용이며 유효 시너지 값은 Pet별 런타임 스냅샷으로 전달. |
-| 상태이상 | PetCombat 안에서만 관리하면 적·풀 대상에 피해 만료와 조절 규칙이 흩어진다. 대상별 StatusEffectComponent 하나를 도입한다. 상태 설정은 첫 버전에는 기존 DA/DT 및 구조체에서 제공하고 공통 효과 DA나 Subsystem은 보류한다. |
+| 상태이상 | PetCombat 안에서만 관리하면 적·풀 대상에 피해 만료와 조절 규칙이 흩어진다. 대상별 StatusEffectComponent 하나를 도입한다. P05 공용 상태 DA와 대상별 런타임 컴포넌트를 유지한다. P07에서 무기 상태 부여를 OnHitEffects의 ApplyStatus 바인딩으로 이전한다. |
 | 액티브 | 별도 SkillComponent나 GAS는 이 규모의 1슬롯과 기존 Provider 경로에 관리 지점을 추가한다. Combat이 스킬 슬롯, 시전 snapshot/세대, `ReadyAt`을 보유. AI BT Service가 후보를 평가. 시전 채택 시 쿨타임이 시작되고 교체·취소 후에도 `ReadyAt` 보존이라는 정책을 권장한다. |
 | 전술·BT | 전술 Component 신설은 Controller와 Blackboard 간 중복 상태가 늘어난다. Controller가 일회성 명령도 소유. 기존 `BT_Pet`/ `BB_Pet` 이름과 Follow 경로를 유지한 채 Recall 우선 분기와 Guard/Focus 조건을 확장한다. 에디터의 실제 노드 편집·저장은 BT Editor로 진행할 수 있다. |
 | 제거 | 현재 삭제 승인 후보 없음. `Component/PetManager`, `AI/Pet/BTService_DetectEnemy`, `BTTask_MoveToAttackPosition`, `UPetProjectileItemDataAsset` 및 기존 provider/테스트 자산은 장기 후보. C++ 호출, BP 참조·파생, 독립 PIE 테스트를 조사한 별도 단계에서만 삭제 판단. 기존 Stat DA·Lightning/Wind 상품과 ID는 보존한다. |
@@ -122,7 +124,7 @@
 
 1. Manager의 스폰 → Character의 명시적 DA/Owner/Providers/시작 무기 초기화 → Manager 등록 → Controller가 BB의 `OwnerActor`를 준비 → BT 시작 → Added. 배치 Pet은 DA/Owner를 어떻게 공급하는지 맵별로 조사하고, 확인된 공급 후 동일 게이트를 통과한다.
 2. Item 준비·검증 → 인스턴스/무기 스냅샷 반영 → source batch/유효 시너지 반영 → 상태가 일치한 후 Stat·Item/Manager/UI 알림. 재진입은 커밋 범위에서 방지한다. 구 무기의 해제 뒤에도 진행 중 발사체에 필요한 payload는 동일 발사 스냅샷으로 보존한다.
-3. BT 후보 → Combat 기본타/스킬 검증 → Weapon/Projectile 혹은 direct/area → 수신 Actor의 피해·팀·저항·HP → 결과 이벤트 → 출처 귀속·proc·기존 적 보상. 풀 적의 세대와 현재 활성 여부를 대상 snapshot에 포함한다. 동일 히트·사망은 한 번만 확정하며 다른 세대에 tick이나 on-kill 콜백이 적용되지 않는다.
+3. BT 후보 → Combat 기본타/스킬 검증 → 공격 방식별 전달 → 공통 피격 Resolver(대상 검증, 공격자 속성·치명타 뒤 BeforeDamage) → 수신자의 방어·저항·HP → 풀 반환 전 결과 스냅샷 → 현재 공격의 OnHitEffects 및 확정 처치 평가. 기존 출처 귀속과 적 보상은 수신 경로에서 유지한다. 풀 적의 세대와 현재 활성 여부를 대상 snapshot에 포함한다. 동일 히트·사망은 한 번만 확정하며 다른 세대에 tick이나 on-kill 콜백이 적용되지 않는다.
 4. Downed 우선 적용 → 이동/BT/Focus/basic/cast 취소 → HP/생명 이벤트 → UI/Anim. Manager/Item/잠재적 시너지 상태는 유지. 제거·EndPlay는 해제 경로로서 시전·공격·효과 timer/handler, weapon pool lease, BB 대상과 UI 구독을 정리한다.
 5. 소유 UObject와 가동 중 정의는 `UPROPERTY(TObjectPtr/컨테이너)` 등 GC 추적되는 멤버에 둔다. 비소유 대상·구독 소유자·풀 세대의 Actor는 약한 참조로 두고 콜백에 세대/유효성을 확인한다. `FStreamableHandle`은 콜백 수명과 취소를 관리한다. 시너지는 공유 AssetManager 자산을 Pet 하나의 종료 때 전역 Unload하지 않는다. Blueprint 공개 기존 심볼과 BindWidget은 유지한다. 게임 스레드의 재진입을 시험하며 네트워크 복제는 별도 요구사항이다.
 
@@ -133,6 +135,8 @@
 | 작업 | 파일·애셋 | Phase |
 |---|---|---|
 | ADD | `S/Data/CombatDamageEvent.h`, `S/Data/CombatStatusEffectTypes.h`, `S/Component/CombatStatusEffectComponent.{h,cpp}`, `S/Data/PetActiveSkillDataAsset.h`, `S/Data/PetTacticTypes.h`, `S/AI/Pet/BTService_PetActiveSkill.{h,cpp}` | P03, P05, P08, P09 |
+| ADD | 무기 효과 데이터·Resolver·Executor·회귀 테스트. 참조 그래프 검증·프리로드·Lease, Root 확률 캐시, Cascade 예산, 장판 등록부는 상세 파일 후보를 적용 | P07 M01~M03. 장판/구슬 Actor와 지속 FX는 해당 사례에서 검토 |
+| MODIFY | BaseWeapon, BaseProjectile, PetCombat, Enemy 피해 결과, 기존 Weapon DA 5종의 상태이상 바인딩 | P07 M01~M04. 기존 Status DA와 DT RowName 보존 |
 | ADD | `S/Tests/`의 단계별 회귀 파일. 상태이상·시너지·피해·전술을 위한 격리 픽스처. P08 스킬 DA 및 P11 Skeleton별 AnimBP/Montage는 신규 후보이며 정확 경로는 단계에서 확정 | P01~P11 해당 단계 표 |
 | MODIFY | `S/Character/Pet/PetCompanionCharacter`, `PetCompanionAIController`, `S/Component/PetManagerComponent`, `PetStatComponent`, `PetItemComponent`, `PetCombatComponent` | P01, P02, P03, P04, P06~P11 |
 | MODIFY | `S/Item/Weapon/BaseWeapon`, `FireWeapon`, `S/Item/Projectile/BaseProjectile`, `BulletProjectile`, `S/Subsystem/ObjectPoolSubsystem`, `ItemPoolSubsystem` | P01~P03 |
@@ -156,8 +160,8 @@ P01 이후의 단계는 성공한 선행 단계 상태에서 개별 실행한다
 | P04 | Pet 피격·Downed | 필수 | P03 | COMPLETED | 자동 검증 8/8 통과. Pet HP 감소·Downed 후 공격 중단 사용자 확인. |
 | P05 | 상태이상 | 필수 | P04 | COMPLETED | 공용 효과 DA, 기간·스택·반환 정리, 자동화 및 화상 실전 확인. |
 | P06 | 가역 시너지와 단계 | 필수 | P02 | COMPLETED | 자동화와 테스트 데이터 검증 통과. 사용자 수동 테스트에서 시너지 적용·추가·제거에 따른 스탯 변화 확인. |
-| P07 | 무기 특수 효과 | 기능 | P05, P06 | NOT_STARTED | 공격·적중·처치 트리거와 연쇄 한도. |
-| P08 | AI 고유 액티브·시너지 교체 | 기능 | P05, P06 | NOT_STARTED | 자동 사용, 취소, 교체 후 쿨타임 유지. |
+| P07 | 공격 방식과 무기 효과 통합 | 기능 | P05, P06 | IN_PROGRESS | M01-C 구현 완료, 다음은 M02 운영 DA 이전. M00 기준선·M01 통합 검증 잔여와 M03 A/B·M04 회귀는 §18에서 추적. |
+| P08 | AI 고유 액티브·무기 및 시너지 교체 | 기능 | P06, P07 공통 효과 계약 | NOT_STARTED | 자동 사용·취소, E 화염 보너스·조건부 스킬 교체와 복원, 시전 스냅샷·쿨타임 보존. |
 | P09 | 개별·전체 전술 | 기능 | P04, P08 | NOT_STARTED | 네 전술·Cancel·Abort, 일반 Focus, Downed 차단. |
 | P10 | Pet HUD·명령 표시 | 통합 | P02, P06, P09 | NOT_STARTED | 선택 대상의 표시·명령, 수명·기존 보상 UI 회귀. |
 | P11 | Pet별 애니메이션·전체 회귀 | 통합 | P07, P10 | NOT_STARTED | 두 Skeleton, 메시/모션·통합/패키징 검증과 측정. |
@@ -755,45 +759,1435 @@ UE-MCP로 두 변경의 dry run, 8개 패키지 지정 저장, DA 속성·DT 16�
 
 `PetTest` PIE에서 서로 다른 두 Pet이 정의 8개를 각각 로드·검증했고 시작 무기만으로는 활성 시너지가 없었다. 정상 종료와 두 Pet의 종료 정리 로그를 확인했다. `GiveItemToPet`의 `FItemDataHandle` 필드가 리플렉션에 노출되지 않아 UE-MCP 직접 지급이 거부됐고, 현재 레벨업 보상은 무기만 지급한다. UE-MCP에서 실제 스탯 아이템 지급을 통한 단계 승강·조합 효과 관측은 미실행이다. UE-MCP에서 기존 `BornToEndure.Pet.P06.Synergy` 격리 자동화 1/1 통과, 오류 0을 확인했다. 해당 자동화는 별도 메모리 테스트 데이터로 단계·Source·두 Pet 격리를 검사한다. 이후 사용자 수동 테스트에서 시너지 적용과 추가·제거에 따른 스탯 변화가 정상임을 확인했다. 개별 단계와 교차 조합별 수치는 별도 보고되지 않았다. 기존 자동화·저장값 검증과 합산하여 P06을 `COMPLETED`로 전환한다.
 
-### P07 — 무기 특수 효과
+### P07 — 공격 방식과 무기 효과 통합
 
-**목적·상태** — 선택적 무기 효과와 공격·적중·처치 트리거. 기능, P05/P06, 최초 NOT_STARTED.
+**목적·상태** — P07은 진행 중이며 다음 구현은 M02 운영 무기 상태이상 이전이다. M01-A~C에서 공통 피격 결과, 공격·발사체·명중 식별자, 효과 판정·예산, 비동기 준비와 실제 공격 스냅샷을 연결했다. M00 기준선과 M01 통합 인수의 남은 항목은 §18, 실행별 증거는 §11에 기록한다. M00~M04는 P07 내부 단계이고 E 액티브 스킬 연결은 P08에서 별도 승인한다.
 
-**기존 → 목표** — 현재 무기 DA에는 발사체·FX 등만 있고 실행 가능한 proc 설정은 없다. 장착/시너지로 결정된 무기 프로필과 공격당 snapshot으로 선택 효과를 실행한다. 기본 무기는 빈 목록으로 동일 동작한다.
+> 기준: 2026-11-30 KST · Unreal Engine 5.8.4 · C++ 중심 · GAS 미사용
+>
+> 분석 기준: `toproof25/BornToEndure`, `feat/pet-system` 브랜치 및 `Docs/Plans/PetSystemRework.md`
+>
+> 문서 상태: v5 설계 기준선 · 2026-12-01 KST M01-C까지 진행 반영
+>
+> 원본: `BornToEndure_WeaponEffectArchitecture_P07_P08.md`의 설계·기존 소스 분석 기록을 보존하고 필수 개선안과 최종 사용자 결정을 통합했다.
+>
+> 아래 설계 예시와 권장값은 구현 목표를 담는다. 현재 구현과 실행 결과는 §18 체크리스트 및 §11의 RunId를 기준으로 확인한다.
+>
+> 표기: **[확정]** 사용자 요구로 결정된 규칙 · **[권장 기본안]** 구현 초기값 · **[확인 필요]** 현행 소스/애셋과 대조 후 확정할 규칙.
 
-| 작업 | 파일/애셋 | 수정 대상 | 작업 내용 | 이유 |
-|---|---|---|---|---|
-| MODIFY | `S/Data/PetWeaponItemDataAsset.h`, `S/Data/CombatTypes.h`, `S/Data/CombatDamageEvent.h` | `FWeaponProcSpec`, 트리거/결과/source 스냅샷 | 선택 데이터, 확률·발동 한도·Child marking | 무한 연쇄 차단 |
-| MODIFY | `S/Component/PetCombatComponent.{h,cpp}`, `S/Component/PetItemComponent.{h,cpp}`, `S/Data/PetSynergyDataAsset.h` | 유효 무기/공격 override, 트리거 평가, 일시 modifier 정리 | 지원 효과 종류의 실행, 우선순위 | 시너지와 무기 효과 연결 |
-| MODIFY | `S/Item/Projectile/BulletProjectile.{h,cpp}`, `S/Character/Enemy/BaseEnemyCharacter.{h,cpp}` | hit/kill 결과 전달 | 확정한 hit·death에만 트리거, 공격 원천 검증 | 중복 처치·보상 방지 |
-| REUSE | `/Game/Data/Items/WeaponItems/FireWeaopnItems/DA_Weapon_Fire_01`, `BP_BulletProjectile`, `DA_Synergy_Test_Fire` | 빈 proc default와 전투 테스트 | 실전 값은 미확정. fixture에 효과만 제공 | 기존 무기 호환 |
+#### 0. 설계 결정 요약
 
-**C++ 명세** — `FWeaponProcSpec`: `FName EffectId`, `EWeaponProcTrigger`(AttackCommitted/HitConfirmed/EnemyKilled), `EWeaponProcAction`(ExtraStrike/ApplyStatus/AreaDamage/TimedStatModifier), `float Chance=0.f`, 범위 cm/피해/시간 초/상태 spec/Stat modifiers 데이터. 무기 DA에는 `UPROPERTY(EditDefaultsOnly, BlueprintReadOnly) TArray<FWeaponProcSpec> ProcEffects` 빈 기본값. 시너지에는 기존 무기 정의를 공유 변경하지 않고 유효 공격 속성/프로필·스탯 payload를 하나의 typed override로 표현. `void EvaluateWeaponProcs(EWeaponProcTrigger, const FCombatDamageContext&, const FCombatHitResult&)`; `FCombatHitResult`는 현재 세대/실제 HP 차감/치명 확정과 hit 대상. Enemy가 kill 결과를 확정하고 활성 세대 guard 뒤 기존 보상을 한 번 발행한다. 발사체 직접 hit 처리와 on-kill 결과는 동일 공격 ID와 타깃 세대로 중복 방지한다. Enemy가 동기 pooled 반환하기 전에 필요한 위치와 kill 결과를 값 복사한다.
+1. **공격 방식(Delivery)과 무기 효과(Effect)를 분리한다.** `ABaseWeapon` 자식은 *어떻게 적중하는가*를 담당하고, 효과 정의는 *언제·누구에게·무엇을 할 것인가*를 담당한다. 현재 `ABaseWeapon::OnAttack(FPetAttackInfo, TargetLocation)` 계약을 유지할 수 있다. **`ABaseWeapon::Attack()`이라는 유일한 신규 진입점을 강제하지 않는다.** 향후 별도 리팩터링에서 결정한다.
+2. `OnDamageStatusEffects`는 **무기 DA의 `OnHitEffects`에 등록되는 `ApplyStatus` 효과**로 흡수한다. 기존 `UCombatStatusEffectDataAsset`과 `UCombatStatusEffectComponent`는 보존한다.
+3. **무기 공격과 파생 공격은 `FWeaponEffectBinding` 및 `UWeaponEffectDataAsset`이라는 동일한 효과 데이터 타입을 사용한다.** 모든 유효 적중은 **현재 공격의 `OnHitEffects`만** 검사한다. `Root/Child`에 따른 목록 선택 분기와 별도 `ChildOnHitEffects` 타입·필드를 만들지 않는다.
+4. 각 효과 DA도 동일한 이름과 타입의 `OnHitEffects`를 선택적으로 소유한다. 폭발·장판·연쇄·낙뢰처럼 효과가 **새로운 적중을 만들어낼 때**, 그 효과 DA의 목록을 새 공격 컨텍스트에 설정한다. 예: `A무기 → 폭발 → 화상 → 종료`. 화상이 새 적중을 생성하지 않으면 그대로 종료하고, 최초 무기 목록을 자동 상속하지 않는다.
+5. 장착/시너지/피해 전 효과(E/H)는 적중 효과와 **동일한 효과 정의 타입**을 재사용하되 `EventEffects`에서 해당 이벤트로 실행한다. `OnHitEffects`에 섞거나 파생 공격에 상속하지 않는다.
+6. 순간 효과는 공통 실행기에 데이터로 처리한다. 지속 공간을 차지하는 장판·회복 구슬만 Actor로 만든다. 상태이상·대상별 구름 누적은 컴포넌트에 둔다.
+7. 기존 Pet의 `Stat`/`Item`/`Combat`, `EffectSubsystem`, `ObjectPoolSubsystem`, 공격 컨텍스트의 세대 검사 및 보상 구조를 활용한다. 신규 범용 시스템을 한 번에 전면 도입하지 않는다.
+8. 구현은 범용 재귀 그래프 엔진이 아니라 **적중 결과가 가리키는 현재 공격의 효과 목록을 실행하는 작은 공통 실행기**로 시작한다. 효과 DA 간 순환 참조는 에셋 검증 시 거부하고, 런타임에는 예외 상황을 위한 최소 실행량 상한만 둔다.
+9. **피격 대상은 공격 정보로 자신의 피해·회복·상태 수신 결과를 계산한다.** 하지만 적 Actor가 무기별 적중 효과 목록을 직접 해석하지는 않는다. **공통 적중 처리 계층**이 피격 결과 확정 후 현재 공격의 `OnHitEffects`를 검사하고 효과를 실행한다. 이것이 최초·파생 공격 모두의 단일 전투 파이프라인이다.
+10. **Actor 생성은 공격의 물리적 존재·월드 지속성에 따라 결정한다.** 폭발은 순간 범위 검사·피해·Niagara/Sound로 처리하며 폭발 Actor를 만들지 않는다. 화염장판은 30초 동안 위치·주기 피해·수명을 가져야 하므로 `AActor`로 생성한다. 효과 DA와 공격 정보의 타입은 Actor 사용 여부와 무관하다.
+11. **[확정] 개선안 6은 이번 개정에서 제외한다.** AoE 효과의 무기 방식별 호환성 제한, `AllowedWeaponTypes`/`AllowedDeliveryTypes`, 중복 발동 강제 제한은 추가하지 않는다. 해당 위험은 콘텐츠 설계에서 통제하고 추후 독립적으로 검토한다. 단, 일반 런타임 폭증을 차단하는 안전 예산은 유지한다.
+12. **[확정] 장판은 개수 상한 내에서 독립적으로 작동한다.** 장판 간 피해/화상 시도는 병합하거나 서로 상쇄하지 않는다. 생성 즉시 피해는 없으며 **t=1초에 첫 피해**, t=1,2,...,30초에 총 30회 처리한 뒤 종료한다.
+13. **[확정] 장판의 상태이상 확률은 장판·틱·대상마다 매번 새로 추첨한다.** 이미 화상 상태여도 건너뛰지 않는다. 성공하면 기존 단일 화상 상태의 **만료 시각을 `Now+Duration`으로 갱신**하고, DoT 피해 주기/다음 피해 시각은 유지한다. 동일 대상·동일 상태의 독립 화상 인스턴스를 무제한 생성하지 않는다.
+14. **[필수] 검증 가능한 전체 소프트 참조 그래프를 장착 준비 시점에 해소·비동기 로드하고 활성 공격이 종료될 때까지 Lease로 유지한다.** `PerAttack` 추첨 상태는 불변 Spec/DA가 아니라 공격 루트가 공유하는 런타임 상태에 둔다. 효과 바인딩은 실행 시 **한 계층에서만 1회 확률 판정**한다.
+15. **[필수] 피해 파이프라인과 런타임 예산을 고정한다.** 피해 순서는 기본 공격 수치→공격자 속성/치명타→`BeforeDamage`(H)→피격자 방어·저항→보호막·HP→확정 결과→적중 후 효과다. 즉시 파생 안전 예산과 30초 장판 반복 예산은 서로 분리한다.
 
-공격 commit에서 추가 사격, 공격 시 일시 버프. Hit에서 상태 및 area. Kill에는 같은 action 집합 중 승인된 효과. Child 공격과 DoT에는 `bCanTriggerWeaponProc=false`와 무계승 정책. 공격 ID/효과/대상 기준 상한 및 Area 대상 수 제한, 정렬과 팀 필터. Pet Remove·Downed에서 신규 proc 차단. 일시 버프는 스택 정책과 `FGuid` Source로 만료·무기 변경·종료 시 해제. 테스트 RNG는 시드 고정. 추가 모듈 없음.
+---
 
-**에디터 명세** — Weapon DA Class와 projectile 기본값을 P03 계약에 맞춰 확인. 기존 DA 수정 없이 테스트 fixture로 가능한 기본 시험을 먼저 하고 콘텐츠 proc/우선순위는 구체화 후 승인. 필요한 항목별 edit/readback schema 확인.
+#### 1. 소스에서 확인한 현재 상태와 제약
 
-**절차** — ① 결과/스냅샷 필드와 실행 후 이벤트를 연결한다. ② Combat에 트리거별 데이터 검증과 연쇄 차단을 작성한다. ③ 상태·area·스탯 Source 실행을 기존 경로에 연결한다. ④ 빈 무기와 공격/히트/처치 특정 효과를 각각 비교한다.
+| 확인 대상 | 확인된 사실 | 설계 영향 |
+|---|---|---|
+| `Docs/Plans/PetSystemRework.md` | P01~P06 완료 기록, **P07 무기 특수 효과·P08 액티브 스킬 미착수** | 현재 P07은 실제로 설계할 대상, E의 스킬 교체는 P08에 걸친다 |
+| `UPetWeaponItemDataAsset` | `AttackElement`, `TArray<FWeaponStatusApplication> OnDamageStatusEffects`, `WeaponClass`, `WeaponStaticMesh`, `WeaponPrimaryAssetIds` | DA의 **신규 `OnHitEffects`**는 공격 시 스냅샷에 복사되고, `EventEffects`는 장착/시너지/피해 전 이벤트를 담당. 현행 필드는 마이그레이션 중 유지 |
+| `ABaseWeapon` | `OnAttack(FPetAttackInfo, TargetLocation)`, `GetOnDamageStatusEffects()` 및 장착 시 효과 값 복사 | `OnAttack`은 공격 방식 선택만 맡기고, 효과는 공통 컨텍스트로 분리 |
+| `AFireWeapon`, `UPetFireWeaponItemDataAsset` | 풀에서 `ABaseProjectile` 요청. `ProjectileClass`, `FProjectileData`(Count/Speed/Size) 사용. 현재 `AFireWeapon::OnAttack`은 **한 번에 Actor 1개 요청** | 멀티샷 Count 처리와 충돌당/공격당 확률 기준을 별도 정해야 함 |
+| `UPetCombatComponent` | `BuildAttackInfo()`에서 공격마다 `FGuid AttackId`, Pet ID, 단일 공격 속성, 상태이상 스냅샷, 크리티컬·속성 보너스 계산 | 공격 실행 당시 능력치를 고정하는 정책 유지. **현재 공격의 `OnHitEffects`** 스냅샷 추가 |
+| `ABaseProjectile` | 공격 정보 보관 → 충돌 → 적의 `TakeDamage(FCombatDamageEvent)` 호출 → 풀 반환. 세대 검사/타이머 정리 존재 | 적중 이벤트는 발사체에서 공통 실행기에 전달. 무기 Actor 수명과 독립이어야 함 |
+| `ABaseEnemyCharacter` | 속성 저항과 HP를 계산, 실제 피해량을 반환, 사망 시 보상 방송 후 풀 반환. 같은 활성화 세대에서 `AttackId` 중복 차단 | 처형·범위 피해도 기존 피해 기여/보상 계약을 통과해야 함. `AttackId`를 목적별로 구분 |
+| `UCombatStatusEffectComponent` | 대상별 태그를 키로 지속 시간/중첩/주기 피해/이동 감소를 관리. `TryApplyStatus()`에서 확률을 추첨. DoT 재부착 차단 | 상태이상 로직 중복 개발 금지. *적중 후 적용 명령*만 범용 효과 실행기로 이동 |
+| `UPetItemComponent` | 단일 무기 슬롯·아이템 변경, 시너지 태그 수량·그룹별 승자, `FGuid SourceId`로 스탯 수정자 회수, `OnSynergyChanged` | E의 상시 강화와 조건부 스킬 교체는 아이템/시너지 변경 시 재평가 |
+| `UPetSynergyDataAsset` | `RequiredTagCounts`, `SynergyGroup`, `TierThreshold`, `Priority`, `bCountEquippedWeapon`, `StatBonuses` | Fire 5 조건의 선행 기반은 이미 있다. 아직 스킬 override 필드는 없음 |
+| `UPetBaseDataAsset` | 기본 스탯·저항·시작 무기 등 있음. **Pet 고정 특화 속성 필드는 확인되지 않음** | E의 `SpecialtyElement`를 새로 정의. 현재 `GetDominantElementTag()`와 혼동 금지 |
+| `UEffectSubsystem` | `FPrimaryAssetId` 기반 preload/unload, 위치 기반 Sound/Niagara 재생 | 지속·부착 FX, 종료 FX가 필요한 B/G에 맞춰 출력 계약 확장 |
+| 현행 공격 대상 검사 | `UPetCombatComponent::IsValidAttackTarget`은 `ABaseEnemyCharacter` 중심. Pet은 아군 피해를 거부 | 회복/버프/아군 대상 무기는 *공격 방식*이 아니라 대상 정책·수신 능력도 확장해야 함 |
+| 속성 | `Combat.Element.Lightning/Wind` 태그는 존재하지만 현재 피해 계산기 일부는 해당 속성을 Normal로 취급 | G의 낙뢰 피해는 초기 Normal로 명시하거나 Lightning 처리를 P07에서 별도 확장 |
 
-| 목적 | 환경·사전 조건 | 절차 | 기대·실패 판정 |
+##### 기존 상태이상 경로
+
+`Weapon DA.OnDamageStatusEffects` → `ABaseWeapon::InitializeWeapon`에서 `FCombatStatusApplication` 값 복사 → `UPetCombatComponent::BuildAttackInfo` → `FPetAttackInfo.DamageContext.StatusEffects` → `ABaseProjectile::OnProjectileHit` → `ABaseEnemyCharacter::TakeDamage` → 실제 피해가 양수이고 대상이 살아 있을 때 `UCombatStatusEffectComponent::TryApplyStatus`.
+
+**핵심 관찰:** 현행 `OnDamageStatusEffects`는 실제로 무조건적인 `OnHit`이 아니라 **피해가 적용된 후 살아 있는 대상에게만** 적용되는 특수 경로다. 마이그레이션할 때 이 기존 동작을 회귀 테스트해야 한다.
+
+**이전 분석의 검증 범위** — 기준선 작성 당시 C++ 코드·계획 문서·에셋 파일 존재를 확인한 기록이다. `.uasset` 내부 수치 전체를 편집기에서 다시 조회하거나 이번 설계에서 새 빌드·PIE를 실행하지는 않았다. 아래 A~H는 사용자 요구를 신규 콘텐츠 설계로 정리한 것이다.
+
+---
+
+#### 2. 명확한 개념 및 책임 분리
+
+##### 2.1 공격 방식: `ABaseWeapon` 자식
+
+| 공격 방식 | 권장 런타임 클래스 | 적중을 확정하는 위치 | 효과 연동 |
 |---|---|---|---|
-| 트리거·확률 | Editor Build + 자동화, 확률 0/1 및 고정 seed | 기본타 성공/실패, 적중/빗나감, kill, 무기 교체 중 hit | 지정 이벤트에서만 정확한 횟수. 빈 효과 무기 기준 피해 유지. |
-| 연쇄·정리 | PIE, ExtraStrike/Area/DoT+Kill, 2 Pet | 피해로 2차 사망, 버프 만료, Remove/Downed/풀 재사용 | root budget, 아군 피해 0, 구 Source·콜백 누수 0. 무한 실행, 동일 kill 보상 재발행은 실패. |
-| 시너지 해제 | 자동화, 두 후보 우선순위, 같은 무기 | 위 tier·아래 tier 활성 후 제거, 발사 중 교체 | 다음 발사부터 제안 override 반영/복원, in-flight snapshot 고정. |
+| 단발 직선 발사체 | 기존 `AFireWeapon` | `ABaseProjectile` 충돌 | `OnDamageApplied` 후 공통 실행기로 사건 전달 |
+| 포물선 발사체·대포 | 신규 `AArcWeapon` 또는 `AFireWeapon` 파생형 | 포물선 발사체 충돌·폭발 범위 판정 | 같은 공통 이벤트. 별도 중력/탄도 값은 무기 방식 DA에 |
+| 근접 스윙 | 신규 `AMeleeWeapon` | AnimNotify 시점의 Sweep/Overlap 결과 정리 | 한 번의 스윙이 N명을 맞혔을 때 **대상별/공격별 확률 정책** 적용 |
+| 레이저·빔 | 신규 `ABeamWeapon` | LineTrace 또는 지속 빔 갱신 | 최초 적중/주기 적중을 분리. 프레임마다 proc 추첨 금지 |
+| 아군 대상 지원탄 | 기존 발사체 무기 재사용 가능 | 지원 대상 충돌 | 적의 `TakeDamage`가 아니라 회복/버프 수신 인터페이스로 전달 |
 
-**위험·복구** — Hit callback 안에서 풀 재사용될 수 있으므로 Actor 포인터만으로 ID를 구성하지 않는다. P07 트리거·데이터만 복구해 P03/05/06을 각각 확인. **완료** — 각 트리거·효과·재귀 상한·교체·기존 피해와 보상이 검증됨.
+`AFireWeapon`이라는 이름의 **Fire는 발사(Fire)** 기능이지 화염 속성을 뜻하지 않는다. 당장 클래스/애셋을 대규모로 바꿀 필요는 없다. 나중에 혼동이 문제가 되면 호환성 검증 후 `AProjectileWeapon` 같은 명칭을 도입한다. `EWeaponType::Fire/Melee/Beam`은 공격 방식 분류이며, 속성 태그 `Combat.Element.Fire`와 독립이다.
 
-### P08 — AI 고유 액티브·시너지 교체
+**이번 마이그레이션의 확정 계약:** Pet AI/Combat는 **장착된 `ABaseWeapon` 참조를 통해 공격을 요청**하고, 실제 공격 방식은 `AFireWeapon`·`AMeleeWeapon`·`AArcWeapon`·`ABeamWeapon` 등 자식 클래스가 처리한다. 현행 `OnAttack(FPetAttackInfo, TargetLocation)`과 `UPetCombatComponent::BuildAttackInfo()`의 호출 관계를 유지해도 된다. 공격 스냅샷을 언제 만들고 어디에 전달하는지만 공통으로 보장한다. `ABaseWeapon::Attack()` 단일 비가상 진입점이나 `PerformAttack()` 템플릿 메서드 도입은 **비필수·향후 선택 사항**으로 남긴다. 명중 시 효과별 `switch`문을 자식 무기 클래스마다 중복해서 작성하지 않는다.
 
-**목적·상태** — Pet당 고유 스킬 한 슬롯, AI 자동 사용, 안정 쿨타임·취소. 기능, P05/P06, 최초 NOT_STARTED.
+**경계 조건:** 공격 방식 클래스는 발사체·Trace·Sweep 등으로 **유효 적중 후보**를 만든다. 대상의 HP 계산·실제 피격 결과 확정·적중 효과 발동은 공격 방식 클래스가 아닌 공통 처리 계층이 담당한다. 따라서 같은 무기 효과 DA를 발사체·근접·포물선 등에 재사용할 수 있다. **이번 개정에서는 `DeliveryType`/`AllowedWeaponTypes`에 의한 효과 호환성 제한을 만들지 않는다.** A 폭발은 콘텐츠 기획상 단일 대상 발사체에만 부여한다. 추후 새로운 무기 방식에 잘못 연결할 위험은 승인된 콘텐츠 제작 규칙으로 관리한다.
 
-**기존 → 목표** — 기본타와 별도인 스킬 정의를 Pet DA에 두고, BT가 적·아군 적합성을 판단하며 Combat이 시전 결정·실행한다. Fire/Poison 단계로 스킬을 변경해도 활성 슬롯 `ReadyAt`을 유지한다.
+##### 2.2 무기 효과: 데이터 기반 조합
+
+| 역할 | 책임 | 상태 보관 여부 |
+|---|---|---|
+| `UWeaponEffectDataAsset` (신규 추상 데이터) | 효과의 고유 ID·설명·기본 인자·필요 애셋 | **읽기 전용 정의**. 실행 횟수/스택을 넣지 않음 |
+| `OnHitEffects` (무기 DA와 효과 DA 모두 소유) | **동일한 `TArray<FWeaponEffectBinding>` 타입**. 무기의 목록은 기본 공격에, 효과 DA의 목록은 그 효과가 생성한 **새 공격**에 설정 | 읽기 전용 정의. 별도 하위 효과 타입 없음 |
+| 효과별 파생 DA 또는 명확한 Typed Spec | 상태 부여·폭발·장판·처형·연쇄·회복 구슬·구름·피해 증감·스킬 변경 등의 타입 전용 설정 | 읽기 전용 |
+| `FWeaponEffectBinding` (모든 목록의 공통 항목) | 언제·몇 %·몇 번·어떤 조건·어떤 DA가 실행되는지. **Root/Child 공통 구조체** | 읽기 전용 |
+| 공격용 `FWeaponEffectBinding` 값 스냅샷 | 장착 시 검증한 정의를 동일 타입으로 복사하고 **공격 생성 시 확정한 수치**를 기록 | *해당 공격용 값*, 불변. 별도 Root/Child 효과 구조체 없음 |
+| `FCombatAttackSpec` (새 공격 컨텍스트) | 이번 공격의 피해/출처와 **오직 이번 공격에 속한 `OnHitEffects`** 스냅샷 보유. 무기 발사체·폭발·장판 틱·연쇄 모두 동일 구조 | 공격/전달체 수명 동안 유지 |
+| `FCombatHitResolver` (신규 권장 공통 처리 계층) | 전달 방식이 만든 `FCombatHitRequest`와 공격 스펙을 받아 수신자 적격성·피해 전 수정·피격 처리·확정 결과·후속 효과 실행까지 **순서 보장** | 초기 구현은 가벼운 C++ 서비스/함수로 충분. 별도 Actor/Subsystem 강제 아님 |
+| `UWeaponEffectExecutor` (새 공통 C++ 실행 계층) | **`FCombatHitResult` 확정 뒤 현재 공격의 `OnHitEffects`만** 검증·실행. 효과가 새 타격을 만들면 효과 DA의 `OnHitEffects`로 새 `FCombatAttackSpec` 구성 | 가급적 무상태. Root별 최소 안전 예산만 런타임 기록 |
+| 피해·회복 수신자(적/아군) | 받은 공격 스펙의 공격력·속성·대상 정책 등을 사용하여 **실제 HP·저항·회복 결과를 결정**. 무기별 적중 효과 정의를 순회하지 않음 | HP·상태·세대·사망 여부는 수신자 소유 |
+| Pet 측 효과 런타임(기존 `UPetItemComponent` + 소규모 관리 클래스) | 장착 중 패시브 `SourceId`, 무기별 재발동 쿨타임, 시너지 반응, 스킬 override | **Pet 인스턴스별 상태** |
+| `UCombatStatusEffectComponent` | 대상의 화상·중독·젖음·동상 등 지속 상태 관리 | **대상 인스턴스별 상태** |
+| 전용 월드 Actor | 화염장판, 회복 구슬처럼 월드 위치·충돌·수명이 실제 게임플레이에 영향을 주는 것 | **Actor 인스턴스별 상태** |
+
+효과 **유형마다 C++ 실행 로직은 필요**하다. 모든 효과마다 무기 Actor 자식 클래스를 만드는 것은 필요 없다. 예를 들어 B와 F는 서로 다른 `UWeaponEffectDataAsset`과 실행 Action을 조합하고, 실제 세계에 남는 장판/구슬에서만 별도 Actor를 생성한다.
+
+**설계 제약:** 콘텐츠 제작자는 효과가 만들어내는 후속 공격의 경로가 결국 종료되도록 구성한다. `OnHitEffects`가 비어 있거나, 효과가 **새로운 적중을 생성하지 않으면 종료**한다. 상태이상 부여·스탯 변경·회복과 같은 효과는 처음에는 **Terminal(말단) 효과**로 취급한다. 여러 효과 DA에서 같은 말단 DA를 재사용할 수 있지만, DA 참조가 자기 자신으로 되돌아오는 순환은 허용하지 않는다. 범용 Effect Graph, 노드 에디터, 복잡한 재귀 상태 머신은 구현 범위에서 제외한다.
+
+##### 2.3 발동 시점은 적중 하나로 통일하지 않는다
+
+| Trigger | 정확한 정의 | 주요 예 |
+|---|---|---|
+| `OnEquip` | 장착 확정 후 패시브 1회 등록 | E의 Fire 피해 보너스 |
+| `OnUnequip` | SourceId별 패시브 회수·재평가 | E 장착 해제 |
+| `OnAttackCommitted` | 사격/스윙 실행이 성공적으로 시작된 시점 | 향후 추가 발사체, 공격 시 이펙트 |
+| `BeforeDamage` | 공격 대상과 기초 피해가 확정됐고 HP 반영 전 | H의 대상 분류 피해 배율 |
+| `OnHitConfirmed` | 충돌/스윕으로 유효 대상에 접촉했으나 실피해가 0일 수도 있음 | 무피해 접촉형 기믹용 |
+| `OnDamageApplied` | **실제 HP 감소량이 양수로 확정** | 현재 상태이상 호환, A/B/C/D/F/G |
+| `OnKill` | 대상 수명이 종료되고 사망 확정 결과를 받은 시점 | 향후 처치 시 폭발/보상 |
+| `OnSynergyChanged` | 보유 태그·단계의 활성 상태가 바뀐 시점 | E의 스킬 교체·복구 |
+
+**시점 순서:** `BeforeDamage` → 주 피해 적용 및 결과 생성 → `OnDamageApplied` → `OnKill`(사망한 경우). `OnEquip`과 `OnSynergyChanged`는 이 공격 루프 밖에서 실행한다.
+
+**적중 시 데이터 선택은 단 하나:** 최초 무기 적중이든 폭발로 발생한 적중이든 `HandleResolvedHit(HitResult, AttackSpec)`의 **`AttackSpec.OnHitEffects`만** 평가한다. 최초 공격을 만들 때는 `WeaponDA.OnHitEffects`를 설정하고, 폭발 공격을 만들 때는 `ExplosionEffectDA.OnHitEffects`를 설정한다. **이것은 서로 다른 타입·실행 경로가 아니라 같은 구조체의 다른 데이터 인스턴스**다. `RootAttackId`·`Origin`은 통계·중복·디버깅 정책용 메타데이터이며 어떤 효과 배열을 읽을지 결정하는 스위치가 아니다.
+
+##### 2.4 이 마이그레이션의 목적·비목표·절대 규칙
+
+**목적**
+
+1. Pet이 공격 방식별 구체 클래스, 폭발/장판 효과, 적 종류에 따른 피해 처리 방법을 알지 않아도 되게 한다.
+2. 발사체·근접·빔·폭발·장판 틱 **어떤 공격도 공통 공격 정보와 공통 피격 처리 경로**를 거치게 한다.
+3. 상태이상을 포함한 무기 적중 효과를 **같은 DA 참조/Binding 목록**으로 구성한다. 파생 공격은 자신의 효과 목록만 갖고 필요한 만큼 진행한 뒤 종료한다.
+4. 피해 계산·사망/보상/풀 세대·FX·월드 Actor 수명을 분리하여 기존 시스템의 정상 동작을 보존한다.
+
+**비목표(이번 단계에서 강제하지 않음)**
+
+- `ABaseWeapon::Attack()` 하나로 모든 기존 호출을 바꾸는 대규모 API 변경, `OnAttack()` 함수명 변경, 현재 Pet AI 호출부 전면 개편.
+- GAS, 범용 Ability Graph, Effect별 전용 무기 Actor 계층, 모든 효과의 Actor화, 모든 공격을 별도 Actor로 Spawn하는 구조.
+- 모든 접촉에서 피해 또는 적중 효과가 반드시 발동한다는 규칙. 적중 효과의 `Trigger`와 대상 적격성에 따라 달라진다.
+
+**절대 규칙**
+
+- 모든 **실행 중인 공격/파생 공격**은 출처·공격 ID·대상 정책·피해/회복 정보·`OnHitEffects`를 담을 수 있는 **공통 공격 스펙**을 가진다. 적중 효과가 없으면 해당 배열은 빈 배열이다. 수명 긴 공격은 그 스펙을 안전하게 보관한다.
+- 피격 대상은 **공격 정보에 기초한 피해·회복 결과**를 확정한다. **무기/효과 DA의 재귀 탐색·확률 검사·새 폭발 생성 책임은 피격 대상에 두지 않는다.**
+- 피격 결과 확정 후 **공통 Resolver → Executor**가 `AttackSpec.OnHitEffects`를 평가한다. `OnHitConfirmed`는 유효 접촉, `OnDamageApplied`는 양수 실제 피해 등 개별 발동 조건을 만족해야 한다.
+- `BeforeDamage`(H)는 피해 **이전**, `OnEquip`/`OnSynergyChanged`(E)는 공격 **외부** 이벤트로 처리한다. 따라서 '모든 효과가 피해 후 발동'하는 것은 아니다.
+- 파생 공격의 스펙은 **효과 DA의 `OnHitEffects`로 새로 구성**한다. 부모 무기의 목록을 자동 상속하지 않으며, 목록이 비면 더 이상 효과가 파생되지 않는다.
+
+---
+
+#### 3. DT · DA · Actor · Component 데이터 모델
+
+##### 3.1 기존 DT는 상품·밸런스의 색인
+
+`DT_WeaponItem : FWeaponItemDataRow`는 기존 `ItemID`, 표시, 가격, 등급(이미 있는 상품 공통 필드 활용), `WeaponItemDataAsset` 참조, `WeaponType`을 유지한다. 업그레이드 레벨과 가격에 따라 다른 무기가 필요하면 서로 다른 **DT 행 → 같은 공격 방식 클래스와 다른 DA**를 가리키게 할 수 있다.
+
+별도 `DT_WeaponEffects`는 **지금 만들지 않는다.** 서로 다른 효과마다 필요한 필드가 달라 거대한 널 값 테이블이 되기 쉽다. 효과별 DA로 행동과 자산 묶음을 관리한다. 수치가 많은 밸런스 작업에 들어가면 **업그레이드 단계별 수치만** DT/CurveTable로 분리할 수 있다.
+
+##### 3.2 Weapon DA와 효과 DA의 **완전히 동일한 적중 효과 계약**
+
+**필드 정의(최종):** `UPetWeaponItemDataAsset::OnHitEffects`, `UWeaponEffectDataAsset::OnHitEffects`, `FCombatAttackSpec::OnHitEffects`는 **모두 `FWeaponEffectBinding` 항목의 배열**이다. 첫 두 필드는 에디터에서 구성하는 읽기 전용 정의, 마지막 필드는 실행 중인 공격에 고정한 스냅샷이다. `ChildOnHitEffects`, `ScopedChildOnHitEffects`, `bCanTriggerRootWeaponEffects`는 **도입하지 않는다**.
+
+`OnHitEffects`에는 `OnHitConfirmed`·`OnDamageApplied`·`OnKill`과 같이 **적중 결과에서 판정 가능한** 트리거만 허용한다. E/H처럼 적중 전후 별도 시점에 실행하는 효과는 **같은 `FWeaponEffectBinding`/`UWeaponEffectDataAsset` 타입**을 사용하되 무기 DA의 `EventEffects`에 둔다. 즉 타입은 공유하지만 이벤트 입력 시점은 구분한다.
+
+```cpp
+// 제안용 축약 명세. 완성된 컴파일 코드가 아님.
+UENUM(BlueprintType)
+enum class EWeaponEffectTrigger : uint8
+{
+    OnEquip, OnUnequip, OnAttackCommitted,
+    BeforeDamage, OnHitConfirmed, OnDamageApplied,
+    OnKill, OnSynergyChanged
+};
+
+UENUM(BlueprintType)
+enum class EWeaponProcScope : uint8
+{
+    PerHitTarget,    // 대상마다 1회
+    PerAttack,       // 루트 공격당 최초 유효 평가에서 1회만 추첨
+    PerWeaponCooldown
+};
+
+USTRUCT(BlueprintType)
+struct FWeaponEffectBinding
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditDefaultsOnly)
+    FName EffectId;
+
+    // 같은 EffectDefinition/EffectId를 여러 항목에서 사용해도
+    // Proc 판정을 서로 구분하는 바인딩 ID.
+    UPROPERTY(EditDefaultsOnly)
+    FName BindingId;
+
+    UPROPERTY(EditDefaultsOnly)
+    EWeaponEffectTrigger Trigger = EWeaponEffectTrigger::OnDamageApplied;
+
+    UPROPERTY(EditDefaultsOnly, meta=(ClampMin="0.0", ClampMax="1.0"))
+    float Chance = 1.f;
+
+    UPROPERTY(EditDefaultsOnly)
+    EWeaponProcScope ProcScope = EWeaponProcScope::PerHitTarget;
+
+    UPROPERTY(EditDefaultsOnly, meta=(ClampMin="0.0"))
+    float CooldownSeconds = 0.f;
+
+    UPROPERTY(EditDefaultsOnly)
+    TSoftObjectPtr<class UWeaponEffectDataAsset> EffectDefinition;
+};
+```
+
+실제 구현에서는 필요한 범위의 `TargetPolicy`, `AllowedAttackOrigin`, `SourceTag/TargetTag`, `ExecutionPriority`를 추가할 수 있다. **특정 `DeliveryType`이나 `AllowedWeaponTypes`의 허용 제한은 이번 개정에서 제외한다.** `UWeaponEffectDataAsset`의 파생 DA는 해당 Action에서만 의미 있는 필드를 가진다. `EffectId`는 편집기 목록의 바인딩 인스턴스 키와 구분하여 `BindingId`/`EffectOwnerId`와 함께 `PerAttack` 추첨 키를 안정적으로 구성하도록 한다(§13). **AoE 중복 횟수의 콘텐츠 정책에 해당하는 `MaxActivationsPerRootAttack` 같은 범용 제한 필드는 이번 개정의 필수 스키마에 두지 않는다.**
+
+```cpp
+// Data/PetWeaponItemDataAsset.h — 추가할 멤버의 축약 명세
+// 현재의 기존 필드는 유지하고, 아래 둘을 새로 추가한다.
+
+// 기본 공격이 실제 적중했을 때 평가하는 효과만 등록.
+UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
+TArray<FWeaponEffectBinding> OnHitEffects;
+
+// 장착, 해제, 시너지 변경, 공격 실행, 피해 적용 전 등 비적중 시점.
+// 효과 정의/바인딩 타입은 OnHitEffects와 동일하다.
+UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
+TArray<FWeaponEffectBinding> EventEffects;
+```
+
+`UPetFireWeaponItemDataAsset`에는 기존 발사체 클래스/속도/크기/개수만 유지한다. 레이저/근접 같은 자식 DA에는 공격 방식별 설정만 둔다. **무기 DA는 발사 순간 `OnHitEffects`를 새 공격 스펙에 넣고**, 이후 발사체·빔·근접 판정은 그 스펙을 운반한다.
+
+**각 효과 DA에도 동일한 바인딩 형식의 선택적 `OnHitEffects`를 둔다.** 이것은 별도 '하위 효과' 자료형이 아니다. 폭발이 새 공격을 만들면 그 폭발 공격의 `OnHitEffects`에 폭발 DA의 값을 넣는다. 장판은 장판 틱마다 생성되는 공격에 장판 DA의 값을 넣는다. 단순 화상 부여 DA는 새 공격을 만들지 않고 `OnHitEffects`도 비어 종료한다.
+
+```cpp
+// Data/WeaponEffectDataAsset.h — 제안용 핵심 멤버
+// 실제 헤더에서는 Engine/DataAsset.h 및 WeaponEffectTypes.h 포함
+UCLASS(Abstract, BlueprintType)
+class BORNTOENDURE_API UWeaponEffectDataAsset : public UDataAsset
+{
+    GENERATED_BODY()
+
+public:
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
+    FName EffectId;
+
+    // 이 효과가 새 공격/적중을 생성할 때 새 공격에 부여할 적중 효과.
+    // 무기 DA의 OnHitEffects와 같은 항목 타입이며, 별도의 Child 타입이 아니다.
+    // 비어 있거나 이 효과가 새 적중을 생성하지 않으면 추가 실행 없음.
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
+    TArray<FWeaponEffectBinding> OnHitEffects;
+};
+```
+
+초기 버전은 효과별 독립 Trigger 그래프를 만들지 않는다. `OnHitEffects`에서는 `OnDamageApplied`를 기본으로 하며, 필요 시 `OnHitConfirmed`·`OnKill`을 같은 실행기로 처리한다. `EventEffects`에는 `OnEquip`·`OnUnequip`·`OnSynergyChanged`·`BeforeDamage`·`OnAttackCommitted`를 허용한다. 어긋난 Trigger는 에셋 검증 오류다. 실제로 새 적중을 발생시키지 않는 Terminal 효과에 `OnHitEffects`가 설정되면 데이터 실수로 보고 오류 처리한다.
+
+##### 3.2.1 공격 실행 스펙: 동일한 데이터가 실제로 흐르는 위치
+
+```cpp
+// 제안용 축약 명세. 기존 FPetAttackInfo/FCombatDamageContext와의
+// 실제 연결은 M01에서 기존 구조에 맞춰 조정한다.
+USTRUCT(BlueprintType)
+struct FCombatAttackSpec
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FGuid RootAttackId;
+
+    UPROPERTY()
+    TArray<FWeaponEffectBinding> OnHitEffects;
+
+    // 최초 공격의 BeforeDamage 효과는 무기 EventEffects 중 해당
+    // Trigger만 미리 결의하여 보관. 파생 공격에 자동 상속하지 않음.
+    UPROPERTY()
+    TArray<FWeaponEffectBinding> BeforeDamageEffects;
+
+    // DamageSnapshot, SourcePetId, WeaponInstanceId, Origin,
+    // AttackInstanceId, AssetLease 또는 활성 실행 컨텍스트 참조 등.
+    // 실제 UPROPERTY/GC·스냅샷 공유 배치는 M01에서 결정한다.
+};
+```
+
+- 최초 공격: `AttackSpec.OnHitEffects = Resolve(WeaponDA.OnHitEffects)`.
+- 최초 공격의 피해 전 수정: `AttackSpec.BeforeDamageEffects = Resolve(Filter(WeaponDA.EventEffects, BeforeDamage))`. 무기 교체/발사체 비행 중에도 H의 기존 공격에 적용할 수 있도록 공격 생성 시점에 고정한다.
+- 폭발 공격: `ExplosionAttackSpec.OnHitEffects = Resolve(ExplosionEffectDA.OnHitEffects)`.
+- 장판 틱 공격: `AreaTickAttackSpec.OnHitEffects = Resolve(AreaEffectDA.OnHitEffects)`.
+- 말단 화상: `ApplyStatus`만 호출하고 **새 공격을 생성하지 않음**. 이 경우 하위 검사도 시작하지 않는다.
+- `Resolve`는 DA soft reference를 전투 전에 준비해 유효성 확인하고, 확률/스탯/업그레이드 값 등을 발동 정책에 맞게 고정한 스냅샷을 뜻한다. `BeforeDamageEffects`는 **동일한 바인딩 타입**이지만 적중 후 실행 목록이 아니므로 분리한다.
+- **초기 구현은 `FWeaponEffectBinding` 값을 같은 타입으로 스냅샷**하되 **대상별 복사는 금지**한다. 폭발 한 번에 공격 Spec 하나를 준비하고 범위 대상에게 `const FCombatAttackSpec&`로 전달한다. `TArray` 반복 값 복사가 실제 병목으로 측정될 때에만 불변 스냅샷 공유 구조를 추가한다. 공격마다 다른 변경 가능한 상태는 공유 Spec 내부에 두지 않는다. `UObject`를 GC 추적되지 않는 포인터로 방치해서는 안 된다(§13).
+
+##### 3.3 효과 정의 DA의 권장 하위 유형
+
+| 효과 정의 | 실행 입력 필드 예시 | 게임플레이 구현체 |
+|---|---|---|
+| `UStatusWeaponEffectDataAsset` | `StatusDA`, 상태 적용 정책 | 기존 `UCombatStatusEffectComponent` 호출 |
+| `UExplosionWeaponEffectDataAsset` | `RadiusCm`, `DamageScale`, `KnockbackStrength`, 대상 제한, LoS 정책 | 공통 순간 범위 실행. 일반적으로 별도 Actor 불필요 |
+| `UAreaWeaponEffectDataAsset` | `AreaActorClass`, 반경 500cm, 지속 30초, 최초 공격 지연 1초, 틱 1초, 피해 계수, **소스·효과별 상한**. 화상 설정은 공통 `OnHitEffects` | `AWeaponDamageAreaActor` + 활성 장판 등록부. 독립 중첩·화상 재추첨·재적용은 §14 계약 준수 |
+| `UExecutionWeaponEffectDataAsset` | 대상 타입 정책, 처형 면역 여부 | 수신자 제공 `Execute` 계약. 보상·사망 경로 재사용 |
+| `UChainWeaponEffectDataAsset` | `JumpCount`, `JumpRadiusCm`, `DamageMultiplierPerHop`, 중복 대상 정책 | 공통 타깃 검색 + 순차 피해 실행 |
+| `USpawnPickupWeaponEffectDataAsset` | `PickupActorClass`, 수명, 회복량 및 획득 대상 | `AHealingOrbActor` |
+| `UCloudWeaponEffectDataAsset` | 대상별 스택 임계값, 최대 스택, 낙뢰 피해 스케일, FX | 대상 상태 기록 + 부착 Niagara |
+| `UDamageModifierWeaponEffectDataAsset` | 대상 타입별 피해 배율 맵 | 피해 확정 전 수치 계산 |
+| `UStatBonusWeaponEffectDataAsset` | `TArray<FStatModifier>` | `UPetStatComponent`에 SourceId로 등록·회수 |
+| `USkillOverrideWeaponEffectDataAsset` | `SkillDA`, 특화 속성/시너지 조건, 우선순위 | P08의 액티브 스킬 resolver에 후보 등록·해제 |
+
+초기에는 꼭 10개 C++ 클래스를 모두 만들 필요가 없다. **P07 시작 시** `Status`, `Explosion`, `DamageModifier` 세 행동만 제작해 검증하고, 각 후속 무기 요구 시 실행기와 DA를 추가한다. 신규 타입을 추가할 때 기존 무기별 코드는 변경하지 않는 것을 목표로 한다.
+
+##### 3.4 표면 애셋: Niagara · Sound · Actor
+
+```text
+DT_WeaponItem (아이템 표시/획득/등급/가격)
+  └─ WeaponItemDataAsset (공격 방식 클래스, 장착 외형, 공격 속성)
+       ├─ Projectile 방식 전용 DA 데이터 (Class, Speed, Size...)
+       ├─ 기존 WeaponPrimaryAssetIds (장착/사격 효과)
+       ├─ EventEffects[] (장착/시너지/피해 전; E/H)
+       └─ OnHitEffects[] (기본 공격 스펙에 설정)
+            ├─ DA_WeaponEffect_ExplosionLarge (확률 10%)
+            │    ├─ RadiusCm / DamageScale / Knockback / FX / SFX
+            │    └─ OnHitEffects[] (폭발 공격 스펙에 설정)
+            │         └─ DA_WeaponEffect_ApplyBurning (확률은 DA에서 설정; 예시 20%)
+            │              ├─ StatusDA: DA_Status_Burning
+            │              └─ OnHitEffects[]: 비어 있음 → 종료
+            └─ 기타 독립 효과 (필요하면 추가)
+```
+
+| 자산 | 참조 방식 | 로드/해제 정책 |
+|---|---|---|
+| 무기 DA | 현행 DT의 `TSoftObjectPtr<UPetWeaponItemDataAsset>` 유지 | 지급·장착 준비 단계에서 로드 |
+| 효과 DA | `TSoftObjectPtr<UWeaponEffectDataAsset>` 제안 | 장착 준비 시 **하위 효과 DA의 추이적 참조 폐포 전체**를 DFS/Bundle 정책으로 해소해 비동기 로드. 실패하면 기존 무기 보존 |
+| 발사체/장판/구슬 BP 클래스 | 현재 발사체는 `TSubclassOf` 유지. 신규 종류가 많아지면 `TSoftClassPtr` 검토 | 전투 중 명중 콜백에서 동기 로드하지 않음. 사용 가능한 클래스만 spawn/pool |
+| Sound/Niagara | 기존 `UEffectSubsystem`의 `FPrimaryAssetId` 사용 | 장착 준비 시 preload. 진행 중 발사체·지속 장판의 참조가 남아 있으면 임대 유지 |
+| 일회성 FX | 위치 기반 Spawn (기존 경로) | FX 자체 수명 종료 시 정리 |
+| 장판·구름 loop FX | **신규** `SpawnAttached/SpawnLoop`와 중단 핸들 개념 | Actor/대상 세대 종료·만료·레벨 정리 시 정지·해제 |
+
+**중요:** 무기 Actor의 `EndPlay`에서 모든 FX를 곧바로 Unload하면, 그 무기가 쏜 탄이나 설치한 30초 장판이 아직 살아 있을 때 참조 수명 문제가 생길 수 있다. `AssetLease`/사용 카운트 또는 월드 효과 매니저의 활성이용자 수를 기준으로 마지막 이용자가 종료할 때 해제한다. 게임플레이 데이터 스냅샷과 시각자산 임대는 별개다.
+
+하위 효과 DA·상태이상 DA·Niagara/Sound/사용할 BP 클래스 역시 **무기를 장착 준비하는 시점에 참조 그래프 끝까지 순회하여 함께 검증·비동기 로드**한다. 폭발이 처음 발동한 순간 `DA_WeaponEffect_ApplyBurning`을 동기 로드하지 않는다. 로드 완료를 공격 가능 조건으로 삼고, 이미 발사된 탄이나 생성된 장판은 자신의 하위 효과 **값 스냅샷과 안전하게 유지된 애셋 Lease**를 보유한다. `TSoftObjectPtr`의 존재만으로 메모리 상주를 보장한다고 가정하지 않는다. 구체적 실패·해제 정책은 §12에서 정의한다.
+
+##### 3.5 데이터 에셋 입력 예시 — 동일 필드·동일 바인딩
+
+| DA 또는 공격 | `OnHitEffects : TArray<FWeaponEffectBinding>` | `EventEffects : TArray<FWeaponEffectBinding>` | 실제 동작 |
+|---|---|---|---|
+| `DA_Weapon_A` | `{ExplosionLarge, OnDamageApplied, 0.10, PerAttack}` | 비어 있음 | 발사체 기본 공격에 폭발 항목을 부여 |
+| `DA_WeaponEffect_ExplosionLarge` | `{ApplyBurning, OnDamageApplied, **확률 미확정**, PerHitTarget}` | 해당 없음 | 생성된 **폭발 공격**마다 동일 `OnHitEffects` 타입 사용 |
+| `DA_WeaponEffect_ApplyBurning` | `[]` | 해당 없음 | 기존 Burning StatusDA 사용, 새로운 공격 생성 없이 종료 |
+| `DA_Weapon_B` | `{CreateFireArea, OnDamageApplied, 0.30, PerHitTarget}` | 비어 있음 | 상한을 만족하는 유효 적중에서 확률 평가 후 장판 설치 |
+| `DA_WeaponEffect_CreateFireArea` | `{ApplyBurning, OnDamageApplied, 0.20, PerHitTarget}` | 해당 없음 | 생성된 **장판 틱 공격**에서 매 대상·매 틱 새로운 20% 화상 판정. 성공 시 활성 화상 지속 시간 갱신 |
+| `DA_Weapon_E` | `[]` | `{FireStatBonus, OnEquip}`, `{SkillCheck_OnEquip, OnEquip}`, `{SkillCheck_OnSynergy, OnSynergyChanged}` | 장착 패시브 등록 및 장착/시너지 변경 시 조건부 스킬 재평가. 두 SkillCheck는 **같은 SkillOverride DA** 참조 가능 |
+| `DA_Weapon_H` | `[]` | `{NormalBossDamageModifier, BeforeDamage}` | 원본 공격의 피해 적용 전 배율 수정 |
+
+중괄호는 **에디터 배열 요소의 필드 값 요약 표기**일 뿐 별도 구조체 이름이 아니다. `OnHitEffects`의 모든 항목은 동일한 `FWeaponEffectBinding`이다. `EventEffects`도 동일 타입을 사용한다. 폭발 DA의 `OnHitEffects`는 **폭발 효과를 실행하는 순간 추가로 검사하는 목록이 아니라, 그 효과가 생성한 공격의 적중 때 검사할 목록**이다. `BindingId`는 **동일 소유자 배열 내에서 유일한 안정적 바인딩 키**, `EffectId`는 효과의 의미/진단용 ID로 정의한다. 같은 효과 DA나 `EffectId`를 여러 바인딩에서 재사용할 수 있으며, 바인딩마다 별도 `BindingId`가 필요하다. `EffectOwnerId`는 Weapon DA 또는 Effect DA의 안정적인 소유자 식별자다. `OnUnequip`은 등록된 `SourceId`의 수정자와 스킬 후보를 반드시 회수한다.
+
+##### 3.6 DT · DA · 공격 스펙 · Actor의 데이터 흐름
+
+```mermaid
+flowchart TD
+    DT["DT_WeaponItem: 상품·등급·DA 참조"] --> WDA["Weapon DA: 무기 클래스·공격 방식 설정"]
+    WDA --> W["ABaseWeapon 자식: 실제 공격 방식"]
+    WDA --> HIT["Weapon DA: OnHitEffects"]
+    HIT --> SPEC["기본 공격 FCombatAttackSpec"]
+    SPEC --> DELIVERY["무기 OnAttack: 스펙 전달"]
+    W --> DELIVERY
+    DELIVERY --> R["공통 피격 처리"]
+    R --> FX["효과 DA 실행·파생 공격 생성"]
+    FX --> CHILD["효과 DA: OnHitEffects"]
+    CHILD --> NEXT["새 FCombatAttackSpec"]
+    NEXT --> R
+```
+
+| 데이터/객체 | 작성·소유 주체 | 실행 중 책임 | Actor 필요성 |
+|---|---|---|---|
+| `DT_WeaponItem` | 아이템 데이터 테이블 | Weapon DA/등급/상품 정보 선택 | 없음 |
+| `UPetWeaponItemDataAsset` 및 공격 방식별 DA | 콘텐츠 제작자가 구성 | `WeaponClass`, 발사체 설정, `OnHitEffects`, `EventEffects` 제공 | DA 자체는 Actor 아님 |
+| `ABaseWeapon`과 자식 | Pet이 장착한 무기 Actor | 공격 전달 방식 실행·현재 `OnAttack` 계약 유지 | 장착 무기 Actor |
+| `FCombatAttackSpec` | Combat가 생성하고 발사체/효과 실행 주체가 보관 | 피해 값·출처·세대·`RootAttackId`·현재 `OnHitEffects`의 **값 스냅샷** | 구조체. Actor가 아님 |
+| `UWeaponEffectDataAsset` (동일 기본 타입) | 효과 DA | 폭발/장판/상태 등의 타입별 실행 값과 **자기 `OnHitEffects`** 정의 | DA 자체는 Actor 아님 |
+| `FCombatHitResolver`/`UWeaponEffectExecutor` | 전투 공통 C++ 코드 | 피격 결과 확정 및 적중 효과 디스패치 | 별도 게임플레이 Actor 불필요 |
+| `ABaseEnemyCharacter`/아군 수신자 | 대상 Actor·Component | 실제 피해·저항·HP·상태·사망/회복 결과 | 기존 대상 Actor 사용 |
+| `UEffectSubsystem` | 이펙트 관리 | Niagara/Sound 사전 로드, 일회/부착/루프 출력 | 폭발 효과용 게임플레이 Actor 필요 없음 |
+
+**동일한 공격 스펙이라고 모든 공격 방식이 Actor를 가진다는 뜻은 아니다.** 발사체는 충돌까지 이동하므로 기존 `ABaseProjectile` Actor가 스펙을 운반하지만, 근접 Sweep/레이저 Trace는 무기에서 만든 `FCombatHitRequest`로 바로 공통 Resolver를 호출해도 된다. 폭발 역시 순간 범위 검색 뒤 대상별 Request를 만들어 같은 Resolver에 전달한다.
+
+##### 3.7 효과의 월드 존재 여부에 따른 구현 선택
+
+| 유형 | 예시 | 권장 구현 | 생성/종료·수명 책임 |
+|---|---|---|---|
+| **순간 범위 효과** | A 폭발 | C++ 범위 Overlap/Trace → 유효 대상별 피격 요청, 1회 Niagara/Sound | **폭발 전용 `AActor` 생성하지 않음**. 함수 종료 후 게임플레이 상태 없음 |
+| 순간 대상 연결 | D 연쇄·G 낙뢰 | 대상 검색 → 대상별 공통 Resolver 호출 → 일회성 연결 Niagara/Sound | 전용 공격 Actor 불필요. 참조·세대 검사 필수 |
+| 상태 적용 | 저등급 화상·중독·젖음 | `UCombatStatusEffectComponent::TryApplyStatus()` | 대상 Component가 상태 지속/만료 책임 |
+| **지속 공간 효과** | B 화염장판 | `AWeaponDamageAreaActor` + 1초 Timer + 대상 검색 | **반드시 월드 Actor**. 30초 수명·타이머·충돌·루프 FX·풀 정리 |
+| 획득 가능한 오브젝트 | F 회복 구슬 | `AHealingOrbActor` + 픽업 충돌/만료 | **월드 Actor**. 아군 획득·소비·회수 담당 |
+| 대상 부착 상태·표현 | G 구름 스택 | 대상 Component의 스택 + 부착 Niagara | 게임플레이 구름 Actor는 기본 불필요; 대상 세대 종료 시 FX 정리 |
+| 원래 공격 전달체 | 발사체·대포탄 | `ABaseProjectile` 및 포물선 파생 방식 | 비행·충돌·풀링 때문에 Actor 사용 가능 |
+| 비지속 히트 판정 | 검 Sweep·레이저 Trace | `AMeleeWeapon`·`ABeamWeapon`에서 Sweep/Trace 결과 생성 | 별도 **피격 판정 Actor** 생성 필수 아님 |
+
+**게임플레이 판정과 표현은 독립적이다.** Niagara의 외형 반경·재생 시간이 피해 반경이나 공격 주기를 결정하지 않는다. 폭발 데미지 범위는 효과 DA의 `RadiusCm`를 기준으로 C++ 충돌 조회를 수행하고, 동일 수치를 Niagara 사용자 파라미터에 반영하여 시각적으로 일치시킨다. `UEffectSubsystem`은 VFX/SFX를 담당하며 HP 변경을 직접 처리하지 않는다.
+
+##### 3.8 공격 정보 스냅샷·수명 규칙
+
+- **기본 공격:** `UPetCombatComponent::BuildAttackInfo()`가 현행 시점에 Pet 스탯/무기 속성/효과 바인딩을 확정한다. 현재 `OnAttack` 호출 계약을 통해 전달 방식 객체에 이동 또는 복사한다.
+- **폭발:** 원래 타격이 보유한 Pet 출처와 공격 시점의 피해 스탯을 기반으로 **별도 폭발 공격 스펙**을 만든다. `OnHitEffects`는 원본 무기 목록이 아니라 **폭발 DA의 목록**이다.
+- **장판:** 생성 시 Pet 출처·효과 DA·공격력/속성 스냅샷을 `AWeaponDamageAreaActor`가 보관한다. **생성 직후에는 공격하지 않고 1초 후 첫 공격**을 시작해 정상 조건에서 t=1..30초 총 30회 처리한다. 매 틱 새로운 `AttackInstanceId`/`ProcAttackScopeId`, 대상별 새 `AttackId`를 사용한다. `OnHitEffects`는 **장판 DA의 화상 목록**이며 매 틱 새로 확률 평가한다. 같은 적에 겹친 장판도 피해·추첨은 독립적이다.
+- **발사체·장판·연쇄 공격:** 무기가 교체되거나 Pet Actor가 사라져도 이미 시작한 공격의 출처·효과 설정은 정책에 따라 유지되어야 한다. `TSoftObjectPtr`를 피격 순간 동기 로드하지 않고, 사전 로드/활성 임대와 GC가 추적하는 참조로 수명을 보장한다.
+- **DoT:** 상태이상이 지속 피해를 생성할 때도 필요한 공격 출처·피해 정보는 가진다. 단, 기본적으로 `OnHitEffects=[]`이므로 화상 → 폭발 같은 원치 않는 무한 파생은 발생하지 않는다.
+- **아군 대상:** 회복/버프 공격 역시 공통 요청/공격 스펙을 갖는다. 결과는 HP 감소가 아닌 `AppliedHealing`/`bBuffApplied` 등 별도 결과 필드로 표시하고 효과 발동 Trigger를 명시한다.
+
+---
+
+#### 4. 피해·적중 이벤트의 안정적인 공통 계약
+
+##### 4.1 단계별 단일 흐름
+
+1. Pet AI/Combat가 대상 선택, 공격속도, Pet 스탯 확인.
+2. `BuildAttackInfo()`가 기본 피해, 치명타, 속성, **현재 공격의 `OnHitEffects` 스냅샷**, **RootAttackId** 확정. 무기 DA의 `EventEffects` 중 `BeforeDamage`는 별도 피해 전 이벤트에서 처리한다.
+3. 장착된 `ABaseWeapon`의 **현행 `OnAttack()` 계약**을 통해 방식별 발사·스윙·빔 실행. `Attack()` 단일 진입점으로 바꾸는 것은 이번 필수 작업이 아니다.
+4. 발사체 충돌·근접 Sweep·레이저 Trace·폭발 범위 검색·장판 주기 조회 중 어떤 방식으로 대상이 정해져도 **동일한 `FCombatHitRequest + FCombatAttackSpec`**을 만들어 공통 `FCombatHitResolver::ResolveHit()`에 전달한다.
+5. Resolver가 대상 정책·중복 ID·활성화 세대를 확인한다. **기본 수치 → 공격자 속성 보너스(E 가산) → 치명타 → `BeforeDamage`(H 등) → 피격자 방어력·속성 저항 → 보호막·HP** 순서로 계산한다. 파생 공격은 `BeforeDamageEffects`를 명시적으로 설정하지 않았다면 비어 있다. 실제 함수 분리는 현재 피해 계산 로직과 대조해 중복 곱셈 없이 정한다(§15).
+6. Resolver가 대상의 기존 `TakeDamage` 또는 회복/버프 수신 계약을 호출한다. **피격 대상은 자신의 피해·HP·저항·사망·회복만 처리**하고 `OnHitEffects`를 직접 순회하지 않는다. 피해 결과는 풀 반환/파괴 이전에 확정한다.
+7. Resolver는 수신자 결과로 `FCombatHitResult`를 얻어 **공통 `UWeaponEffectExecutor::HandleResolvedHit(HitResult, AttackSpec)`**을 호출한다. 최초·파생 적중 모두 **같은 `AttackSpec.OnHitEffects`만** 검사한다. 배열이 비었거나 Trigger 조건을 만족하지 않으면 종료한다.
+8. 폭발·장판·연쇄 등 실행된 효과가 **새 적중**을 만들면 효과 DA의 `OnHitEffects`로 **새 `FCombatAttackSpec`**을 구성하고, 동일한 Resolver 4번으로 다시 진입한다. 새 대상별 `AttackId`를 부여하며 공통 `RootAttackId`를 유지한다. 원래 무기 효과 목록은 복사하지 않는다.
+9. 대상의 사망 확정 결과에 해당하는 `OnKill`은 중복 없이 한 번만 전달한다. 상태이상 DoT의 공격 스펙은 기본적으로 `OnHitEffects=[]`이므로 무기 효과를 재발동하지 않는다.
+
+##### 4.2 기존 `FCombatDamageContext`·`FPetAttackInfo` 확장 제안
+
+| 필드 | 의미 | 필요성 |
+|---|---|---|
+| `RootAttackId : FGuid` | 한 번의 기본타(멀티샷 전체 포함) 및 모든 후속 결과의 **기원** 식별 | 결과·보상·로그 계보. 즉시 파생 효과의 기본 ProcGroup 출처 |
+| `AttackInstanceId : FGuid` | 각 발사체/폭발/장판 틱 등 **공격 방출 단위** 식별 | 장판의 각 초별 공격을 동일 초기 무기 공격과 구분 |
+| `ProcAttackScopeId : FGuid` | 동일 `PerAttack` 추첨 상태를 공유할 **논리적 공격 범위** | 기본타와 즉시 파생은 기본적으로 Root 기반, 장판은 **각 틱마다 새 값**. 출처 계보와 추첨 범위 분리 |
+| `CascadeId : FGuid` | 한 차례의 즉시 파생 처리 묶음 식별 | 런타임 생성 수·피격 수·깊이 예산을 장판 수명 전체와 구분 |
+| `AreaInstanceId : FGuid`, `AreaTickIndex : int32` | 현재 장판 인스턴스·틱 식별 | 중복 시도 구분, 디버깅, 풀 재사용 안전 |
+| `AttackId : FGuid` | **개별 대상 피해 적용** 식별. 기존 필드의 정확한 의미를 명세 | 같은 대상으로 다른 탄/연쇄타가 각각 정상 판정되는지 제어 |
+| `SourcePetInstanceId`, `SourcePetRowName` | Pet 고유 식별과 보상 귀속 | 무기 교체·Pet 파괴 이후 스냅샷 유효성 |
+| `WeaponInstanceId : FGuid` | 장착 아이템 인스턴스 구분 | 무기 교체 시 쿨타임·이전 효과 구분 |
+| `Target : FCombatTargetRef` | 대상 약참조와 활성화 세대 | 풀 재사용된 몬스터를 새 대상으로 오인하지 않음 |
+| `Origin : ECombatAttackOrigin` | BasicAttack/AreaTick/DamageOverTime/EffectChild 등 | 로그·대상 정책·DoT 재부착 차단용. **효과 목록을 선택하는 용도가 아님** |
+| `AttackSpec.OnHitEffects` | **현재 공격만의** `FWeaponEffectBinding` 해석 결과 스냅샷 | 모든 적중에서 똑같이 읽음. 최초 공격은 무기 DA에서, 파생 공격은 해당 효과 DA에서 설정 |
+| `AttackSpec.BeforeDamageEffects` | 무기 `EventEffects`에서 선별한 피해 전 바인딩 스냅샷 | H의 초기 탄도 비행 중 무기 교체에도 동일 적용; 파생 공격에 자동 상속하지 않음 |
+| `EffectDepth`, `CascadeBudgetHandle` | 비정상 참조·대상 수 폭증에 대비한 **즉시 연쇄 단위** 예산 | 장판 30초 동안 같은 Root를 유지해도 예산은 틱별 독립 할당 |
+| `Snapshot` | 공격 생성 시점의 피해 스탯과 적용 가능한 효과 정의/수치 | 비행 중 강화·교체 후 결과 흔들림 방지 |
+
+`FCombatAttackSpec`은 `FPetAttackInfo` 안에 넣거나 기존 Context의 공통 부분을 별도 구조체로 뽑아 참조하도록 설계한다. 같은 값이 `FPetAttackInfo`, `FCombatDamageContext`, 발사체 세 곳에 서로 다른 상태로 중복 보관되지 않도록 **소유권/스냅샷 시점**을 M01에서 확정한다. `OnHitEffects`에는 **공격이 실행될 때 결의한 값**을 넣되, 각 `OnHitConfirmed`/`OnDamageApplied`의 대상별 성공·실패 판정은 **피격 시점**에 수행한다.
+
+`FCombatHitResult` (신규 개념)에 `TargetRef`, `HitLocation`, `AppliedDamage`, `AppliedHealing`, `bBuffApplied`, `bKilled`, `bWasEligibleTarget`, `DamageEventId`, `RootAttackId`를 담아 전달한다. **적 사망으로 풀 반환이 동기 실행될 수 있으므로**, 결과는 대상이 살아 있을 때 확정한 값으로 만들어야 한다. 반환 이후 `AActor*`에서 HP·사망 여부를 다시 읽어 결과를 추정하지 않는다. 실제 구현에서는 수신자가 결과를 생성하는 전용 함수 또는 사망 전 값 스냅샷 콜백을 채택한다. `OnDamageApplied`의 기본 조건은 **실제 양수 피해**이고, `OnHitConfirmed`는 유효 접촉 여부를 따로 본다. 상태 부여에 필요한 대상 생존 조건은 **효과별로** 검증한다.
+
+기존 `ABaseEnemyCharacter::TakeDamage`의 `float` 반환 계약을 즉시 제거하지 않는다. 초기에는 기존 `TakeDamage`를 호출하는 **작은 어댑터**를 Resolver 내부에 둔다. 다만 `float` 반환값만으로 사망·풀 세대·실제 회복 등 모든 결과를 판정할 수 없으므로, **수신자가 사망/풀 반환 전에 결과를 기록하는 경로**를 별도로 마련한다. 기존 일반 UE `ApplyDamage` 호출 경로도 계속 통과시켜 회귀 테스트한다. `FCombatHitResolver`는 피격·후속 효과의 **호출 순서 조정자**이고, 무기별 효과 계산기는 `UWeaponEffectExecutor`이며, 대상의 HP 처리 함수가 아니다.
+
+###### 공격·피격 데이터 구조의 구체 계약
+
+| 단계 | 구조체 | 최소 보유 데이터 | 소유·수명·주의점 |
+|---|---|---|---|
+| 공격 생성 | `FCombatAttackSpec` | `RootAttackId`, Pet/무기 출처, 속성·크리티컬·피해/회복 스탯 스냅샷, 대상 정책, `OnHitEffects`, `BeforeDamageEffects` | 발사체/무기 실행체/장판에 **값 스냅샷** 보관. 비행 중 원본 무기 DA 값 변경 영향 방지 |
+| 각 타격 시도 | `FCombatHitRequest` | `AttackId`, 대상 약참조 및 활성 세대, 적중 위치·법선·충돌 정보, 명중 방식 `Origin` | 대상별로 생성. `AttackSpec`을 별도 인자로 전달하여 스펙 전체를 요청마다 불필요하게 복사하지 않음 |
+| 수신자 처리 | 기존 `FCombatDamageEvent`/수신 계약 | 공격 스펙에서 뽑은 피해량·속성·출처, 피해 전 수정치 | 기존 `TakeDamage`의 호환 어댑터 유지. Enemy는 **효과 목록 자체를 순회하지 않음** |
+| 수신 결과 | `FCombatHitResult` | 적격성, 실제 피해/회복, 처치 여부, 대상 세대, 피격 지점, ID | **수신자 사망·풀 반환 전에 확정한 값**. Actor를 다시 읽지 않고 후속 효과 조건에 사용 |
+| 효과 후속 | 신규 `FCombatAttackSpec` | 부모 출처/RootAttackId 스냅샷 계승, **현재 효과 DA의 `OnHitEffects`** | 폭발/장판/연쇄 등만 필요 시 생성. 원본 무기 목록은 계승하지 않음 |
+
+`AttackId`는 하나의 공격/한 대상에게 발생한 **개별 피해 적용 식별자**로 사용하고 `RootAttackId`는 원본 발사/스윙에서 생성된 전체 파생의 공통 계보로 유지한다. **추첨의 실제 공유 키는 `ProcAttackScopeId`**를 사용한다. 최초 기본타에서는 `ProcAttackScopeId=RootAttackId`이고, 장판에서는 매 틱 새 Scope를 부여한다. 따라서 장판 화상은 30초 동안 캐시되지 않으며, 무기 한 번의 멀티샷 Proc는 공유 상태에서 한 번만 추첨한다. 구체 `USTRUCT` 필드 배치는 현행 `FPetAttackInfo`와 `FCombatDamageContext`의 직렬화/복사 경로를 분석한 뒤 **중복 없이** 결정한다.
+
+##### 4.3 아주 중요한 이중 ID·확률 정책
+
+- `RootAttackId`: 최초 기본타에서 발급하여 파생 계보에 보존한다. **지속형 장판의 30초 동안 모든 틱을 한 번의 추첨으로 취급하지 않는다.**
+- `AttackInstanceId`: 발사체·폭발 방출·장판 틱 등 실제 공격 단위를 식별한다.
+- `ProcAttackScopeId`: 동일한 `PerAttack` 추첨 캐시를 공유할 논리적 공격 단위를 식별한다. 기본타/멀티샷은 `RootAttackId`, 장판은 **각 틱마다 새 값**을 사용한다.
+- `AttackId`: 적용 대상·개별 타격마다 유일하게 발급한다. 이미 같은 대상에 같은 ID를 사용하면 `AppliedAttackIds`가 2차 피해를 거부할 수 있다.
+- `EffectOwnerId + BindingId`: 같은 Effect DA를 재사용하더라도 Binding마다 독립 추첨한다. 표시용 `EffectId`만을 유일 캐시 키로 취급하지 않는다.
+- `ProcScope=PerAttack`: A의 멀티샷 등 동일 `ProcAttackScopeId`에서 **성공/실패 포함 최초 유효 평가 1회만** 추첨한다.
+- `ProcScope=PerHitTarget`: 상태이상처럼 같은 공격의 각 타깃에 별도 확률 적용. **장판은 매 틱 새 공격이므로 이미 상태이상인 대상도 매 틱 재추첨**한다.
+- 파생 공격은 **자기 `FCombatAttackSpec.OnHitEffects`에 설정된 효과만** 평가한다. 별도 Root/Child 실행 플래그는 없다. DoT는 기본적으로 `OnHitEffects=[]`인 공격 스펙을 사용하며, B의 장판 피해는 **DoT 상태 틱과 구분된 AreaTick 공격**으로서 화상 목록을 명시적으로 가진다.
+- `ProcScope=PerAttack`은 단순히 '최대 1회 성공'이 아니라 **`ProcAttackScopeId + EffectOwnerId + BindingId` 기준으로 최초 유효 평가 때 성공 여부와 관계없이 추첨 1회만** 수행한다. 실패 후 동일 Scope의 다른 발사체가 적중해도 재추첨하지 않는다. 동일한 Effect DA를 여러 무기/효과가 재사용할 경우 EffectOwner를 구분한다.
+
+**최종 확률 판정 소유권은 하나로 고정한다.** 신규 공통 효과 경로에서는 **`UWeaponEffectExecutor`가 Binding의 `Chance`를 1회 판정**하고 성공했을 때 `TryApplyStatus`에는 `FCombatStatusApplication.Chance=1.0`으로 적용 요청을 보낸다. 따라서 15% 화상 바인딩은 15%를 딱 한 번만 추첨하며 상태 컴포넌트의 내부 15% 추첨과 곱해져 2.25%가 되는 오류가 없다. **M00 기준선과 M01~M03의 미이전 항목은 기존 컴포넌트 단독 추첨을 유지**하고 신규 경로가 활성화된 경우에만 Executor 단독 추첨으로 전환한다. 전환 전후 동일 시드·유효 타격에 대한 발동 분포를 회귀 테스트한다. 상태이상 면역/수신 정책은 확률 발동 성공 이후에도 별도로 거부할 수 있다.
+
+`UCombatStatusEffectComponent`의 현재 `TryApplyStatus()`는 `Origin == DamageOverTime`을 거부하므로, B의 장판 틱은 기존 화상 DoT와 혼동하지 않도록 **명시적 AreaTick 이벤트**를 두고 `Origin=AreaTick`으로 전달해야 한다(기존 enum에 없으면 M01에서 추가). 장판 틱 공격의 `OnHitEffects`에는 **장판 효과 DA의 화상만** 설정한다. 장판 틱마다 원래 무기의 30% 장판 생성 효과를 복사하거나 재발동하지 않는다. 활성 화상에 대해서도 Executor는 `PerHitTarget` 확률을 판정하고, 성공하면 Component가 지속 시간을 갱신하며 기존 DoT 타이머를 유지한다(§14.4).
+
+##### 4.4 피해·회복·버프 수신 계약
+
+공격 방식과 대상 정책을 분리해 `Enemy`, `Ally`, `Self`, `Any`를 지원한다. 레이저도 아군 회복에 쓸 수 있고, 포물선 투사체도 적에게 피해를 줄 수 있다. 기존 적 전용 유효성 검사 `IsValidAttackTarget()`은 `CanTarget(Target, Policy)` 성격으로 확장한다.
+
+실행 결과에 따라 `ICombatDamageReceiver`(또는 기존 `TakeDamage` 어댑터), `ICombatHealable`, `ICombatBuffReceiver` 같은 좁은 기능 계약을 선택한다. 회복을 **음수 `TakeDamage`**로 구현하지 않는다. `Heal`은 실제 회복량·최대 HP·Downed 정책을 별도로 검사한다. `ApplyStatus`도 적군 피해 전용으로 고정하지 않으며, 대상의 상태이상 컴포넌트를 재사용한다.
+
+##### 4.5 동일한 `OnHitEffects` 실행 계약과 종료 규칙 (최종 확정)
+
+**콘텐츠 작성 규칙**
+
+1. 최초 공격 생성 시 무기 DA의 `OnHitEffects[]`를 현재 `FCombatAttackSpec.OnHitEffects[]`로 고정한다. 장착·시너지·피해 전 효과는 `EventEffects[]`에서 각각의 이벤트로 실행한다.
+2. **모든 적중**은 해당 타격과 함께 전달된 `AttackSpec.OnHitEffects[]`라는 **하나의 경로로만** 처리한다. `Root/Child`에 따라 서로 다른 배열을 선택하지 않는다.
+3. 폭발 등 **새 적중을 만드는 효과**는 자신의 DA의 `OnHitEffects[]`를 새 공격 스펙에 설정한다. 새 공격이 적중하면 2번과 **동일한 함수**를 호출한다.
+4. 현재 공격의 `OnHitEffects[]`가 비었거나, 효과가 새 적중을 생성하지 않으면 종료한다. 화상 같은 상태 부여는 말단으로 취급하고 이미 부여된 상태의 DoT는 새로운 적중 효과 평가를 발생시키지 않는다.
+5. 효과 간 참조는 반드시 종료되는 비순환 계층으로 작성한다. 서로 다른 부모가 같은 말단 DA를 참조하는 **공유는 허용**한다.
+6. 폭발·범위 피해의 대상 수가 많아도 각 대상은 `FCombatTargetRef` 세대를 검증하고 폭발 1회당 최대 1회만 피해를 받는다. 원래 직접 적중한 적도 폭발 범위에 남아 있다면 별도의 폭발 피해·화상 대상으로 포함될 수 있다.
+
+**실행기 의사 코드**
+
+```cpp
+// 개념·호출 순서를 설명하는 의사 코드. 현행 C++ 프로젝트에 즉시 붙이는 코드는 아님.
+void HandleResolvedHit(const FCombatHitResult& Hit, const FCombatAttackSpec& Attack)
+{
+    if (!Hit.bWasEligibleTarget || Attack.OnHitEffects.IsEmpty())
+    {
+        return;
+    }
+
+    for (const FWeaponEffectBinding& Effect : Attack.OnHitEffects)
+    {
+        // OnDamageApplied는 AppliedDamage > 0을 검사. 생존 조건은 ApplyStatus 등 필요한 Action에서 검사.
+        // OnHitConfirmed는 피해 0인 유효 접촉도 허용할 수 있다.
+        // 신규 공통 경로의 모든 Binding Chance는 Executor에서 딱 한 번 판정.
+        // ApplyStatus 성공이면 TryApplyStatus(Chance=1.0) 요청.
+        if (!TryPassEffectConditions(Effect, Hit, Attack))
+        {
+            continue;
+        }
+
+        // 폭발/장판/연쇄는 필요할 때 새 FCombatAttackSpec을 생성하고
+        // NewAttack.OnHitEffects = Effect.Definition->OnHitEffects로 설정.
+        // 새 타격이 확인되면 다시 HandleResolvedHit를 사용한다.
+        // 화상·회복처럼 새 타격을 만들지 않으면 여기서 종료.
+        ExecuteEffect(Effect, Hit, Attack);
+    }
+}
+```
+
+의사 코드에서는 공통 `FWeaponEffectBinding`을 그대로 순회한다. 실제 실행 시 soft DA 참조는 **이미 사전 로드된 효과 DA로 안전하게 결의**해야 하며, 전투 중 동기 로드를 발생시키지 않는다. `HandleResolvedHit`은 피해 수신 결과가 확정된 다음 호출된다. B 장판은 1초 틱마다 자신이 가진 공격 스펙으로 유효 적중을 만들고 위 함수를 그대로 호출한다. 처형·회복 등 실제 피해 결과가 없는 Action은 해당 Action의 종료 계약을 따른다.
+
+**순환 참조·예외 방어:** 에디터 검증/Automation에서 효과 DA의 `OnHitEffects` 참조를 DFS로 방문하여 현재 경로에 같은 DA가 다시 나오면 오류로 거부한다. 전역 방문 집합으로 공유 말단을 잘못 금지하지 않는다. 실행 중에는 **즉시 `CascadeId`당** 파생 깊이·파생 Spec 생성 수·총 피격 요청 수·단일 AoE 대상 수를 제한한다(§16). 30초간 반복하는 장판의 각 틱은 별도 Cascade 예산으로 평가하며 하나의 `RootAttackId` 전체에 30초 분량의 공격을 누적 제한하지 않는다.
+
+##### 4.6 공통 피격 Resolver — 호출 지점과 실행 순서
+
+```cpp
+// 설계 검증용 의사 코드. 기존 TakeDamage 오버라이드 및 타입에 맞춰 구현 필요.
+FCombatHitResult FCombatHitResolver::ResolveHit(
+    const FCombatHitRequest& Request,
+    const FCombatAttackSpec& Attack)
+{
+    // 모든 공격 방식이 똑같이 통과하는 검증 경로.
+    if (!ValidateTargetAndGeneration(Request, Attack))
+    {
+        return MakeRejectedHitResult(Request, Attack);
+    }
+
+    // H처럼 실제 피해가 결정되기 전에 실행할 효과.
+    const FCombatHitRequest Adjusted = ApplyBeforeDamage(Request, Attack);
+
+    // 적/아군 수신자 계약 호출. 수신자가 실제 피해/회복/사망 결과를 확정.
+    // 사망 시 풀로 반환되기 전에 결과를 스냅샷으로 저장해야 함.
+    FCombatHitResult Result = ApplyToReceiverAndCaptureResult(Adjusted, Attack);
+
+    // 수신자 안에서 무기 효과를 순회하지 않는다.
+    // 비어 있는 목록은 즉시 종료. 각 바인딩의 Trigger 조건은 실행기가 확인.
+    UWeaponEffectExecutor::HandleResolvedHit(Result, Attack);
+    return Result;
+}
+```
+
+이는 새 `AActor`나 새 `UWorldSubsystem`을 요구하는 코드가 아니다. 우선 `Combat/CombatHitResolver.{h,cpp}`에 **공통 C++ 흐름**으로 만들 수 있다. 실행기의 실제 배치(기존 Component 메서드, 독립 UObject, 순수 서비스)는 현재 소스의 의존 관계를 분석해 M01에서 확정한다. `UWeaponEffectExecutor::HandleResolvedHit`은 여기서 **역할상 호출되는 API의 제안명**이며, 아직 구현된 함수가 아니다.
+
+```mermaid
+flowchart TD
+    A["PetCombat: BuildAttackInfo·효과 스냅샷"] --> B["ABaseWeapon 자식: OnAttack"]
+    B --> C["Projectile 충돌 또는 Sweep·Trace"]
+    C --> D["FCombatHitRequest + FCombatAttackSpec"]
+    D --> E["공통 FCombatHitResolver"]
+    E --> F["대상 수신자: 실제 피해·회복·사망"]
+    F --> G["FCombatHitResult 확정"]
+    G --> H["UWeaponEffectExecutor: OnHitEffects 검사"]
+    H --> I{"파생 공격 발생?"}
+    I -- "아니요" --> Z["종료"]
+    I -- "예" --> J["효과 DA의 OnHitEffects로 새 공격 스펙"]
+    J --> D
+```
+
+**핵심 불변식:** 어떤 클래스가 최초 공격을 시작했는지, 발사체 Actor가 있었는지, 폭발이 Trace만 사용했는지와 무관하게 **`ResolveHit(Request, AttackSpec)` → 수신자 결과 확정 → `HandleResolvedHit(Result, AttackSpec)`**의 순서는 동일하다. 적중 효과가 없는 공격도 같은 Resolver에 진입하되 빈 배열이므로 후속 실행이 없다.
+
+##### 4.7 효과별 월드 실행 흐름 — Actor 없는 폭발 vs Actor 장판
+
+###### A 폭발: 별도 폭발 Actor 없음
+
+```mermaid
+flowchart TD
+    A["A 기본타 HitResult"] --> B["폭발 효과 10% 성공"]
+    B --> C["Explosion DA의 RadiusCm·피해·넉백 확인"]
+    C --> D["월드에서 Sphere Overlap·필요 시 Trace"]
+    D --> E["폭발 AttackSpec 1개 + 대상별 HitRequest"]
+    E --> F["동일 Resolver: 폭발 피해·HitResult"]
+    F --> G["폭발 AttackSpec.OnHitEffects: 화상"]
+    G --> H["양수 피해·생존 대상에 화상 판정 후 종료"]
+    C --> I["Niagara + Sound 1회 재생"]
+```
+
+폭발 효과는 **반경 검색과 피해 요청을 호출하는 함수/Action**으로 충분하다. 새 폭발 게임플레이 Actor의 Spawn/Destroy/Pool은 하지 않는다. Niagara/Sound 재생 객체가 엔진 내부적으로 생성될 수 있다는 사실과 **폭발 공격용 `AActor`를 만들어야 한다는 것**은 다르다. VFX는 피해 계산의 권위자가 아니다.
+
+###### B 장판: 월드 Actor가 공격 주기·수명을 보유
+
+```mermaid
+flowchart TD
+    A["B 기본타 HitResult"] --> B{"장판 슬롯 여유·30% 판정 성공?"}
+    B -- "아니요" --> Z["장판 생성 생략"]
+    B -- "예" --> C["슬롯 예약 후 장판 Actor 활성화 시도"]
+    C --> D{"스냅샷·Lease·FX 준비 성공?"}
+    D -- "아니요" --> Y["예약 반납·부분 생성 정리"]
+    D -- "예" --> E["생성 직후 피해 없음·1초 뒤 첫 Timer"]
+    E --> F["매 틱 원형 범위 대상 조회"]
+    F --> G["새 틱 공격 Scope + 대상별 HitRequest"]
+    G --> H["동일 Resolver: 틱 피해·HitResult"]
+    H --> I["양수 피해·생존 대상의 화상 20% 새 추첨"]
+    I --> J{"30번째 공격 완료?"}
+    J -- "아니요" --> F
+    J -- "예" --> K["Timer·FX·Lease·상한 슬롯 정리 후 Actor 회수"]
+```
+
+장판은 30초간 **위치·반경·주기·진행 시간·FX 핸들·출처 스냅샷·상한 슬롯**을 실제 월드에 유지해야 하므로 Actor가 맞다. **최초 피해는 1초 뒤**, 정상적으로 유지되면 t=1..30초에 30회 공격한다. 1초 틱마다 같은 Actor가 별도의 **공격 인스턴스/추첨 Scope/타격 ID**를 사용한다. `OnHitEffects`는 장판 DA에서 가져오며 B무기의 **30% 장판 생성 효과는 다시 전달하지 않는다**. 장판끼리 범위가 겹쳐도 각 Actor가 독립 피해·독립 화상 추첨을 수행한다. Actor의 존재와 적중 효과 체계의 데이터 타입은 독립이다.
+
+---
+
+#### 5. A~H 무기별 구체 기획
+
+**확정되지 않은 값에 대한 공통 가정:** A의 `1000`, B의 `500`은 **반경(cm)** 으로 임시 정의했다. UE 기본 단위에서 1000cm=10m, 500cm=5m다. 사용자가 지름을 뜻했다면 값을 절반으로 바꿔야 한다. 피해 계수·밀어내기 세기·회복량·구름 임계값은 아래 예시 값이 아닌 *디자인 파라미터*로 유지한다.
+
+| 무기 | Trigger / 확률 | 효과 데이터 | 월드/상태 구현 | 핵심 정책 |
+|---|---|---|---|---|
+| 저등급 | `OnDamageApplied` / 각 DA에 지정 | `StatusDA`, `Chance`; 하위 목록 비어 있음 | 기존 상태이상 컴포넌트 | 기존 P05 의미 보존; 말단 효과로 종료 |
+| A | `OnDamageApplied` / **0.10** | `ExplosionRadiusCm=1000`, `DamageScale`, `KnockbackStrength`; **폭발 DA의 `OnHitEffects`에 화상 선택** | 순간 범위 조회 + Niagara/Sound | **PerAttack** 폭발, 폭발 공격의 `OnHitEffects`를 범위 적마다 검사, 최초 무기 효과 재발동 없음 |
+| B | `OnDamageApplied` / **0.30** | `RadiusCm=500`, `Lifetime=30s`, `InitialDelay=1s`, `TickInterval=1s`, 장판 DA `OnHitEffects` 화상 **0.20** | `AWeaponDamageAreaActor` + 장판 슬롯 관리자 | **최대 개수** 내에서 장판별 독립 피해; t=1~30초 총 30회; 매 틱 대상별 화상 재추첨·기존 화상 지속 시간 갱신; 장판 재생성 없음 |
+| C | `OnDamageApplied` / **0.005** | `ExecutePolicy`, 대상 분류 조건 | 직접 처형 실행 | 현 HP와 무관한 처형. 기존 사망/보상 1회 경로 사용, 대상 면역 정책 별도 |
+| D | `OnDamageApplied` / 기본 **1.0** | `JumpCount=2`, 추후 4/8, `JumpRadiusCm`, 감소 계수 | 대상 검색 + 직접 피해 + 순간 FX | 최초 적 다음 **2회 추가 점프**. 부모 D 재발동 없음; 필요할 때 체인 DA의 말단 Child만 평가 |
+| E | `OnEquip` / 1.0, `OnSynergyChanged` | FireDamageBonus +0.30, Fire 5+ 및 Pet Fire 특화 조건, `SkillDA` | Pet 스탯 Source와 P08 액티브 스킬 슬롯 | 패시브는 상시 적용, 스킬 변경은 조건 만족 시만 |
+| F | `OnDamageApplied` / **0.20** | `HealingOrbClass`, 치유량·수명·픽업 정책 | `AHealingOrbActor` 풀 | 적중 위치 근처 드롭. 획득은 아군만; 치유량·Downed 대응 정의 필요 |
+| G | `OnDamageApplied` / **0.10** | 구름 스택·기준·낙뢰 피해율·젖음 StatusDA | 대상별 누적 상태 + 부착 Niagara | 쌓일 때 젖음, 기준 도달 후 다음 유효 발동에서 낙뢰. 풀 세대 변화 시 초기화 |
+| H | `BeforeDamage` / **1.0** | `NormalMonsterMultiplier=3.0`, `BossMultiplier=0.5` | 순수 데미지 수정 | 일반 몬스터 **+200%=3배**, 보스 **기존의 50%=0.5배**. 후처리 proc가 아님 |
+
+##### A. 대형 폭발·넉백
+
+1. 발사체가 적 1명을 적중시키고 기존 `TakeDamage`가 실제 양수 피해를 확정한다.
+2. 같은 `ProcAttackScopeId + EffectOwnerId + BindingId`로 이미 평가했는지 확인한다. A의 기본 공격 `ProcAttackScopeId`는 `RootAttackId`와 같고, 10% 추첨 실패도 캐시에 남는다.
+3. 10% 판정 성공 시 탄의 **충돌 위치**에서 반경 1000cm 구체 범위 검색.
+4. `TSet` 등으로 Actor 중복 제거, 적군·유효 세대·최대 대상 수·벽 차단 정책 검증.
+5. **폭발 DA의 `OnHitEffects`를 갖는 `ExplosionAttackSpec`**을 새로 만든다. 각 대상에게 새 `AttackId`, 동일 `RootAttackId`, `Origin=EffectChild`를 부여해 2차 피해를 적용한다. **최초 직격 대상도 아직 살아 있고 범위 안이라면 폭발 피해를 추가로 받는다**(직격과 폭발은 서로 다른 타격; 폭발 내에서는 1회만).
+6. 유효 생존 대상에 밀어내기 처리. `ACharacter`는 이동/Launch 방식 등과 전투 밸런스에 맞게 구현하며, 물리 시뮬레이션 없는 Capsule에 단순 `AddImpulse`만 호출하는 것으로 끝내지 않는다.
+7. 모든 타격과 동일한 `HandleResolvedHit(Hit, ExplosionAttackSpec)`으로 **`ExplosionAttackSpec.OnHitEffects`만** 폭발 피해가 적용된 적마다 평가한다. A 복합 예시에서는 `DA_WeaponEffect_ApplyBurning`을 통해 `DA_Status_Burning` 부여. 화상 확률은 미확정이므로 예시 20%를 사용할 경우 `0.20`을 명시하고 한 번만 추첨한다. 화상은 새 적중을 만들지 않고 `OnHitEffects`도 비어 여기서 종료.
+8. `UEffectSubsystem`에서 폭발 Niagara/Sound 1회 실행.
+
+**주의:** `UGameplayStatics::ApplyRadialDamage`는 편리하지만 현행 커스텀 `FCombatDamageEvent`의 Pet 출처·활성 세대·루트 공격 ID를 그대로 전달하는 계약이 아니다. 현재 프로젝트에서 통계·저항·상태 경로를 확실히 유지하려면 **범위 대상 검색 후 대상별 커스텀 피해 전달**이 더 안전하다. 폭발 VFX 크기는 게임플레이 반경과 동기화한다.
+
+##### B. 30초 화염장판
+
+- 위치: 원래 적의 바닥을 향해 짧은 수직 트레이스로 바닥 위치 확정(실패 시 안전 정책 적용).
+- 생성: `AWeaponDamageAreaActor`에 `Radius=500cm`, `Lifetime=30s`, `Interval=1s`, **`FirstTickDelay=1s` 고정**. 생성 직후 공격 금지.
+- 개수 상한: **[권장 기본안] 동일 Pet·동일 장판 효과당 최대 3개, 월드 전체 최대 48개**. 기획상 상한의 존재는 확정이며 실제 숫자는 부하 테스트로 조정. 슬롯이 가득 차면 새 장판 생성을 거부하고 기존 30초 수명은 그대로 보장한다. 겹친 장판의 병합·대체·피해 상쇄는 하지 않는다.
+- 피해: 장판이 만들어질 당시 **설치 Pet의 공격력·Fire 보너스·치명타 정책을 스냅샷**으로 보관. 이후 Pet이 장비를 바꿔도 기존 장판 피해는 변하지 않는다.
+- 각 틱: 장판 안의 적을 조회, **같은 장판의 같은 틱 내부에서는 대상 중복 제거**, 최대 대상 수만큼 피해. **다른 장판과는 중복 제거를 공유하지 않는다.** 매 틱 새 `AttackInstanceId`/`ProcAttackScopeId` 및 대상별 새 `AttackId` 발급. t=1,2,...,30초에 순차적으로 30회 공격하고 마지막 틱 처리 후 종료한다.
+- 상태: 장판 DA의 `OnHitEffects`에 `DA_WeaponEffect_ApplyBurning`을 연결한다. 장판 틱은 매번 해당 DA를 기반으로 `AreaTickAttackSpec.OnHitEffects`를 준비한다. **기존 `OnDamageApplied` 의미를 보존**하여 양수 HP 피해·대상 생존 조건에서 화상 **20%**를 매 대상·매 장판·매 틱 독립적으로 판정한다. **이미 화상 상태여도 추첨하고 성공 시 다시 적용**한다. 기존 화상 지속 시간을 `Now+Duration`으로 갱신하고 DoT 타이머와 다음 DoT 피해 시각은 그대로 유지하며, 동일 대상·상태에 별도 무한 인스턴스를 만들지 않는다. 이는 장판의 30% 생성 확률과 별개이며 **원래 무기의 장판 생성 효과는 다시 검사하지 않는다.**
+- 종료: 30초 만료, 월드 전환/게임 종료 등에서 타이머·충돌·Loop FX·참조 정리. 무기 교체나 Pet Downed 이후에도 이미 생성된 장판은 원칙적으로 30초 유지(정책 변경 가능).
+- 성능: Tick 함수 매 프레임 실행하지 않고 Timer 1초 사용. 장판 상한·대상 상한을 둔다. 장판 48개×대상 64명이라는 인위적 최악 상황에서는 초당 최대 3,072건의 유효 대상 처리 가능성을 검증한다.
+- **확률 표기 주의:** 사용자가 이번 대화에서 예시로 말한 **화상 10%는 B무기의 기존 기획 20%를 변경하는 지시가 아니다**. B의 확정 입력값은 20%, 10%는 재추첨·갱신 규칙을 검증하기 위한 별도 테스트 데이터로 사용한다.
+
+##### C. 처형
+
+**목표:** HP가 얼마 남았는지와 무관하게 유효 대상의 사망을 확정한다. 무한 데미지(`MAX_FLT`)를 `TakeDamage`에 넣는 방식은 저항·오버플로·보상 귀속이 왜곡될 수 있다.
+
+`TryExecute(Target, Context)` 같은 좁은 수신자 계약을 추가하여 일반 `HandleDeath` 절차(HP 0, 보상 한 번, 활성화 세대 갱신, 풀 반환)를 재사용한다. 현재 요구에 보스 면역은 없으므로 **기본 정책은 보스에도 적용**, 게임 밸런스상 면역이 필요하면 태그/DA에서 명시한다. 피해 0인 무효 명중·이미 죽은 적·풀 재사용 적에서는 발동하지 않는다.
+
+##### D. 연쇄 공격
+
+최초 명중 적을 `VisitedTargets`에 추가한다. 그 주변에서 다음 대상 1명 선택 → 새로운 Hit/AttackId로 피해 → 그 대상 기준 다음 1명을 검색하는 방식을 **2번** 반복한다. 점프 범위와 피해 감소는 DA 파라미터. 4/8 업그레이드는 DA의 `JumpCount` 또는 레벨별 수치로 바꾼다. 가장 가까운 대상 → 거리 동률 시 안정된 ID 순으로 선택하여 테스트 결과를 재현 가능하게 만든다. `Origin=EffectChild`인 각 연쇄 타격도 **공통 `HandleResolvedHit`**으로 처리하며, 각 타격의 `OnHitEffects`는 **연쇄 효과 DA의 `OnHitEffects`**에서 채운다. 이를 비워 두면 연쇄 타격마다 별도 효과 없이 종료한다.
+
+##### E. Fire 패시브와 액티브 스킬 교체
+
+E의 장착·시너지 조건과 스킬 슬롯 계약은 [P08 사례 E](#p08-사례-e)를 적용한다.
+
+##### F. 회복 구슬
+
+적중 시 20% 확률로 구슬 액터 생성. 구슬에는 `SourcePetInstanceId`, 픽업 가능 대상(`Ally`), 회복량 및 획득 유효성, 드롭 위치와 수명, 충돌·표시 FX를 넣는다. 접촉 시 `TryHeal()`을 호출하고 **실제 회복량이 성공적으로 반영된 경우에만** 구슬 소비·반환. 모든 Pet이 HP 최대인 경우의 미획득/만료 정책을 둔다. 현재 Pet은 Downed 시 별도 부활 규칙이 없으므로 기본적으로 구슬은 Downed를 즉시 부활시키지 않는다.
+
+##### G. 구름 누적·젖음·번개
+
+효과 10% 성공 시 대상(적 Actor + 활성화 세대)에 구름 스택 1을 등록한다. 스택은 기존 상태이상과 동일하게 **대상 컴포넌트**에서 관리하며, 1개 부착 Niagara로 높이·크기/농도를 시각화한다. `DA_Status_Wet`을 적용한다. 임계값은 기획 미확정이므로 예를 들어 `Threshold=3` 등 DA에서 정한다. 사용자 설명의 '일정 이상 쌓인 상태에서 효과가 적중'을 보존하려면 **이번 적중 전에 이미 임계값에 도달했는지** 검사하고, 초과 상태에서 새 10% proc 성공 시 강력한 낙뢰를 발동·스택 소비하도록 설계한다. 임계값 도달 즉시 발동과 구분한다. 공유 스택 기준(모든 Pet 공유 vs 소유 Pet별)도 DA/정책에서 결정한다. 기본 제안: `TargetGeneration + SourcePetInstanceId`로 분리한다.
+
+낙뢰는 새로운 `AttackId`, 동일한 `RootAttackId`, `Origin=EffectChild`인 새 공격 스펙으로 한 번 적용한다. 설치 Pet의 **낙뢰용 속성 공격값**을 스냅샷으로 사용한다. 현재 Lightning 속성 보너스와 저항 처리가 완결되지 않아 `EPetStatType::LightningDamageBonus`, `ElementCombatComponent`·태그 처리를 함께 설계하거나 첫 테스트에서는 Normal 피해로 명시한다. 낙뢰의 `AttackSpec.OnHitEffects`는 낙뢰 효과 DA의 목록으로 채우고, 초기에는 **빈 배열**이므로 종료한다. 적이 풀에서 반환되면 스택과 부착 FX를 완전히 초기화한다.
+
+##### H. 일반 몬스터/보스 피해 조정
+
+`BeforeDamage`에서 대상의 **권위 있는 분류**(`Combat.Target.Normal`, `Combat.Target.Boss` 같은 태그 또는 Enemy DA 명시 enum)로 분기한다. 피해 계산은 `RawDamage × 3.0`(일반) / `RawDamage × 0.5`(보스)이며 **속성 저항이 적용되기 전에** 실행한다. 다른 데미지 배율과의 조합 순서, 치명타와의 관계를 명시해 동일 조건에서 항상 같은 결과가 나오도록 한다. 타깃의 이름 문자열/Actor 이름에 `Boss`가 포함됐는지로 판별하지 않는다.
+
+---
+
+#### 6. 리팩터링 범위 — 파일별 목적
+
+##### 먼저 변경할 범위(P07 공통 기반)
+
+| 상태 | 파일 | 목적 |
+|---|---|---|
+| MODIFY | `Data/PetWeaponItemDataAsset.h` | **`OnHitEffects[]` + `EventEffects[]`** 추가, `OnDamageStatusEffects` 이전 호환·마이그레이션 관리 |
+| ADD | `Data/WeaponEffectTypes.h` | 공통 Trigger, ProcScope, **단일 `FWeaponEffectBinding`**, 검증·쿨다운·타깃 정책 |
+| ADD | `Data/WeaponEffectDataAsset.h`(+필요 타입별 cpp) | 모든 효과가 사용하는 동일한 **`OnHitEffects[]`**. 기존 상태이상 DA는 말단 효과에서 참조 |
+| MODIFY (필요한 범위만) | `Item/Weapon/BaseWeapon.{h,cpp}` | 장착 시 효과 준비·스냅샷 연동. **기존 `OnAttack`/공격 방식 오버라이드 유지**, 단일 `Attack()` 진입점 변경 강제 금지 |
+| MODIFY | `Data/CombatDamageEvent.h`, `Data/CombatTypes.h` | RootAttackId, 개별 Hit ID, effect origin, **공통 `FCombatAttackSpec.OnHitEffects`**, 피해 결과 계약 |
+| MODIFY | `Component/PetCombatComponent.{h,cpp}` | 무기 DA의 `OnHitEffects`를 **기본 공격 스펙으로 변환**, `EventEffects`의 비적중 트리거 연동. Pet AI의 호출 방식은 되도록 유지 |
+| ADD | `Combat/CombatHitResolver.{h,cpp}` | **발사체·근접·Trace·폭발·장판의 공통 진입점**. 대상 적격성/세대·`BeforeDamage`·수신자 호출·결과 스냅샷·Executor 실행 순서 보장. **Actor/Subsystem 새로 만들 필요 없음** |
+| MODIFY | `Item/Projectile/BaseProjectile.{h,cpp}` | 기존 직접 `TakeDamage` 경로를 **공통 Resolver 호출**로 단계적 치환, 탄 반환 이전 결과 스냅샷. 기존 풀링과 충돌 계약 보존 |
+| MODIFY | `Character/Enemy/BaseEnemyCharacter.{h,cpp}` | **공격 정보 기반 실제 피해·처치 결과만** 확정. 무기 DA·`OnHitEffects` 순회 로직 추가하지 않음. 기존 보상·풀 경로 유지 |
+| ADD | `Combat/WeaponEffectExecutor.{h,cpp}` | **현재 공격의 `OnHitEffects`만** 평가, 조건·확률·타깃 필터, 타입별 효과 실행, 비적중 `EventEffects` 디스패치, 순환 참조·예산 검사 |
+| MODIFY | `Component/CombatStatusEffectComponent.{h,cpp}` | 기존 `TryApplyStatus` 진입점 유지, **활성 Burning 재적용 시 지속 시간만 갱신하고 DoT 주기 보존**, `Origin=AreaTick` 수용, 적용·갱신·거부 결과 구분 |
+| ADD 또는 MODIFY | `Combat/RootAttackRuntimeState.{h,cpp}` 또는 기존 Executor 상태 저장 영역 | **`ProcAttackScopeId + EffectOwnerId + BindingId`** 기준 `PerAttack` 성공·실패 캐시. 멀티샷 공유·풀 반환 초기화 |
+| ADD 또는 MODIFY | `Combat/WeaponEffectAssetPreloader.{h,cpp}`/기존 AssetManager·`EffectSubsystem` | 효과 참조 그래프 전체 DFS 검증, 비동기 프리로드, 하위 DA·Status·FX·Actor BP 클래스의 활성 Lease 관리 |
+| ADD | `Combat/CombatCascadeBudget.h` 또는 동등 경량 구조 | **CascadeId별** 파생 깊이·Spec·피격 요청·AoE 대상 상한. 장판 전체 30초와 분리 |
+| ADD 또는 MODIFY | Editor 데이터 검증 코드(`IsDataValid`·Validator) | `OnHitEffects`·`EventEffects` Trigger 범위, 순환 참조, 누락된 애셋, 범위·확률·단말 정책 검증. `AllowedWeaponTypes`는 **도입 안 함** |
+| MODIFY | `Tests/PetStatusEffectTests.cpp` | 기존 상태이상 동작 유지 회귀 |
+| ADD | `Tests/WeaponEffectTests.cpp` | 확률/동일 타입·동일 API/말단 종료/순환 거부/처치/교체 회귀 테스트 |
+
+##### 사례를 구현할 때만 추가할 범위
+
+| 관련 | 파일 / 에셋 후보 | 목적 |
+|---|---|---|
+| A | `DA_WeaponEffect_ExplosionLarge`, `DA_WeaponEffect_ApplyBurning`, FX/SFX | **Actor 없는** 순간 구형 범위 Overlap/필요 시 Trace·넉백·피격 요청. 폭발 공격의 `OnHitEffects`에 화상 적용. 전용 폭발 BP/Actor/풀 **생성하지 않음** |
+| B | `Item/WeaponEffect/WeaponDamageAreaActor.{h,cpp}`, `BP_WeaponFireArea`, 장판 DA, FX/SFX, 활성 장판 등록부(기존 Subsystem 활용 가능) | **월드 Actor 필수**. 생성 1초 후 첫 공격·t=30초 마지막 공격, 독립 중첩, Pet·효과별 및 월드 총 개수 상한, **장판 틱의 화상 독립 추첨과 갱신**, 수명/풀/Lease 정리 |
+| C | Enemy 또는 수신자 인터페이스 `TryExecute` | 체력과 무관한 사망 확정, 보상 1회 |
+| D | 체인 TargetSelector와 `DA_WeaponEffect_Chain` | N단계 연쇄 피해, 대상 검색·점프 상한 |
+| E | `Data/PetBaseDataAsset.h`, `Data/PetSynergyDataAsset.h`, `Component/PetItemComponent`, `Component/PetStatComponent` | 특화 속성 및 가역 Fire 보너스·Skill override 후보 |
+| E/P08 | `Data/PetActiveSkillDataAsset.h`, `Component/PetCombatComponent`, `AI/Pet/BTService_PetActiveSkill` | AI 자동 스킬·활성 슬롯·쿨타임·취소·스킬 교체 |
+| F | `Item/WeaponEffect/HealingOrbActor.{h,cpp}` | 아군 획득·회복·만료·풀 |
+| G | 대상별 구름 상태 Component 또는 기존 상태 컴포넌트 확장 | 스택/부착 FX/낙뢰 발동/세대 정리 |
+| H | `Data/DataTableRow/EnemyDataRow.h` 또는 적 분류 DA | Normal/Boss 범주를 명시적 데이터로 제공 |
+| 공통 FX | `Subsystem/EffectSubsystem.{h,cpp}` | Attached·Loop·Stop cue 및 활성 사용자 수명 관리 |
+
+기존 `UPrimaryDataAsset` 기반 `UPetItemDataAsset`을 유지하고, 초기에 생성하는 새로운 효과 정의는 공용 `UDataAsset` + 소프트 참조로 충분하다. 별도 독립 로드·식별이 필요해지는 시점에만 `UPrimaryDataAsset` 및 AssetManager scan 규칙을 추가한다. `BornToEndure.Build.cs`는 기존 `Engine`, `GameplayTags`, `Niagara`가 포함되어 있으며, 신규 모듈(`StructUtils` 등) 사용을 결정했을 때만 추가한다.
+
+##### 기존 필드 마이그레이션 — 최종 실행 계획
+
+**원칙:** 기존 P03/P05/P06이 완료된 `feat/pet-system` 기준으로 **작은 변경 → 검증 → 다음 변경** 순서다. `OnDamageStatusEffects`의 값을 소실하거나, 신규 `OnHitEffects`와 동시에 두 번 실행하지 않는다. 기존 `DT_WeaponItem`의 RowName·ItemID, `WeaponClass`, 발사체 풀/보상/Stat Source 계약은 보존한다.
+
+###### A. 필드 1:1 이전 매핑
+
+| 기존 필드/동작 | 새 위치 및 값 | 보존해야 할 의미 |
+|---|---|---|
+| `UPetWeaponItemDataAsset.OnDamageStatusEffects[i].Effect` | `WeaponDA.OnHitEffects[i].EffectDefinition → UStatusWeaponEffectDataAsset.StatusDA` | 기존 `DA_Status_*`를 재사용. 상태 스펙 정의를 복제하지 않음 |
+| `OnDamageStatusEffects[i].Chance` | 새 `FWeaponEffectBinding.Chance` | 원래 0~1 수치 그대로 이전. **레거시에서는 `TryApplyStatus` 단독 추첨, 신규 공통 경로에서는 Executor 단독 추첨 후 `TryApplyStatus(Chance=1.0)` 호출**. 이중 추첨 금지 |
+| 피해 후 살아 있는 적에게 상태 부착 | `Trigger=OnDamageApplied`, `ProcScope=PerHitTarget` | 기존 피해 양수 및 대상 활성 세대·생존 검사 |
+| `UCombatStatusEffectDataAsset.EffectSpec` | 기존 그대로, **Burning의 재적용 계약만 명시적으로 확장** | 기존 상태이상 정의 재사용. 활성 Burning은 시간 갱신·기존 DoT 주기 유지·무제한 중첩 금지. 다른 상태이상 정책은 별도 결정 전 변경하지 않음 |
+| `FCombatDamageContext.StatusEffects` | 호환용 입력으로 유지 → 명중 후 `AttackSpec.OnHitEffects`의 `ApplyStatus` 실행으로 이관 | 전환 도중 중복 적용 금지. DoT·보상 귀속 유지 |
+| 새 무기 폭발 `EffectDefinition` | `UExplosionWeaponEffectDataAsset` | `RadiusCm`, `DamageScale`, 넉백 및 폭발 FX |
+| 폭발 적중 시 추가 화상 | **폭발 DA의** `OnHitEffects` 안에 `DA_WeaponEffect_ApplyBurning` | 폭발 공격 스펙에 동일 타입으로 복사. 최초 무기 목록은 상속하지 않음 |
+| B 장판 틱의 화상 | **장판 DA의** `OnHitEffects` | 틱마다 새 `ProcAttackScopeId`, 대상마다 `PerHitTarget` 화상 20% 추첨. 기존 화상도 `ExpireAt=Now+Duration`으로 재적용, DoT 주기 유지. 30% 장판 재생성 없음 |
+| E의 상시 강화/조건부 스킬 | 무기 DA의 `EventEffects`: `OnEquip` / `OnSynergyChanged` | **파생 적중과 무관**한 영구/조건부 효과. 정의 DA·Binding 타입은 동일 |
+| H의 피해 배율 | 무기 DA의 `EventEffects`: `BeforeDamage` | 피해 적용 전에 대상 분류로 배율 선택. 적중 후 효과 아님 |
+
+###### B. 단계별 파일·에셋 변경, 검증과 복구
+
+| 단계 | 변경 대상·목적 | 검증 게이트 | 실패 시 처리 |
+|---|---|---|---|
+| **M00 기준선** | 현행 `OnDamageStatusEffects` 값과 `DA_Status_*`, 5개 Weapon DA·DT Row, P03/P05/P06 테스트 결과 기록 | 각 무기 기존 상태이상 명중·확률·마지막 공격 ID·풀 정리 확인 | 코드·애셋 변경 없음 |
+| **M01 계약 추가** | `WeaponEffectTypes.h`, `WeaponEffectDataAsset.h`, **무기·효과 DA 공통 `OnHitEffects`**, `EventEffects`, `FCombatAttackSpec`, `FCombatHitResolver` + Executor. **Trigger 검증·효과 그래프 전체 프리로드/Lease·Root Proc 런타임·Cascade 예산·피해 파이프라인** 추가. 기존 `OnAttack` 유지 | 다중 발사체 `PerAttack` 1회(실패 캐시 포함), 최초 폭발 동기 로드 0, 소프트 참조 순환 거부, Resolver 단일 호출, E/H 단계 확인 | 신규 Resolver/Executor 경로만 비활성화. 기존 직접 `TakeDamage` 유지 |
+| **M02 상태이상 이전** | Fire/Ice/Water 등 기존 무기 DA의 상태 목록을 범용 효과 Binding으로 이전. 신규 경로는 Executor에서만 확률 추첨, Component에는 Chance=1.0 전달. **Burning 활성 재적용 갱신·DoT 주기 유지** 정책 추가 | 구·신 Chance 값·발동 분포·0%/100%·면역·생존·DoT·재적용 2회 성공·Pet/Enemy 회귀 확인 | 새 바인딩 해제 후 구 필드 단독 처리로 복귀 |
+| **M03 파생 공격 효과 연결** | A의 **무Actor 폭발** DA `OnHitEffects` + 화상 DA, B의 **장판 Actor** DA `OnHitEffects` + 화상 20%. **장판 상한·독립 중첩·생성 후 1초 첫 공격·t=30 마지막 공격·틱별 독립 Proc**와 리소스·스냅샷·풀 수명 구현 | A 폭발 전용 Actor 생성 0·범위 대상마다 1회/화상. B는 0초 피해 없음·정상 상태 30회 틱·동일 적에 겹친 장판 각각 피해/화상 추첨·상한 초과 신규 장판 0·원본 무기 효과 재발동 0 | 해당 신규 효과 바인딩만 제거, 기존 피해 경로 유지 |
+| **M04 레거시 제거·통합** | 모든 DA readback·UE-MCP 검사·PIE·자동화 통과 후 `OnDamageStatusEffects`의 입력과 호환 어댑터 제거. 기존 BP 참조/UAsset 직렬화 영향 선점검 | P01~P06·P07 회귀, 데이터 누락 0, 패키징/재시작 시 로드 정상 | 이전 Git 버전의 소스·에셋 복구 후 다시 검증 |
+
+**이중 적용 방지 규칙:** M01~M03에서는 `ResolveEffectiveOnHitEffects`가 신규 `OnHitEffects`와 기존 필드를 읽되 동일 이전 항목은 **한 경로에서 한 번만** 실행한다. 새 상태이상 바인딩이 존재하면 그것이 우선이며, 아직 이전하지 않은 레거시 항목은 누락하지 않고 호환 어댑터가 처리한다. **특히 `BuildAttackInfo`는 같은 상태이상을 기존 `DamageContext.StatusEffects`와 새 `AttackSpec.OnHitEffects` 양쪽에 동시에 넣지 않는다.** 레거시 경로가 선택되면 기존 `TakeDamage`와 `TryApplyStatus(Chance=구형 값)`가 처리하고 Executor는 건너뛴다. 신규 경로가 선택되면 해당 `StatusEffects` 주입을 생략하고 **Executor가 Binding.Chance를 추첨한 뒤 성공 시 `TryApplyStatus(Chance=1.0)`을 한 번 요청**한다. 제거는 M04 승인 이후에만 한다. 실제 성공 횟수는 시뮬레이션·시드 고정 테스트로 검증한다.
+
+**데이터 갱신 대상:** 기존 `/Game/Data/Items/WeaponItems/FireWeaopnItems/DA_Weapon_{Fire,Lightning,Wind,Water,Ice}_01`의 실제 참조/필드 값을 우선 조회한다. P05에서 연결된 `/Game/Data/Status/DA_Status_{Burning,Poisoned,Wet,Frostbite,Bleeding,Plague}` 등 기존 애셋은 이름/타입을 보존한다. 신규 효과 DA 이름은 **제안 이름**이며, 실제 생성 전 UE-MCP에서 동일 경로 중복·부모 클래스·필드 계약을 검증해야 한다.
+
+**데이터 검증 실패의 기준:** 잘못된 `Chance`(0~1 범위 외), 누락된 효과 DA/StatusDA, 자기 자신 또는 상위 효과 DA를 다시 참조하는 순환, `OnHitEffects`에서 금지된 Trigger 또는 `EventEffects`에서 금지된 Trigger, **새 적중을 만들지 않는 효과의 불필요한 `OnHitEffects` 설정**, 준비되지 않은 ActorClass/FX, 복수 동일 BindingId, 장판의 0 이하 주기·시간/개수 제한 오류, 효과별 핵심 설정치 누락 등은 검증·테스트에서 실패시킨다. 유효한 **다른 부모가 같은 화상 DA를 공유**하는 것은 허용한다. **AoE에 대한 공격 방식별 호환성/중복 발동 정책 검사(개선안 6)는 추가하지 않는다.**
+
+**리팩터링 범위 제약:** M00~M03 작업에서 기존 `DA_Status_*` 삭제, `DT_WeaponItem` RowName 재명명, 기존 Pet/무기 BP 삭제, `ABaseWeapon::Attack()` 단일 진입점 강제 도입, `ObjectPoolSubsystem`의 등록·해제 계약 무단 변경은 수행하지 않는다. **`BaseProjectile`의 Resolver 전환 시 기존 `TakeDamage`를 별도로 재호출하여 두 번 피해를 주지 않도록 한다.** 데이터 이전 후 변경 목록·필드별 이전값·검증 결과를 표로 기록해 최종 승인 후 M04를 수행한다.
+
+---
+
+#### 7. 검증 전략: Automation + PetTest ImGui
+
+| 검증 묶음 | 유형 | 통과 조건 |
+|---|---|---|
+| 레거시 회귀 | Automation `BornToEndure.Pet.StatusEffects`, Damage, Synergy | P03/P05/P06 기존 자동화 결과 유지, 기본 무기 빈 효과일 때 기존 피해/보상 동일 |
+| **기존 무기 호출 계약** | Automation/정적 리뷰 | `ABaseWeapon::OnAttack(FPetAttackInfo, TargetLocation)` 호출 및 `AFireWeapon` 오버라이드 유지. **새 단일 `Attack()` API 도입을 강제하지 않음** |
+| **공통 피격 Resolver** | Automation | Projectile 경로와 모의 Sweep·Trace·Area 요청이 **동일 `ResolveHit`**에 들어가고, 수신자 **피해 결과 확정 → Executor 실행** 순서 보장 |
+| **수신자 책임 격리** | Automation/정적 리뷰 | `ABaseEnemyCharacter`에는 효과 DA 순회/확률 추첨/새 폭발 Spawn 로직 0. Resolver·Executor만 `OnHitEffects` 평가. 기존 HP/저항/보상 값 동일 |
+| **중복 피격 방지** | Automation | 기존 직접 `TakeDamage`와 Resolver 경로가 동시에 호출되어 **2배 피해가 발생하지 않음**. 사망·풀 반환 전에 HitResult 확정, 동일 `AttackId`의 중복 피해 0 |
+| 확률 | Automation, `FRandomStream` 고정 seed | 0%는 절대 0회, 100%는 모두, 0.5/10/20/30%는 반복 표본의 통계적 허용 범위. **상태이상 확률의 이중 추첨 없음** |
+| A | Functional + ImGui `ForceProc` | 한 발 명중에 폭발 최대 1회, 1000cm 안 유효 적당 피해 1회, 밀어내기, 아군 0. **폭발 게임플레이 Actor Spawn 0**, Niagara/Sound 1회, 폭발 피격 적마다 화상 1회 평가, 원본 무기 폭발 재발동 0 |
+| B | Functional + 시간 제어 | **장판 `AWeaponDamageAreaActor` Spawn/풀 획득 1회**, t=0 피해 0, t=1 첫 타격, 정상 조건 t=1..30 총 30회, 틱마다 **독립 20% 화상 재추첨**, 기존 화상 재적용 성공 시 만료 시각 갱신/DoT 주기 유지, 틱마다 장판 신규 생성 0, 만료 후 0회 |
+| 계층/종료 | Automation + 에셋 검증 | A → 폭발 → 화상 → 종료, **`OnHitEffects` 빈 DA**는 새 효과 0회, A → B → A 순환 참조 거부, 여러 부모의 공유 화상 DA 허용 |
+| **동일 데이터·실행기** | **Automation** | 무기 DA/폭발 DA/장판 DA 모두 `TArray<FWeaponEffectBinding> OnHitEffects`를 사용; 최초/파생 공격에서 **같은 `HandleResolvedHit` 함수 호출**, Root/Child 타입 분기 0 |
+| 공격 스펙 격리 | Automation | `RootAttackId` 유지, 적마다 다른 `AttackId`, 파생 `AttackSpec.OnHitEffects`에 **원본 무기 목록 자동 복사 0**. 첫 명중과 폭발 명중의 EffectId 로그로 검증 |
+| 효과 종료/무피해 | Automation | 빈 목록 즉시 종료, 화상 적용 후 새 적중 미생성, `OnDamageApplied`는 피해 0일 때 미실행, `OnHitConfirmed`는 정책에 따라 피해 0에도 가능 |
+| **공격 정보 보존** | Automation | 발사체/폭발/장판/DoT 모두 출처·RootAttackId·공격 스탯·현재 `OnHitEffects` 설정 보존. 자식은 원본 무기 목록 미상속. 무기 교체 이후도 유효한 스냅샷과 참조 수명 유지 |
+| **아군 수신자** | Automation/Functional | 아군 회복·버프 대상에도 공통 AttackSpec/Request 사용. 음수 피해 적용 없음. `AppliedHealing`·`bBuffApplied` 결과 구분 |
+| C | Automation + Functional | HP 최대·낮음 상관없이 유효 적 사망, 중복 보상 0, 대상 재사용 시 이전 지시 무시 |
+| D | Automation | 2/4/8회 점프, 기존 대상 재방문 0, 아군 0, 추가 proc 0, 거리·대상 부족 시 정상 종료 |
+| E | Automation + PIE | 장착/해제 Fire 보너스 원복, Fire 4→5→4와 Fire 특화 비교, 기존 쿨타임 보존·캐스팅 스냅샷 |
+| F | Functional | 유효 아군만 구슬 획득, HP 최대 초과 0, Downed 정책 준수, 만료 후 Actor/FX 회수 |
+| G | Functional | 세대별 스택 정리, 젖음 적용, 임계치 이상에서 신규 성공 시 낙뢰, 재활성된 적에 구름 잔류 0 |
+| H | Automation | Normal 3.0배 / Boss 0.5배 **저항 적용 전** 검증, 기타 대상 fallback 정책 검증 |
+| 장판 독립성·상한 | Automation + Functional + ImGui | 동일 적에 겹친 장판 3개면 틱마다 각 1회 독립 피해·각 1회 독립 화상 추첨, 다른 장판의 캐시를 재사용하지 않음. Pet·효과별 3개/전체 48개 잠정 상한 초과 생성 거부. 기존 장판 조기 회수 없음 |
+| 상태이상 재적용 | Automation + 시간 제어 | 활성 Burning도 매번 추첨. 성공 시 `ExpireAt=Now+Duration`, 동일 대상의 Burning 상태 인스턴스 수 1개, `NextDotTickAt` 불변, 출처 갱신 정책 준수. 실패 시 만료 시각·타이머 변화 0 |
+| 전체 참조 그래프 | Editor Validation + Functional | 공유 말단 허용, 참조 순환 거부, 미로드 하위 DA/FX/ActorClass 최초 발동 동기 로드 0, 장착 해제 후 살아 있는 장판 Lease 유지 |
+| Spec·Proc·예산 | Automation | 대상당 Spec `TArray` 복사 0, 멀티샷 `PerAttack` 성공/실패 공통 캐시, 장판 틱별 별도 `ProcAttackScopeId`, `CascadeId`별 예산 소진 시 추가 파생만 거부 |
+| 수명·성능 | PIE + Unreal Insights | 무기 교체 중 비행탄·장판의 **하위 효과까지** 정상 동작, Asset 임대 균형, 루프 FX 종료, 장판 48개×대상 64명 최악 fixture 관찰 후 상한 조정 |
+
+ImGui는 `PetTest`에서 다음을 보여주면 좋다: `Pet/Weapon InstanceId`, `RootAttackId`, **현재 공격의 `OnHitEffects` 항목 수/EffectId·공격 Origin·생성 출처 EffectId**, 현재 확률·쿨타임, 최근 20개 `HitResult`, 강제 발동 on/off, 생성 장판/구름 스택, 현재 프레임 추가 피해 횟수. `Root/Child`라는 서로 다른 효과 배열·실행 경로를 디버거에 노출하지 않는다. ForceProc는 **개발 테스트 빌드에서만** 허용한다.
+
+#### 8. 구현 순서(한 번에 최대 3개)
+
+1. **지금: M00~M02 — 데이터·기반 마이그레이션** — 기존 `OnAttack` 유지, `OnDamageStatusEffects` 호환 보존, 무기·효과 DA 공통 **`OnHitEffects`** 및 `EventEffects` 정의, **`FCombatAttackSpec` → 공통 `FCombatHitResolver` → 수신자 → `UWeaponEffectExecutor`** 계약 구현·검증. 기존 P05 피해·상태이상 결과 유지.
+2. **다음: M03 — A·B 실전 사례** — **Actor 없는 A 폭발**의 `폭발 → 화상 → 종료`를 100% 강제 발동 fixture로 검증. **Actor 기반 B 장판**의 최대 개수·독립 중첩·첫 틱 t=1초·최종 틱 t=30초·매 틱 20% 새 추첨·기존 화상 지속 시간 갱신/DoT 주기 유지·FX Lease·무기 교체 후 스냅샷 유지 검증.
+3. **후속: M04 및 P07-D·H→P08-E** — 새 경로 검증 후 레거시 필드 제거. 범용 타깃 선택·PreDamage 수정과 Fire 5/특화 Fire/패시브·스킬 교체 통합. F/G/C는 개별 정책·에셋 확정 후 Action으로 증설.
+
+**구현 승인 전에 확정할 디자인 변수:** A/B의 '크기'가 반경인지 지름인지, **A 폭발 하위 화상 확률(20%는 설명용 예시)**, A/B/D/G의 기본 피해 계수와 타깃 한도, **장판 상한 제안값 3/48과 성능 목표**, C의 보스 면역 여부(현 요구는 기본 허용), G 구름 누적 기준 및 스택 소유, E의 `+30%`가 **보너스 30%p**인지 **최종 피해 ×1.3**인지, F 회복 구슬의 획득 대상·Downed 정책. **B의 최초 공격 시각·매 틱 재추첨·활성 화상 지속 시간 갱신·DoT 타이머 유지 및 독립 장판 피해는 확정되었으므로 미정 항목에 다시 넣지 않는다.**
+
+---
+
+#### 9. 설계 근거·출처
+
+- 프로젝트: [BornToEndure](https://github.com/toproof25/BornToEndure/tree/feat/pet-system), [PetSystemRework.md](https://github.com/toproof25/BornToEndure/blob/feat/pet-system/Docs/Plans/PetSystemRework.md)
+- 핵심 기존 코드: [PetWeaponItemDataAsset.h](https://github.com/toproof25/BornToEndure/blob/feat/pet-system/Source/BornToEndure/Data/PetWeaponItemDataAsset.h), [PetCombatComponent.cpp](https://github.com/toproof25/BornToEndure/blob/feat/pet-system/Source/BornToEndure/Component/PetCombatComponent.cpp), [BaseProjectile.cpp](https://github.com/toproof25/BornToEndure/blob/feat/pet-system/Source/BornToEndure/Item/Projectile/BaseProjectile.cpp), [BaseEnemyCharacter.cpp](https://github.com/toproof25/BornToEndure/blob/feat/pet-system/Source/BornToEndure/Character/Enemy/BaseEnemyCharacter.cpp), [CombatStatusEffectComponent.cpp](https://github.com/toproof25/BornToEndure/blob/feat/pet-system/Source/BornToEndure/Component/CombatStatusEffectComponent.cpp)
+- Epic 공식: [Data Assets](https://dev.epicgames.com/documentation/en-us/unreal-engine/data-assets-in-unreal-engine), [Asset Management](https://dev.epicgames.com/documentation/unreal-engine/asset-management-in-unreal-engine), [Referencing Assets](https://dev.epicgames.com/documentation/en-us/unreal-engine/referencing-assets-in-unreal-engine), [Gameplay Timers](https://dev.epicgames.com/documentation/en-us/unreal-engine/gameplay-timers-in-unreal-engine), [Damage API](https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/Engine/UGameplayStatics/ApplyRadialDamage?application_version=5.8)
+
+---
+
+#### 10. Mermaid — A무기: 같은 `OnHitEffects` 검사 → 폭발 → 화상 → 종료
+
+```mermaid
+flowchart TD
+    A["무기 DA: OnHitEffects = 폭발 10%"] --> B["PetCombat: 기본 공격 스펙 생성"]
+    B --> C["AttackSpec.OnHitEffects = 무기 DA 목록"]
+    C --> D["AFireWeapon 발사 → 충돌 → 공통 Resolver → HitResult"]
+    D --> E{"현재 공격의 OnHitEffects 존재?"}
+    E -- "없음" --> Z["종료"]
+    E -- "있음" --> F{"폭발 10%·실피해 조건 충족?"}
+    F -- "실패" --> Z
+    F -- "성공" --> G["Actor 없이 반경 1000cm 조회·FX/SFX 1회"]
+    G --> H["폭발 DA: OnHitEffects = 화상"]
+    H --> I["ExplosionAttackSpec.OnHitEffects 설정"]
+    I --> J["대상별 새 AttackId·HitRequest → 공통 Resolver"]
+    J --> K["폭발 피해·넉백·HitResult → 같은 Executor"]
+    K --> L{"폭발 피해 양수·대상 생존?"}
+    L -- "아니요" --> Z
+    L -- "예" --> M["화상 확률 1회·TryApplyStatus"]
+    M --> N["화상 DA: 새 적중 없음"]
+    N --> Z
+```
+
+> 최초 발사체와 폭발은 **동일한 `FCombatAttackSpec` 구조·동일한 `FCombatHitResolver`·동일한 `HandleResolvedHit`**를 사용한다. 각 공격 스펙 안의 `OnHitEffects` 데이터만 다르다. **폭발 전용 `AActor`는 생성하지 않는다.** 폭발 DA의 화상 확률은 게임 디자인에서 미확정이다(설명용 예시 20%). 폭발 FX/SFX는 **대상마다 반복 생성하지 않고 폭발 1회당 한 번** 재생한다.
+
+#### 11. Mermaid — E무기 장착·시너지·스킬 변경
+
+E의 흐름도는 [P08 사례 E](#p08-사례-e)에 둔다.
+
+#### 12. [필수 개선안 1·4] 효과 참조 그래프 검증·사전 로드·에셋 수명
+
+##### 12.1 설계 의도와 완료 조건
+
+**문제:** `TSoftObjectPtr<UWeaponEffectDataAsset>`는 약한 경로 참조다. 무기 DA가 메모리에 로드되었다는 사실만으로 `폭발 DA → 화상 효과 DA → 상태이상 DA → FX/SFX` 전체가 로드되어 있다고 보장할 수 없다. 특히 최초 명중 순간 `LoadSynchronous()`를 호출하면 게임 스레드 지연이 발생할 수 있다. 무기 교체 이후 남은 장판의 소프트 참조 수명도 별도로 해결해야 한다.
+
+**완료 계약:** 무기 장착 **준비 단계**에서 그 무기가 접근할 수 있는 모든 효과 정의·필수 런타임 리소스의 **추이적 참조 폐포(transitive closure)**를 검증하고 비동기 로드한다. 로딩 완료·검증 성공 시에만 새 무기를 `Ready`로 확정한다. 진행 중인 발사체·폭발 작업·장판이 소비하는 애셋은 마지막 소비자가 종료될 때까지 상주한다. 피격 콜백에서 동기 로드하지 않는다.
+
+##### 12.2 그래프 정의와 순환 검증
+
+- 노드: `UWeaponEffectDataAsset` 인스턴스. 진입점: `WeaponDA.OnHitEffects[]`, `WeaponDA.EventEffects[]`.
+- 간선: 각 Binding의 `EffectDefinition`, 각 효과 DA의 **동일한 `OnHitEffects[]`**. 타입이 다른 하위 효과 배열을 만들지 않는다.
+- 리프의 부가 리소스: `StatusDA`, Niagara, Sound, 배우 클래스/Blueprint 클래스, Curve·Material 등 해당 효과 실행에 실제 필요한 소프트 경로.
+- DFS 색상: `Unvisited → Visiting → Visited`. `Visiting` 노드를 다시 만나면 **순환**이다. `Visited` 노드를 공유 참조하는 것은 정상이며 허용한다.
+- `Weapon A → Explosion → Burning`은 적합. `Explosion → Explosion`과 `Explosion → Chain → Explosion`은 거부. `Weapon A → Burning`과 `Weapon B → Burning` 공유는 허용.
+- 직접 참조뿐 아니라 **전체 그래프**에서 누락된 경로, 잘못된 클래스 타입, 필요한 리소스 미설정, 참조 깊이·전체 노드 수의 비정상 폭증을 검사한다.
+- Terminal 효과(`ApplyStatus`, 스탯 보너스, 단순 회복 등) DA에 `OnHitEffects`가 설정되면 **그 효과가 새 피격을 발생시키지 않으므로** 오류로 취급한다.
+- `OnHitEffects` 항목의 허용 Trigger: `OnHitConfirmed`, `OnDamageApplied`, `OnKill`. `EventEffects`의 허용 Trigger: `OnEquip`, `OnUnequip`, `OnAttackCommitted`, `OnSynergyChanged`, `BeforeDamage`. **같은 Binding 타입을 사용하지만 위치별 유효성 규칙은 다르다.**
+- **이번 버전에 추가하지 않는 검증:** `AllowedWeaponTypes`, 무기 방식별 폭발 호환성, AoE의 공격당 발동 횟수 강제 제한. 이 검증은 개선안 6의 범위로 보류한다.
+
+UE5.8 구현에서는 `IsDataValid(FDataValidationContext&)`에 객체 자체의 기본 검증을 둘 수 있고, 여러 DA를 횡단해야 하는 그래프 검증은 Editor Validator 또는 검증 서비스에 구현해 데이터 검증/Automation에서 재사용할 수 있다. 에셋이 디스크에 있지만 메모리에 없는 경우의 경로·Asset Registry 조회/로드 정책은 에디터와 런타임을 구분한다.
+
+##### 12.3 비동기 프리로드의 범위
+
+1. 장착할 Weapon DA와 공격 방식별 필수 클래스를 확인한다.
+2. 무기 `OnHitEffects`·`EventEffects`에서 시작해 모든 하위 Effect DA 경로를 수집한다.
+3. 각 효과 실행에 필요한 `StatusDA`·Niagara·Sound·Actor Class 등의 경로를 수집한다.
+4. 경로 중복을 제거한 뒤 하나의 준비 작업으로 비동기 로드한다. 필요하면 `UAssetManager`와 `FStreamableHandle`을 사용하며, `UPrimaryDataAsset`/Asset Bundle을 쓰는 경우 **명시적으로 Bundle에 포함된 참조만** 자동 확장된다고 가정한다.
+5. 완료 콜백에서 모든 필수 결과의 타입·유효성·하위 참조 해소를 재확인한다.
+6. 실패 시 새 장착 완료를 알리지 않는다. 이미 장착된 이전 무기가 있다면 그 상태를 유지하는 쪽을 권장한다.
+7. 성공 시 준비 결과의 리소스 소유권을 장착 무기 및 시작되는 공격의 Asset Lease로 연결한다.
+
+**중요:** 부착 시 한 번만 로드하고 이후 언젠가 알아서 살아 있기를 기대해서는 안 된다. Actor의 `UPROPERTY()`로 추적되는 `TObjectPtr<UObject>`/`TSubclassOf` 등과 관리자의 강한 참조, 아직 유효한 스트리머 Handle을 상황에 맞게 사용한다. 단순 C++의 GC 비추적 `UObject*`, 로드가 완료됐지만 더는 보유하지 않는 임시 Handle, `TSoftObjectPtr`만으로는 공격 수명 전체를 보장할 수 없다. `FCombatAttackSpec`을 USTRUCT로 선언하더라도 **그 인스턴스가 `UPROPERTY` 경로를 통해 실제로 GC에 도달하는지** 확인한다.
+
+##### 12.4 Lease의 보유·해제 시점
+
+| 소비자 | Lease 획득 | Lease 해제 |
+|---|---|---|
+| 장착된 무기 | 장착 준비 완료 | 장착 해제 후 자신의 진행 중 공격에 양도·공유한 참조까지 정리된 시점 |
+| 발사체 | 공격 Spec 설정/풀 획득 및 활성화 | 충돌 처리·연쇄 생성 완료 후 풀 반환 시 |
+| 순간 폭발 | 실행을 시작할 때 상위 공격 Lease 공유 | 모든 대상의 Resolver·Executor 처리 및 FX 생성 요청 완료 후 |
+| B 장판 | Actor 생성 또는 풀 활성화 시 **자체 Lease 보유** | 30번째 공격/월드 정리로 종료하고 루프 FX 중지 후 반환 시 |
+| 회복 구슬 | Actor 생성 시 | 획득·만료·월드 정리 시 |
+| 부착·반복 FX | EffectSubsystem의 FX 핸들 생성 시 | 해당 FX 종료 콜백 또는 명시적 Stop 후 |
+
+장판이 살아 있는 동안 Weapon Actor가 사라져도 사용 가능한 스냅샷과 하위 효과가 유지되어야 한다. *생성한 무기가 소유자이기 때문에 모든 자원을 소유한다*는 관계를 만들지 않는다. FX를 실제로 더 오래 재생하는 경우에는 장판 게임플레이 종료와 FX 수명의 선후관계도 명시한다.
+
+##### 12.5 실패·취소·동시 요청
+
+- 장착 준비 중 무기를 다시 변경했다면, 이전 비동기 완료 콜백은 **요청 세대(RequestGeneration)**와 장착 대상 ID를 대조한 뒤 무시·Lease 정리한다.
+- 로드 대상 일부가 실패했다면 전투 도중 해당 효과만 늦게 로드하는 대신 장착 준비 실패(또는 명시적으로 정의한 안전한 비활성화)로 처리한다. 기본값은 **준비 실패**다.
+- 월드 종료/PIE 중단/레벨 전환 시 로드 요청과 장판·발사체 활성 이용자를 정리한다. `EndPlay`와 풀 반환이 모두 호출되어도 Lease를 이중 해제하지 않도록 한다.
+- 개발·테스트용 로그에는 Weapon Asset ID, 실패 Asset Path, DFS 간선, 준비 시간, 활성 Lease 수를 남긴다.
+
+**검증 Gate:** `A→Explosion→Burning→FX` 최초 발동에서 게임플레이 동기 로드 0, 에셋 경로 실패/순환 검출, 장착 교체 후 기존 B 장판의 하위 화상·연출 정상, 반환 후 활성 Lease 누수 0.
+
+---
+
+#### 13. [필수 개선안 2 · 개선안 3의 최소 변경] 공격 데이터·확률 상태·복사·풀링
+
+##### 13.1 불변 정의/스냅샷/가변 상태의 세 층
+
+| 층 | 예 | 변경 가능성 | 소유자 |
+|---|---|---|---|
+| 콘텐츠 정의 | Weapon DA, Effect DA, Status DA, Niagara/SFX 설정 | 런타임에 읽기 전용 | 준비된 애셋과 Asset Lease |
+| 공격 스냅샷 | `FCombatAttackSpec`, 공격 시 수치, 현재 `OnHitEffects` Binding 집합 | 생성 후 불변으로 취급 | 발사체/범위 실행 컨텍스트/장판 틱 |
+| **공격 가변 상태** | PerAttack 시도 여부·성공 여부, 캐시·Cascade 카운터 | 공격 실행 중 변경 | **공유 `FRootAttackRuntimeState`와 Cascade 컨텍스트** |
+| 대상 가변 상태 | HP, `Burning` 종료 시각·다음 DoT 피해 시각 | 피격/상태 적용 중 변경 | 대상의 Combat/Status Component |
+| 장판 가변 상태 | Timer, TickIndex, `AreaInstanceId`, 활성 슬롯 | 장판 수명 동안 변경 | 장판 Actor + 활성 장판 등록부 |
+
+절대 금지: `UWeaponEffectDataAsset`에 `bProcRolled` 같은 실행별 가변 값 저장, `FCombatAttackSpec`의 효과 배열 안에서 대상별 추첨 결과 수정, 풀 반환 시 기존 발사체의 Proc 상태 재사용.
+
+##### 13.2 논리 식별자와 정확한 공유 경계
+
+| 필드 | 기본 공격 1회 | A 폭발 | B 장판의 첫 틱 | B 장판의 다음 틱 |
+|---|---|---|---|---|
+| `RootAttackId` | 새 GUID R | R 보존 | 최초 B 공격의 R 보존 | R 보존 |
+| `AttackInstanceId` | 새 GUID P | 새 GUID X | 새 GUID T1 | 새 GUID T2 |
+| `ProcAttackScopeId` | R | 이 효과의 즉시 파생 정책에 따라 R 또는 새 Scope | **새 GUID S1** | **새 GUID S2** |
+| `CascadeId` | 새 GUID C0 | 직접 파생이면 C0 | **새 GUID C1** | **새 GUID C2** |
+| `AreaInstanceId` | 없음 | 없음 | 동일 A | 동일 A |
+| `AreaTickIndex` | 없음 | 없음 | 1 | 2 |
+| `AttackId` | **대상별 새 GUID** | 대상별 새 GUID | 대상별 새 GUID | 대상별 새 GUID |
+
+**강한 규칙:** 최초 다중 발사체가 같은 무기 공격에서 생성되면 `ProcAttackScopeId=RootAttackId`를 공유한다. 장판의 화상처럼 매 초 새로운 공격을 하는 실행체는 **틱마다 새 `ProcAttackScopeId`**를 발급한다. `RootAttackId`는 기원/통계/디버깅을 위해 유지되며 30초 전체를 하나의 `PerAttack` 추첨으로 묶는 용도로 사용하지 않는다.
+
+##### 13.3 `PerAttack` 상태 저장
+
+- **키:** `(ProcAttackScopeId, EffectOwnerId, BindingId)`. `EffectOwnerId`는 무기/효과 Binding 목록의 소유자 식별자이고, `BindingId`는 목록 내 안정적인 항목 ID다. 표시용 효과 이름이나 `EffectDA` 포인터만으로 키를 구성하지 않는다.
+- **값:** `bAttempted`, `bSucceeded`(최초 시도에서 실패한 경우도 기록). 쿨다운형 효과는 이 캐시와 별개로 **Pet/장착 무기 인스턴스 런타임**에서 시간·SourceId를 관리한다.
+- **소유:** 같은 공격 루트의 발사체들이 공유하는 짧은 수명 `FRootAttackRuntimeState`. `TSharedPtr` 기반 순수 C++ 컨텍스트 또는 Executor의 안전하게 정리되는 Scope 맵 중 현행 구조에 맞는 하나를 사용한다.
+- **수명:** 마지막 직접 발사체/즉시 파생 실행이 끝나면 해제한다. 생성된 **30초 장판이 과거의 Root Proc 맵까지 붙잡을 필요는 없다**. 장판은 필요한 **불변 계보 정보와 장판 자체 Lease만 유지**하고 틱마다 새로운 확률 Scope를 만든다.
+- **풀 반환:** `AttackSpec`, 공유 상태 참조, 이전 TargetRef, Effect/FX 핸들, 타이머, 세대·Activation ID를 초기화한다. 이전 활성화 세대의 지연 충돌/Timer 콜백은 무시한다.
+
+##### 13.4 확률 소유권의 최종 계약
+
+> **신규 `OnHitEffects` 경로에서는 각 `FWeaponEffectBinding.Chance`를 `UWeaponEffectExecutor`가 한 번 추첨한다. 성공하면 Action을 실행한다. `ApplyStatus` Action은 `TryApplyStatus`에 Chance=1.0으로 전달한다.**
+
+실행 순서: `Trigger` 유효성 → 대상 세대/상태·Cooldown 등 조건 → ProcScope 캐시 확인 → RNG 판정 및 캐시 기록 → Action 실행. 조건을 만족하지 않아 아직 유효한 Proc 평가가 시작되지 않은 경우에는 `PerAttack`의 시도 횟수를 소비하지 않는 것으로 정의한다. 조건을 만족한 최초 추첨에서는 실패해도 소비한다. 한 바인딩의 RNG 실패가 다른 바인딩 추첨을 막지 않는다.
+
+레거시 `OnDamageStatusEffects` 경로에는 기존 컴포넌트 추첨을 유지하다가, 해당 바인딩을 신규 경로로 이전한 순간부터 새 계약으로 바꾼다. **한 상태이상 발동에 확률을 두 번 적용하는 과도기는 허용하지 않는다.**
+
+**B 특수성:** 각 장판의 매 틱에서 각 대상에게 `PerHitTarget` 발동 기회를 독립적으로 생성한다. 다른 장판·다른 틱·이미 활성 상태이상 여부가 RNG 캐시 키를 공유하지 않는다. 기존 화상 여부는 **확률 적용 후 상태이상 적용/갱신 단계**에서만 사용한다.
+
+##### 13.5 `FCombatAttackSpec` 복사 비용 제한
+
+- 처음 무기 공격을 만들 때만 무기 DA의 Binding을 **당시 확정 수치로 스냅샷**한다.
+- 폭발이 발생하면 폭발 DA의 `OnHitEffects`로 **폭발 공격 Spec 하나**를 구성한다. 대상 N명에게는 `ResolveHit(Request, const AttackSpec&)` 방식으로 전달한다. 각 대상마다 `TArray`를 복사하지 않는다.
+- 장판은 생성 시점에 **Pet 피해·효과 정의의 불변 기반 스냅샷**을 만든다. 매 틱 새로운 공격 Spec을 한 번 구성하고 대상들에게 참조로 공유한다.
+- Spec은 **읽기 전용 입력**이다. 대상별 HitRequest/HitResult는 경량 구조체로 따로 생성한다.
+- **지금 하지 않음:** 모든 Spec을 POD화, `OnHitEffects`/`BeforeDamageEffects` 배열을 무조건 DA 포인터만으로 대체, 공유 스냅샷/아레나 풀을 성능 측정 전에 도입.
+- 향후 실제 `TArray` 복사가 병목일 때 `TSharedRef<const FResolvedEffectBindingSet>` 같은 C++ 읽기 전용 집합 공유를 검토할 수 있다. 이때 UObject 수명은 별도 `UPROPERTY`/Lease가 보장해야 한다. **`TSharedPtr` 자체는 UObject GC 소유권을 자동 제공하지 않는다.**
+
+##### 13.6 정확성 테스트
+
+1. 루트 공격 하나가 세 발사체로 퍼져 모두 적중해도 A의 `PerAttack 10%`는 한 번만 추첨한다. 실패 결과 역시 공유된다.
+2. 같은 소프트 참조 효과 DA를 다른 Binding 두 개가 사용하더라도 서로 다른 `BindingId`면 각각 계산된다.
+3. B 장판 3개가 동일 적을 같은 초에 때리면 **RNG 시도 3회**, 해당 적에 대한 **피격 3회**가 발생한다.
+4. 같은 장판이 1초와 2초에 적중하면 추첨 Scope가 달라지며, 첫 시도의 성공/실패가 두 번째 시도에 영향을 주지 않는다.
+5. 발사체·장판 풀 재활성화 시 이전 캐시·스냅샷·FX·세대가 잔류하지 않는다.
+6. 폭발의 대상 수를 1→64로 변경해도 **폭발 Spec 효과 배열 값 복사 횟수는 대상 수에 비례해서 증가하지 않는다.**
+
+---
+
+#### 14. [확정 개선안 8] B무기 장판 완성 동작 명세
+
+##### 14.1 콘텐츠 수치·정책 및 확정 수준
+
+| 속성 | 최종 문서 값 | 상태·의미 |
+|---|---|---|
+| 최초 장판 생성 | `OnDamageApplied`, 확률 **30%** | **[기존 확정]** 장판 슬롯이 존재하는 적중에서 유효 발동 평가 |
+| 반경 | **500cm** | **[기존 잠정 해석]** 사용자의 '500 크기'를 반경으로 읽음. 지름 여부 확인 필요 |
+| 지속 시간 | **30초** | **[확정]** 정상 조건에서 공격 시도 30회 |
+| 최초 피해 시각 | **생성 후 1초** | **[확정]** `t=0` 피해 0 |
+| 주기 | **1초** | **[확정]** t=1..30초의 주기 공격 |
+| 장판 간 중첩 | **독립 피해·독립 화상 RNG** | **[확정]** 병합·교체·중복 상쇄 없음 |
+| 매 틱 화상 확률 | **20%** | **[기존 확정]** 원래 B무기 예제. 사용자의 최근 10%는 동작 설명용 가정 |
+| 활성 Burning 대상 | 화상 20%를 **매번 새로 추첨** | **[확정]** 활성 상태이상 존재를 확률 필터로 쓰지 않음 |
+| 화상 재적용 | 만료 시각 `Now+Duration` 갱신 | **[사용자 확정]** 별도 독립 인스턴스 무한 생성 금지 |
+| DoT 주기 | 기존 `NextDotTickAt` 및 Timer 유지 | **[권장 구현 계약]** 재적용 직후 일정 지연/가속/추가 DoT 틱 없음 |
+| 같은 상태 인스턴스 | 대상+상태 태그 기준 1개 | **[권장 구현 계약]** 다른 Pet의 재적용도 같은 상태를 갱신; 피해 출처 귀속 §14.5 |
+| 동일 Pet·동일 효과 장판 상한 | **3개** | **[권장 초기값]** 콘텐츠·성능 측정으로 조절 |
+| 월드 전체 장판 상한 | **48개** | **[권장 초기값]** 전체 피해 장판 등록부 기준 |
+| 장판당 틱 처리 대상 상한 | **64명** | **[권장 안전값]** 단일 AreaTick 예산과 결합 |
+| 상한 도달 | 신규 생성 거부 | **[권장 구현 계약]** 이미 존재하는 장판은 조기 제거하지 않음 |
+| 기본 피해 Trigger | `OnDamageApplied` | **[현재 호환성 우선]** 실제 HP 피해 양수·생존 대상이면 화상 추첨. 0피해 접촉도 허용하려면 이후 Trigger 변경 별도 검토 |
+
+##### 14.2 장판 생성 트랜잭션과 상한 소유권
+
+`UAreaWeaponEffectDataAsset`은 효과별 상한 `MaxActivePerSourceAndEffect`를 가질 수 있다. **월드 전체 상한은 공통 전투 설정/기존 Subsystem에서 한 곳에서만 소유**한다. 각 장판 DA마다 제각각 `MaxActiveWorld`를 복사하면 상충하는 전역 한도가 생기므로 금지한다.
+
+장판 생성 절차의 권장 순서:
+
+1. 유효한 `OnDamageApplied` 이벤트와 설치 가능 위치를 확인한다.
+2. 활성 장판 등록부에서 **해당 Pet·EffectId와 월드 전체** 상한을 검사한다. 가득 차면 장판 효과를 실행하지 않는다. 직접 무기 피해는 정상 유지한다.
+3. 생성 가능하다면 Binding의 30% 확률을 추첨한다.
+4. 성공한 경우 **상한 슬롯을 원자적으로 예약**한다. 단일 게임 스레드라도 중첩 콜백·재진입에서 두 번 확보하지 않도록 예약과 Actor 활성화를 하나의 트랜잭션으로 관리한다.
+5. 바닥 위치 확인, Actor 풀 획득/Spawn, 스냅샷·Lease·FX 초기화에 성공하면 슬롯을 활성 등록으로 전환한다.
+6. 어느 단계에서 실패하더라도 **예약 슬롯을 즉시 반납**하고 부분 생성된 Actor/FX를 정리한다. 실패한 장판 생성으로 전역 카운트가 증가하지 않아야 한다.
+7. Actor 종료/풀 반환 시 등록부에서 해당 `AreaInstanceId + ActivationGeneration`을 대조해 **한 번만** 슬롯을 해제한다. 월드 정리와 타이머 종료가 겹쳐도 이중 감소하지 않는다.
+
+최초 30% 확률은 **상한 검사를 통과한 적중에 대한 발동 확률**이다. 상한이 가득 찬 적중에서 추첨을 생략하는 정책은 실제 전체 적중 대비 장판 생성 빈도를 제한하며, 이를 의도적인 정책으로 문서화한다. 이미 존재하는 장판을 제거하는 `ReplaceOldest`는 30초 지속 규칙과 충돌하므로 사용하지 않는다.
+
+##### 14.3 시간·틱 순서·비정상 프레임 처리
+
+**정상적인 월드 실행에서의 확정 시계:** 생성 직후(t=0) 공격 0회 → 첫 타이머 콜백(t≈1)에 공격 1회 → t≈2에 2회 → … → t≈30에 30번째 피해 처리 → 동일 콜백 후 Timer 제거·Actor 종료. **30초 만료 타이머와 1초 공격 타이머를 별개로 동시에 등록해 마지막 공격 순서가 경쟁하게 만들지 않는다.**
+
+- `AttackTickIndex`는 0으로 초기화한다. 각 정상 Timer 콜백의 공격 전에 `++AttackTickIndex`를 수행하고 해당 틱에 대한 새 Scope를 발급한다.
+- `MaxTicks=30`는 `DurationSeconds/TickIntervalSeconds`가 정확히 나누어지는 B무기 설정에서 사용한다. 일반 장판으로 확장할 때는 시간 비율/끝점 포함 정책을 별도 검증한다.
+- 게임 시간 기준 `SpawnWorldTime`, `ExpireAt`도 함께 보관한다. UE Timer는 프레임 단위로 실행되므로 콜백이 실제 1.000초에 정확히 실행됨을 보장하지 않는다.
+- 심각한 프레임 지연·일시정지·월드 종료로 만료 시간이 경과했을 때 **누락된 모든 틱을 한 프레임에 몰아서 실행하지 않는다**. 정상 실행에서 30회의 공격을 목표로 하되, 중단·세계 종료·심각한 시간 지연이 발생하면 설정된 30초 수명을 더 우선하고 기록 후 종료한다. 정상 범위 내 마지막 틱은 공격 후 회수한다.
+- `Pause`와 Time Dilation은 **게임 시간** 기반으로 따르는 것을 초기 기준으로 한다. 실제 일시정지에도 반드시 30초가 흐르도록 할 요구가 생기면 별도 World/Real Time 시계 정책이 필요하다.
+- 초기화 전에 타이머가 실행되지 않도록 Timer 등록은 스냅샷·Asset Lease·상한 슬롯과 Component 유효성 확정 뒤에 한다.
+- `EndPlay`와 풀 반환에서는 Timer Handle을 정리하고 ActivationGeneration을 무효화한다. 과거 세대의 지연 콜백은 즉시 무시한다.
+
+##### 14.4 각 틱의 공격·화상 재적용 실행 계약
+
+1. 장판마다 **자기 범위**에서 적중 후보를 조회한다. 같은 장판의 같은 틱에서만 동일 대상의 중복 Component hit를 제거한다. **다른 장판과 대상 방문 집합을 공유하지 않는다.**
+2. 현재 활성 세대와 대상 정책을 검증한다. 처리 상한이 넘으면 사전에 정한 안정적인 우선순위(거리, 안정된 대상 ID 등)로 대상 일부만 처리하며 생략 건수를 기록한다.
+3. 해당 틱의 Pet 스냅샷으로 `AreaTickAttackSpec` 하나를 생성한다. `OnHitEffects`는 장판 Effect DA의 Binding 배열이며, **원래 B무기의 장판 생성 30% Binding을 복사하지 않는다.**
+4. 매 틱 별도의 `AttackInstanceId`, `ProcAttackScopeId`, `CascadeId`, `AreaTickIndex`를 발급한다. 각 유효 대상에게는 별도 `AttackId`로 `FCombatHitRequest`를 구성한다.
+5. `ResolveHit`에서 대상의 실제 피해를 확정하고, `OnDamageApplied` 조건이 성립하면 Executor가 **그 대상에 대한 화상 20%를 새로 추첨**한다. 화상 상태가 이미 있는지 여부로 RNG 호출을 건너뛰지 않는다.
+6. 성공 시 `TryApplyStatus(Chance=1.0)` 요청을 보낸다. Status Component는 `(대상 활성화 세대, Burning Tag)`로 기존 화상 런타임 상태를 조회한다.
+7. 상태가 없다면 **새 Burning 1개**를 생성하고 지속 시간/DoT 타이머를 시작한다. 상태가 있다면 **기존 상태의 `ExpireAt = Now + BurningDuration`만 갱신하고**, 다음 DoT 피해 예정 시각·현재 진행 중인 Timer를 유지한다. 수명이 이미 끝난 상태라면 신규 적용이다.
+   - 기존 컴포넌트가 **만료 전용 Timer**를 사용한다면 그 만료 예약만 새 `ExpireAt`에 맞춰 연장한다. 이는 *DoT 피해 Timer 리셋 금지*와 충돌하지 않는다. 컴포넌트가 하나의 공통 틱 관리자를 사용한다면 상태 만료 시각 비교값만 변경한다.
+8. **실패한 확률 추첨**은 화상 만료 시각·다음 DoT 타이머·중첩 수를 변경하지 않는다. **성공한 재적용**은 새로운 독립 Burning 객체/Timer를 무제한 생성하지 않는다.
+9. 화상 DoT 피해도 기본 공격 출처를 갖되 `Origin=DamageOverTime` 및 `OnHitEffects=[]`로 전달한다. 이 DoT가 장판의 화상 Binding이나 최초 무기의 장판 생성을 다시 추첨하지 않는다.
+
+**범위와 확률을 혼동하지 않는다.** 하나의 장판이 같은 초에 적 세 명을 공격하면 20% 화상 시도는 세 번이고, 겹친 별도 장판 두 개가 같은 적 한 명을 공격해도 각 장판에서 한 번씩 시도한다. 기존 화상은 **시도 거부 조건이 아니다**. 단, 화상 면역, 대상 사망, 무효 세대, 효과 DA에서 정의된 별도 자격 요건은 정상적으로 적용한다.
+
+##### 14.5 화상 재적용 성공 결과·피해 귀속
+
+**결과 타입 권장:** `EStatusApplyResult::{AppliedNew, RefreshedExisting, RejectedImmune, RejectedInvalidTarget}`. 확률 실패는 Executor 수준에서 종료되므로 상태 컴포넌트 호출 자체가 없어도 된다. `RefreshedExisting`는 **성공적인 재적용**으로 취급하되 신규 상태 개수가 증가한 것으로 집계하지 않는다. VFX/이벤트의 `New`와 `Refresh`를 구분하여 중복 부착 FX를 만들지 않는다.
+
+**한 대상의 Burning 런타임 상태는 기본적으로 하나만 유지한다.** 화상은 기존 `UCombatStatusEffectComponent`의 Tag 기반 상태 관리 구조를 그대로 활용한다. 무기별·장판별 화상 피해 인스턴스를 별도로 만들지 않으므로 DoT 틱 수는 장판 개수에 비례해 증가하지 않는다. **장판 직접 피해만** 장판 개수에 따라 독립적으로 중첩된다.
+
+**피해 귀속의 권장 기본안:** 다른 Pet이 화상을 재적용하면 마지막으로 성공한 적용의 `SourcePetInstanceId`와 **해당 시점에 명시적으로 받은 화상 DoT 피해 스냅샷**을 하나의 Burning 상태에 기록한다. 이후 DoT/처치 기여는 그 출처에 귀속한다. 이미 예약된 **다음 DoT 피해 시각은 변경하지 않는다.** 다중 Pet 경쟁에서 마지막 적용자에게 기여가 이전될 수 있으므로, 이는 사용자 확정 규칙이 아니라 **출처 귀속을 비워두지 않기 위한 정책 제안**이다. 실제 기존 보상/DoT Attribution 구현 확인 후 M02에서 고정한다.
+
+```text
+대상 X, Burning Duration = 5초, DoT Interval = 1초
+
+t=2.0 : 장판 A, 화상 추첨 성공
+        Burning 생성: ExpireAt=7.0, NextDotTickAt=3.0
+
+t=3.0 : 장판 A, 화상 추첨 실패
+        ExpireAt=7.0 유지, DoT 예정 시각 유지
+
+t=4.0 : 장판 B, 화상 추첨 성공 (이미 Burning)
+        Burning 재적용: ExpireAt=9.0, 기존 DoT 주기 유지
+        새 Burning 인스턴스 생성 없음, 추가 DoT Timer 생성 없음
+
+t=5.0 : 화상 DoT 정상 1회 실행(예시)
+```
+
+**주의:** 같은 프레임에 장판 공격 Timer와 DoT Timer가 모두 기한에 도달할 수 있다. 재적용은 DoT Timer를 Clear/Reset하지 않으며, 각 Scheduler는 중복 실행이 일어나지 않도록 자기 `NextTickAt`을 기준으로 처리한다. 재적용이 성공할 때마다 `NextDotTickAt=Now+1s`로 초기화하면 DoT 피해가 계속 연기되는 버그가 발생할 수 있다.
+
+##### 14.6 장판 종료·풀 정리 체크리스트
+
+- `AreaInstanceId + ActivationGeneration`에 맞는 활성 장판 등록 슬롯을 **정확히 한 번** 반납한다.
+- 반복 Timer Clear, 미처리 콜백 무효화, Overlap/Collision 비활성화.
+- Niagara Loop Stop, 관련 Audio Stop, FX 핸들 반환. 필요한 종료 연출은 별도 FX 수명으로 관리.
+- `FCombatAttackSpec`/Pet 스냅샷, Effect DA/Actor 클래스 참조, Asset Lease, 타깃 캐시, 틱 카운터, 남은 시간, 상태 플래그를 제거·초기화.
+- 풀 반환 후 재사용하는 장판은 **새 AreaInstanceId, 세대, 스냅샷, 첫 틱 1초 지연**을 다시 받아야 한다. 이전 장판의 남은 공격 예정 시각을 재사용하면 안 된다.
+- Pet 장비 변경/사망(Downed)은 기본적으로 기존 장판을 조기 종료하지 않는다. 명시적 레벨 이동·월드 종료에서는 모든 장판을 안전하게 정리한다.
+
+##### 14.7 밸런스·성능의 기획상 결과
+
+- 한 대상이 30회의 유효 틱을 모두 맞는다면 화상 확률 `p=0.10` 예시의 최소 한 번 성공 확률은 `1-(1-0.10)^30 ≈ 95.76%`다.
+- B 기본값 `p=0.20`의 30회 최소 한 번 성공 확률은 `1-0.8^30 ≈ 99.88%`다.
+- 20% 장판 3개가 같은 적을 한 번씩 공격하면 최소 한 번 화상 성공 확률은 `1-0.8^3 = 48.8%`다.
+- 위 식은 모든 대상 적중이 유효하고 추첨이 독립이라는 가정에서만 성립한다. 면역·사망·상한·방어·장판 탈출 등을 포함한 실제 확률과는 다르다.
+- 장판 3개가 하나의 적을 공격하면 **직접 장판 피해는 3회**다. 그러나 화상은 기본적으로 대상의 **단일 Burning 상태**가 갱신될 뿐 화상 DoT Timer가 3개가 되지 않는다.
+- 세계 최대 48개×장판 틱 최대 64대상이라면 **초당 최대 약 3,072개의 대상 피격 처리 시도**가 가능하다(모두 제때 동작·각 장판이 최대 대상을 찾는 가정). 단순 Timer 사용만으로 이 비용이 제거되지는 않는다.
+- Unreal Insights를 통한 CPU·메모리 관찰 이후 3/48/64 수치를 조정한다. **장판 병합·AoE 무기 호환성 제한은 이번 기획 범위가 아니다.**
+
+---
+
+#### 15. [필수 개선안 5] 피해 계산 파이프라인·E/H 효과·수신자 책임
+
+##### 15.1 정확한 단계 계약
+
+**목적:** 이전 기획의 `BeforeDamage(H)`는 "피해 전"이라는 뜻만 정의되어 있어 E의 속성 보너스·치명타·피격자 방어/속성 저항 중 어느 지점에 곱해야 하는지가 불명확했다. 이번 개정에서는 계산상의 단계 순서까지 고정한다.
+
+| 단계 | 이름 | 입력 → 출력 | 책임·예외 |
+|---|---|---|---|
+| 0 | 유효 명중·대상 세대 | `FCombatHitRequest + AttackSpec` → 유효성 | `FCombatHitResolver`. 무효 타깃에 대해서는 BeforeDamage/HP/적중 효과 실행하지 않음 |
+| 1 | 기본 공격 피해 | 생성 당시 Pet 공격 스탯·Weapon 계수 → `BaseDamage` | **공격 스냅샷**. 원본 기본타/폭발/장판 모두 동일 수치 입력 계약 |
+| 2 | 공격자 속성 보너스 | `BaseDamage` + E FireBonus 등 → `AttackerModifiedDamage` | 기존 속성/Stat 계산 로직과 중복 곱셈 금지. 기본값 `1+동일 계열 가산 보너스 합계` |
+| 3 | 치명타·기타 공격측 배율 | `AttackerModifiedDamage` → `PreHitModifiedDamage` | 치명타 확정 시점은 **공격 생성 당시 Snapshot**을 우선 사용. 파생 공격의 치명타 정책은 해당 Effect DA에서 정의 |
+| 4 | **`BeforeDamage`** | `PreHitModifiedDamage` × H의 일반/보스 배율 → `IncomingDamage` | 유효 타깃의 Normal/Boss 분류는 **피격 시점**, H 효과 Binding의 존재·수치는 **공격 생성 시점** 기준 |
+| 5 | 피격자 방어·속성 저항 | `IncomingDamage` → `MitigatedDamage` | **대상 수신자**의 기존 계산식. 수식 자체를 이번 기획에서 무단 교체하지 않음 |
+| 6 | 보호막·HP 적용 | `MitigatedDamage` → Shield 변화·실제 HP 감소량 | **대상 수신자**. 회복·버프는 별도 수신 계약이며 음수 피해로 구현하지 않음 |
+| 7 | 결과 캡처 | 실제 피해·사망·세대 → `FCombatHitResult` | Enemy 풀 반환·사망 보상 이전의 권위 있는 결과를 유지 |
+| 8 | 적중 결과 효과 | `HitResult + AttackSpec.OnHitEffects` → 효과 Action | **EffectExecutor**. Trigger가 만족한 Binding만 해당 ProcScope에서 판정 |
+
+**주의:** 위 표는 프로젝트에서 사용할 권장 표준 순서다. UE 엔진 자체가 특정 RPG의 치명타/방어력/저항 순서를 강제하지 않는다. 현재 `UPetCombatComponent`와 `ABaseEnemyCharacter`의 속성/저항 수식에 맞추어 함수가 실제로 *어디에서* 단계 2·3·5를 실행하는지를 조사한다. 같은 FireBonus를 공격자와 수신자가 중복 적용하지 않는다.
+
+##### 15.2 명확한 H무기 예시
+
+`H`의 `EventEffects` 중 `BeforeDamage` Binding은 원본 공격 생성 시 `FCombatAttackSpec.BeforeDamageEffects`로 스냅샷된다. 피격 시 Resolver가 명시적인 Enemy 카테고리로 분기한다.
+
+- **일반 몬스터:** 기존 공격에 200% *증가*이므로 `×3.0` (원래 피해의 300%).
+- **보스:** 원래 공격력의 50%로 제한하므로 `×0.5`.
+- **적용 위치:** 치명타·공격자 보너스가 적용된 뒤, 피격자 방어·저항 전.
+- **대상 판별:** 적 Actor 이름 문자열이 아니라 Enemy DA 카테고리/전투 태그. 분류 누락 대상의 처리(예: 기본 ×1.0)는 명시적으로 정한다.
+- **파생 공격:** H의 BeforeDamage Binding은 폭발/장판 등 하위 공격에 자동 상속되지 않는다. 해당 효과를 파생에도 적용할 디자인이라면 **새 공격 Spec에 명시적으로 구성**한다.
+
+계산 예시(방어·저항이 없다고 가정): 기본 피해 100, Fire 속성 가산 보너스 +20%, E 추가 +30%, 치명타 ×2가 이미 확정된 경우:
+
+```text
+BaseDamage       = 100
+Fire bonus pool  = 1 + 0.20 + 0.30 = 1.50
+After Element    = 150
+After Critical   = 300
+H Normal         = 300 × 3.0 = 900   (방어·저항 계산 전)
+H Boss           = 300 × 0.5 = 150   (방어·저항 계산 전)
+```
+
+E의 +30%를 별도 최종 곱셈 `×1.3`으로 처리한다면 이 예제의 값은 달라진다. 이 문서는 **동일 FireDamageBonus 계열 가산**을 권장 기본안으로 채택한다. 실제 기존 `FireDamageBonus` 저장·계산 방식을 먼저 검사해야 한다.
+
+##### 15.3 `OnDamageApplied`는 유효 충돌과 구분
+
+- `OnHitConfirmed`: 타격 후보와 대상 정책 검증 성공. 방어/무적/보호막으로 실제 HP 피해가 0일 수 있다.
+- `OnDamageApplied`: **실제 HP 감소량이 양수**로 확정된 경우. 기존 `OnDamageStatusEffects` 호환과 B 화상은 이 Trigger가 기본이다.
+- `OnKill`: 해당 활성화 세대에서 사망이 새로 확정된 경우. 중복 보상/사망 이벤트 없음.
+
+**장판 화상은 사용자에게서 "매 틱 재추첨"을 확정받았지만 "무적 대상이 피해 0이어도 화상 발동"까지 확정받은 것은 아니다.** 따라서 현행 무기의 상태이상 발동 의미를 보존하여 `OnDamageApplied`를 사용한다. 추후 무피해 접촉에도 상태 부여할 디자인이 생기면 Binding Trigger만 `OnHitConfirmed`로 변경할 수 있다.
+
+##### 15.4 대상 사망·풀 반환의 순서
+
+현재 적은 피해 후 즉시 사망 보상 방송·풀 반환이 가능하므로, 아래 순서를 설계 계약으로 지킨다.
+
+1. 타격 대상 Actor·현재 풀 세대 확인.
+2. 실제 수신자 계산 결과(HP 감소, 사망 예정 여부) 확보.
+3. **새 `FCombatHitResult`에 값과 해당 세대를 복사**해 스냅샷 확정.
+4. 수신자의 기존 죽음·보상·풀 반환 경로는 정확히 한 번 실행.
+5. Executor는 결과 스냅샷을 사용하여 Trigger 판단. 효과 Action이 대상 Actor를 다시 사용해야 하는 경우 **새로운 약참조·세대 유효성 재확인**.
+
+기존 `TakeDamage` 반환 `float`만으로는 처치 결과를 항상 알 수 없으므로, 기존 인터페이스를 단계적으로 감싸는 Adapter 또는 대상이 사망 처리 전에 결과를 채울 수 있는 별도 수신 계약을 구현한다. 대상이 풀에 반환된 뒤 `GetHealth()`를 읽어 결과를 역추론하지 않는다.
+
+---
+
+#### 16. [필수 개선안 7 · 개선안 6 제외] 런타임 안전 예산·처리 범위
+
+##### 16.1 예산은 세 범위로 분리
+
+1. **Immediate Cascade Budget:** 폭발·연쇄·낙뢰 같은 즉시 파생 처리 묶음. `CascadeId` 단위로 신규 파생 공격 깊이·수·피격 처리 수를 제한한다.
+2. **Single Area Tick Budget:** 장판이 매 1초 만드는 한 번의 공격. 그 틱의 탐색·타격 대상 수를 제한하며 새로운 `CascadeId`를 사용한다.
+3. **Persistent Area Capacity:** 30초 동안 실제 월드에 존재하는 `AWeaponDamageAreaActor`의 전체 수와 Pet·Effect별 수를 제한한다.
+
+**하나의 `RootAttackId`에 총 32 Spec 생성 제한을 30초 전체에 누적해서는 안 된다.** B 장판은 30번 독립적인 공격을 방출하므로 틱마다 Cascade 예산을 새로 부여한다. Root는 계보 추적용으로 보존할 수 있다.
+
+##### 16.2 엔지니어링 안전 기본값
+
+| 이름 | 초기값 | 계산 기준 | 초과 시 처리 |
+|---|---:|---|---|
+| `MaxCascadeDepth` | 4 | 새 파생 공격 Spec을 생성하는 **그래프 중첩 깊이**, 최초 기본 공격 깊이 0 | 추가 하위 공격만 생성하지 않음 |
+| `MaxDerivedAttackSpecsPerCascade` | 32 | 동일 Cascade 안에서 새로 생성한 파생 Spec 수 | 초과 Spec 생략 |
+| `MaxHitRequestsPerCascade` | 128 | 해당 즉시 Cascade에서 Resolver에 요청하는 타격 총 수 | 초과 대상의 추가 타격 생략 |
+| `MaxTargetsPerAreaQuery` | 64 | 폭발 또는 장판 틱의 **단일 범위 조회**에서 허용할 최대 대상 수 | 거리·안정적 ID 등 정의된 순서로 상위 대상 처리 |
+| `MaxActivePerSourceAndEffect` | 3 | Pet·장판 효과 유형별 활성 Actor 수 | 새 장판 생성 거부 |
+| `MaxActiveAreaActorsWorld` | 48 | 월드 전체 등록된 무기 피해 장판 Actor | 새 장판 생성 거부 |
+
+값 4/32/128/64/3/48은 **최초 구조 검증용 권장값**이다. 제품 출시 기준의 확정 성능 목표가 아니다. 실제 Pet 수·적 밀도·이펙트 동시 수·플랫폼 목표 프레임 시간을 측정한 뒤 조정한다.
+
+**D무기 8번 연쇄 공격과 `MaxCascadeDepth=4`의 관계:** 한 `Chain` 효과 Action 내부에서 수행하는 8회의 Hop은 **새 효과 DA 그래프를 8단 내려가는 것과 다르다.** 체인 효과의 `JumpCount=8`은 정상이며, `HitRequests` 예산 내에서 8번 타격할 수 있다. 다른 효과가 매 Hop마다 새 Effect Action을 발동해 추가 Spec을 만드는 경우에만 실제 파생 깊이·수 예산을 계산한다.
+
+##### 16.3 예산 소진 시의 불변 규칙
+
+- 원본 기본 공격이 이미 준 피해는 **되돌리지 않는다**.
+- 생성 한도를 초과하는 **새로운 파생 공격만** 건너뛴다. 효과 실행기의 콜백을 무한 반복·무한 재귀하지 않는다.
+- 같은 프레임에 정해진 대상 우선순위가 일관되도록 거리·정렬용 안정 ID를 사용한다. 무작위 Overlap 반환 순서만 믿고 처음 64명을 처리하지 않는다.
+- `CascadeId`, `RootAttackId`, EffectId/BindingId, 현재 카운터와 한도, 생략 수를 개발 로그·ImGui로 관찰할 수 있게 한다.
+- 생략된 적중이 `OnKill`·통계·보상까지 발생했다고 기록하지 않는다. 실제로 처리된 HitResult만 반영한다.
+- 장판/발사체 Actor 풀 반환과 무기 교체 후 이전 예산·캐시가 새 공격에 전파되지 않는다.
+
+##### 16.4 개선안 6과의 경계
+
+이번 개정에서는 다음을 **의도적으로 구현하지 않는다**.
+
+- `AllowedWeaponTypes`, `AllowedDeliveryType`, `AllowedWeaponClasses`에 따른 효과 사용 허용/차단.
+- 한 스윙의 여러 적중에 폭발이 연결됐을 때 "폭발은 한 번만" 실행하도록 하는 공통 중복 발동 정책.
+- 관통 빔·근접 광역 무기에 잘못된 효과 Binding을 붙였는지 검사하는 에디터 호환성 Validator.
+- 모든 AoE Binding을 `PerAttack`으로 강제 변경하는 정책.
+
+위의 **개별 효과 기획 문제**는 현재 A를 단일 적 발사체에만 부여하는 콘텐츠 규칙으로 제어한다. 반면 예산 32/128/64는 예기치 못한 연쇄 폭주로부터 게임 실행을 보호하는 **공통 운영 안전장치**이므로 제외하지 않는다. 이 구분을 코드 리뷰와 문서 검토 기준에도 유지한다.
+
+---
+
+#### 17. Mermaid — 장판 생성 상한·독립 공격·화상 재적용
+
+##### 17.1 장판 생성과 종료
+
+```mermaid
+flowchart TD
+    A["B무기 유효 적중"] --> B{"장판 슬롯 여유?"}
+    B -- "없음" --> Z["직접 공격만 확정·장판 없음"]
+    B -- "있음" --> C{"30% 추첨 성공?"}
+    C -- "실패" --> Z
+    C -- "성공" --> D["슬롯 예약·AreaActor 활성화"]
+    D --> E["Pet 스냅샷·장판 DA·Lease 저장"]
+    E --> F["t=0 피해 없음·1초 Timer 시작"]
+    F --> G["t=1..30 AreaTick 공격"]
+    G --> H{"30번째 공격 완료?"}
+    H -- "아니요" --> G
+    H -- "예" --> I["타이머·FX·Lease·슬롯 정리"]
+```
+
+장판의 30% 생성 Binding은 **최초 무기 공격 Spec**에 속한다. 장판 틱에는 **장판 효과 DA의 `OnHitEffects`**만 들어가므로 30% 장판 생성 Binding이 다시 평가되지 않는다. 상한은 생성 전에 확인한다. 정상 30초 완주 시 t=30의 공격을 처리하고 반환한다.
+
+##### 17.2 매 틱의 대상별 피격·화상 재적용
+
+```mermaid
+flowchart TD
+    A["AreaInstanceId · TickIndex 갱신"] --> B["이번 틱의 AttackSpec 생성"]
+    B --> C["장판 자체 SphereOverlap·대상 중복 제거"]
+    C --> D["대상별 HitRequest → 공통 Resolver"]
+    D --> E{"실제 HP 피해 양수·생존?"}
+    E -- "아니요" --> Z["이 대상의 화상 시도 없음"]
+    E -- "예" --> F{"화상 20% 새 RNG 성공?"}
+    F -- "아니요" --> Z
+    F -- "예" --> G{"Burning 상태 활성?"}
+    G -- "아니요" --> H["Burning 1개 생성·DoT 시작"]
+    G -- "예" --> I["ExpireAt 갱신·DoT 주기 유지"]
+    H --> J["결과 기록·다음 대상 처리"]
+    I --> J
+```
+
+**중요:** 위 다이어그램의 `Burning 상태 활성?` 판정은 **확률 추첨 뒤에만** 있다. 따라서 이미 화상인 적에게도 새로운 20% 확률을 적용한다. 성공해도 기존 상태를 **갱신**하므로 새로운 독립 DoT 타이머를 추가하지 않는다. 같은 대상이 여러 장판에 포함되면 **장판별로 이 다이어그램을 독립 실행**한다.
+
+##### 17.3 데이터·소유권·메모리 수명 관계
+
+```mermaid
+flowchart TD
+    A["DT Weapon Row"] --> B["Weapon DA · BaseWeapon 자식"]
+    B --> C["기본 AttackSpec · Root ProcState"]
+    C --> D["HitResolver · EffectExecutor"]
+    D --> E["Area Effect DA · Asset Lease"]
+    E --> F["AWeaponDamageAreaActor · 30초 수명"]
+    F --> G["틱별 AttackSpec · 새로운 Proc Scope"]
+    G --> D
+    D --> H["피격자 HP · Status Component"]
+    H --> I["단일 Burning 상태 · ExpireAt 갱신"]
+```
+
+**수명 경계:** Root ProcState는 초기 발사체·즉시 파생 구간이 끝나면 사라질 수 있다. 장판 Actor는 별도 **불변 피해 스냅샷·효과 DA·Asset Lease**를 보유하므로 30초 동안 독립적으로 공격한다. `RootAttackId`는 최초 기원을 가리키지만 **Root ProcState의 생존을 강제하지 않는다.**
+
+---
+
+#### 18. 최종 마이그레이션 체크리스트 — P07/P08 실제 작업 계획
+
+##### M00 — 기존 구현 고정·회귀 기준선
+
+- [x] 현행 브랜치/커밋/엔진 버전(문서 원본은 UE5.8.4, `feat/pet-system` 분석 기준) 재확인. 이 문서 작성 단계에서 기존 분석이 최신 코드와 일치한다고 추정하지 않는다.
+- [x] `UPetWeaponItemDataAsset.OnDamageStatusEffects`, `FPetAttackInfo`, `FCombatDamageContext.StatusEffects`, `TryApplyStatus`, `ABaseEnemyCharacter::TakeDamage`, Projectile 풀 종료 흐름과 실제 DA 필드 기록.
+- [ ] 기존 상태이상 0/100%·실피해 양수·DoT 거부·적 사망 보상·Pet 스탯/Fire 보너스 순서 테스트 기준선 확보.
+- [x] 실제 애셋 경로와 기존 Niagara/Sound `FPrimaryAssetId` 규칙 기록. 변경할 원본 에셋/현재 Binding 값 목록 작성.
+- [ ] 신규 기획의 **권장값**(장판 상한 3/48, 안전 예산 4/32/128/64)을 설정 DA로 넣기 전에 현재 프로젝트의 적·Pet 수 및 목표 하드웨어 부하 예측 확인.
+
+**M00 Gate — 기록 마감, 통과 보류.** 무기 DA 5종과 Pet 자동화 10/10을 확보했다. PIE에서 직격 21회, 처치 보상 7회, 상점 구매 4회, 종료 시 무기·타이머·대상 잔류 0을 확인했다. 같은 기준 버전의 화상 자연 만료·레벨업 보상 지급, 종료 직후 미저장 패키지 수, 대표 부하·목표 하드웨어는 미확인이다. 이후 빌드에서 관측한 결과는 해당 빌드의 회귀 증거로 기록한다.
+
+##### M01 — 공통 전투 계약·사전 로드·가변 상태·안전 예산
+
+- [x] `FWeaponEffectBinding`, `WeaponDA.OnHitEffects`, `EffectDA.OnHitEffects`, `WeaponDA.EventEffects` 정의. M01-B2에서 구현하고 기존 `OnDamageStatusEffects` 유지.
+- [x] `AttackInstanceId`, `ProcAttackScopeId`, `CascadeId`, `RootAttackId`, 대상별 `AttackId`의 의미·복사 지점·풀 초기화 테스트 추가. M01-B1에서 동일 기본 공격의 두 탄, 개별 타격, 풀 반환·재사용을 검증.
+- [x] `FRootAttackRuntimeState`의 성공·실패 `PerAttack` 캐시와 `FPetAttackInfo` 공유 포인터 계약 추가. M01-B2 격리 자동화에서 범위·소유자·바인딩별 독립 판정과 반복 타격의 캐시 확인.
+- [x] M01-C에서 실제 `BuildAttackInfo`가 준비 효과를 스냅샷하고 루트 실행 상태를 연결. 실제 `OnAttack` 첫 탄과 같은 스냅샷을 받은 시험용 둘째 탄의 상태·Lease 공유, 장착 인스턴스별 `PerWeaponCooldown` 독립·만료 검증.
+- [x] 공통 `FCombatHitResolver::ResolveHit`와 사망/풀 반환 전에 확정되는 `FCombatHitResult` Adapter 추가. M01-A 발사체 연결, 기존 TakeDamage 경로 및 격리 자동화 검증.
+- [x] M01-B2에서 공격자 보정이 반영된 스냅샷 → `BeforeDamage` → 저항·HP → 결과 확정 → 상태이상 순서 검증. 격리 Fixture는 220 × 3 × 0.75 = 495 및 면역·처치 분기 확인.
+- [ ] H/E 실무기 데이터 및 Normal/Boss별 배율 검증.
+- [x] M01-B2 `IsDataValid`로 배열과 트리거 불일치, 두 배열 간 중복 ID, 참조 누락, 순환 및 말단 제약 검증. 공유 말단은 허용. 실제 DA 레지스트리 검증은 데이터 이전 단계에서 수행.
+- [x] M01-C에서 현재 무기·효과 정의의 참조 폐포 비동기 준비, 요청·대상 재검증, 기존 동기 지급 연결. 실제 디스크 `DA_Status_Plague`의 요청 전 미로드와 완료 후 로드를 확인했고, 교체 후 두 탄이 각각 66 피해를 준 뒤 마지막 Lease가 해제됨.
+- [ ] PIE에서 상점 구매와 레벨업 보상 각각의 요청·대상 재검증, 지급 1회, 구매 시 골드 차감 및 지급 무기의 실제 전투까지 추적한다. C 단계 PIE에서 확인한 범위는 호환 스폰 Pet 1마리, Fire 시작 무기, 종료 정리 및 미저장 패키지 0이다.
+- [x] M01-B2에서 `CascadeId`별 C++ 기본 한도 4/32/128/64와 초과 시 파생 타격만 생략하는 로그 추가. 격리 자동화에서 깊이·스펙 수·피격 수와 기본 타격 유지 확인.
+- [ ] 공간 쿼리 64개 제한의 실제 적용 검증은 M03. 기본값의 외부 설정 반영은 부하 검증 후 확정.
+- [x] `const FCombatAttackSpec&`를 Resolver와 Executor로 전달. M01-B2 격리 호출 경로에서 각 타격이 같은 스펙을 참조하고 신규 효과 배열을 복사하지 않는 코드 확인. 실제 범위 타격 측정은 M03.
+
+**M01 Gate — 공통 구현 완료, 통합 인수 대기.** A/B1 자동화 각 11/11, B2 14/14, C 17/17 및 UE 5.8.4 Editor 빌드를 확인했다. C 자동화에서 비동기 리소스 준비 → 완료 시 요청·대상 재검증 → 기존 동기 지급을 확인했다. 실제 첫 탄과 시험용 둘째 탄은 무기 교체 후 총 132 피해를 주고 마지막 Lease를 해제했다. 실제 파생 타격의 동일 Resolver 사용, 공간 쿼리 상한, 첫 타격 동기 로드 유무는 M03에서 확인한다. 기존 Pet/Enemy 피해·보상·풀링과 상점·레벨업 PIE 결과를 함께 대조한다.
+
+##### M02 — 상태이상을 단일 무기 효과로 마이그레이션
+
+**재개 순서** — 마지막 구현은 M01-C3이며 다음 작업은 M02-1이다. 운영 DA 이전은 미착수다.
+
+| 번호 | 작업 | 다음 번호로 넘어갈 증거 |
+|---|---|---|
+| M02-1 | 운영 무기 DA 5종을 읽고 M00 원본과 대조 | 무기별 경로·기존 상태 DA·Chance·배열 개수·복구 기준을 기록. 차이는 편집 전 확인 |
+| M02-2 | Fire 한 종의 구형 항목을 신규 Binding으로 이전 | 저장 후 재조회한 Burning 25%, 고정 BindingId, 대응 구형 항목 0개. 재실행 시 중복 0 |
+| M02-3 | Fire 단독으로 Burning 동등성과 처치 귀속 검증 | 실피해 0·사망 시 적용 차단, 재적용 성공/실패 전후 ExpiresAt·NextDamageAt·Source, 두 Pet의 DoT 처치와 보상 통지 기록 |
+| M02-4 | Water·Ice 확대 및 운영 데이터 회귀 | Wet 50%·Frostbite 25% 저장값, Lightning·Wind 빈 항목 보존, 무기별 발동·미발동 및 잔여 PIE 결과 기록 |
+
+**다른 PC에서 이어서 진행하는 순서**
+
+1. Windows·VS 2022·UE 5.8.4 환경에서 저장소 루트의 `AGENTS.md`를 먼저 읽는다. 기준 브랜치는 `feat/pet-system`, P07 변경 전 커밋은 `7c7b6a55edd29df48a7abc22f120fcec881c6616`이다. 로컬 인계본을 받은 뒤 `git log --oneline 7c7b6a5..HEAD`와 `git diff --name-status 7c7b6a5..HEAD`로 구현·호출부·시험·이 문서가 모두 포함됐는지 확인한다. 인계 시점의 마지막 커밋은 작업 완료 보고의 해시와 대조한다.
+2. `git status --short --untracked-files=all`로 별도 작업분을 확인한다. 특히 이번에 새로 추적한 `Source/BornToEndure/Combat/`, `Data/WeaponEffectTypes.h`·`Data/WeaponEffectDataAsset.h/.cpp`, `Tests/WeaponEffectTests.cpp`가 인계본에 있어야 한다(뒤 두 디렉터리는 런타임 모듈 기준). 로컬 커밋은 다른 PC로 별도 전달해야 한다.
+3. 이전 검증은 §11의 RunId로 찾는다. 원본 로그 루트는 작업 PC의 `C:\Users\Public\Documents\ESTsoft\CreatorTemp\BornToEndure\P07`이다. M00 기준선은 `M00/20261130_220306_KST_7c7b6a5/P07_M00_Baseline.log`, M01-C는 `M01/20261201_005112_KST_7c7b6a5/P07_M01_Validation.log`다. 로그는 저장소 외부에 있으므로 원본 대조가 필요하면 해당 RunId 폴더를 별도로 전달한다.
+4. 재검증 시 Editor를 닫고 UE 5.8.4 `BornToEndureEditor Win64 Development`를 빌드한다. 자동화 묶음은 `BornToEndure.Pet`(기존 17/17), C1~C3 개별 시험은 `BornToEndure.Pet.P07.` 아래 `WeaponPreparation`, `WeaponPreparedCommit`, `WeaponAttackLease`다. 재검증 결과는 새 RunId로 기록한다. 상점·레벨업 후 실전 전투 PIE는 별도 미검증 항목이다.
+5. “이어서 진행하라”는 요청을 받으면 M02-1 읽기 전용 조사부터 시작한다. 실제 DA별 편집 계획과 복구 단위를 제시한 후 승인된 대상만 편집한다. Computer Use는 사용하지 않는다. 결과 로그에는 `[P07][M02]`, 세부 번호, RunId, 대상 DA, 예상값·실제값과 다음 재개 번호를 남긴다.
+
+- [x] 기존 상태이상 DA를 재사용하는 `UStatusWeaponEffectDataAsset`과 공통 `ApplyStatus` Action을 M01-B2로 앞당겨 격리 검증. Executor가 발동을 판정하고 기존 컴포넌트에 Chance=1.0 전달. 운영 DA 이전과 Burning 동작은 M02.
+- [ ] 편집 전 운영 DA 5종의 저장값과 복구할 원본 버전을 다시 확인한다. M00 기준은 Fire→Burning 25%, Water→Wet 50%, Ice→Frostbite 25%, Lightning·Wind는 상태 항목 0개다.
+- [ ] Fire부터 같은 Weapon DA의 한 변경 단위에서 신규 Binding 추가와 대응 구형 항목 제거를 함께 수행한다. 저장 후 다시 열어 Status DA·확률·BindingId·구형 항목 수를 읽고 원본과 대조한다. 불일치하면 해당 DA를 복구하고 원인을 확인한다.
+- [ ] Fire 검증 후 Water·Ice에 같은 절차를 적용한다. 새 경로에서도 실피해가 양수이고 적이 같은 활성 세대로 생존할 때만 상태를 적용한다.
+- [ ] 신규 `BindingId`를 구형 DA/상태이상 항목으로부터 **중복 없이 결정론적으로 한 번 발급**하고 에셋에 저장. 배열 순서를 변경할 때마다 런타임 BindingId를 새로 생성하지 않으며, 마이그레이션 재실행은 같은 필드를 다시 중복 추가하지 않도록 멱등성 검사.
+- [ ] 레거시 경로일 때 기존 `TryApplyStatus(Chance=기존값)` 유지. 신규 경로일 때 **Executor만 Binding.Chance 추첨**하고 `TryApplyStatus(Chance=1.0)` 호출. 한 적중에서 둘 다 실행되지 않음.
+- [ ] 활성 Burning 재적용 전후 상태 수·ExpiresAt·NextDamageAt을 비교한다. 성공 시 한 레코드의 만료만 연장되고 다음 DoT 예정 시각은 유지되며, 실패 시 기존 만료·주기·출처를 유지해야 한다.
+- [ ] `AppliedNew`/`RefreshedExisting`/거부 결과와 같은 프레임 DoT/재적용 경쟁 처리 검증.
+- [ ] Pet A가 건 화상을 Pet B가 갱신하는 성공·실패 사례에서 다음 DoT 출처, 동일 적 세대의 처치 기록, 보상 통지를 대조하여 §14.5의 귀속 정책을 확정한다.
+- [ ] 재실행 후 BindingId와 개수가 동일한지 확인한다. 확률 0/1, 실피해 0, 대상 사망, 자연 만료, 같은 프레임의 틱·재적용에서 중복 상태·누락 틱·이중 지급을 검사하고 ImGui 관측과 대조한다.
+
+**M02 Gate:** 기존 무기의 상태이상 성공 확률·발동 조건은 유지되고, Burning 활성 대상에 대한 **신규 재적용 성공은 하나의 상태를 갱신**하며 DoT 주기가 초기화되지 않는다.
+
+##### M03 — A 즉시 폭발·B 지속 장판·애셋 소유권
+
+- [ ] A: 최초 A무기는 단일 대상 발사체 기획 유지. 10% `PerAttack` 폭발, 순간 SphereOverlap/필요 시 Trace, `ExplosionDA.OnHitEffects=Burning`, 넉백, FX/SFX 1회, 폭발 Actor 0개.
+- [ ] A: 대상별 새 AttackId, 같은 Root 기원, 폭발 전용 AttackSpec은 한 번 생성해 대상별 const 참조로 전달. 무기 효과 재상속 0.
+- [ ] B: 30% 장판 생성 전에 소스·효과/월드 장판 슬롯 확인, 실패 시 생성 생략. 예약-Spawn 실패 보상·풀 반환 시 슬롯 해제 한 번만.
+- [ ] B: t=0 피해 0, 생성 후 t=1 첫 피해, 정상 조건 t=30의 30번째 공격 처리 후 회수. 같은 시점 수명 종료 경쟁 없는 단일 주기 로직.
+- [ ] B: 장판당 대상 최대 64 초기값. 같은 틱 내부에서만 대상 중복 제거, **다른 장판은 독립 피해**.
+- [ ] B: 매 틱 새 AttackInstance/ProcAttackScope/Cascade; 화상 20% PerHitTarget 새 추첨, 이미 Burning인 적도 추첨 후 성공하면 지속 시간 갱신, DoT 타이머 유지.
+- [ ] B: 생성 당시 Pet 스탯 스냅샷, 무기 교체/Downed 후 수명 유지, Actor·FX·Lease 독립 생명주기.
+- [ ] B: 최대 개수 상황에서 기존 30초 장판 삭제 없음, 신규 장판 거부 및 통계 기록.
+- [ ] ImGui PetTest: `AreaInstanceId`, TickIndex, 남은 초, 활성 슬롯, 최근 RNG 결과, Burning ExpireAt/NextDotTickAt 및 장판 겹침 수 표출.
+
+**M03 인수 조건 — A와 B의 실행 증거를 각각 남긴다.**
+
+- **A 즉시 폭발** — 기본 공격 한 번의 10% 판정에서 폭발 시 한 번 만든 Spec을 공유하고 대상마다 새 AttackId로 Resolver를 호출한다. 폭발 FX/SFX 각 1회, 폭발 Actor 0개, 화상 적용 후 추가 연쇄 0을 확인한다.
+- **B 지속 장판** — 생성 시 피해 0, 정상 조건 t=1~30의 30회 공격, 겹친 장판의 독립 피해를 확인한다. 마지막 틱·중도 종료·풀 반환 각각에서 해당 장판의 슬롯·FX·Lease가 한 번 해제되는지 확인한다. 장판 수·틱당 대상 수·공간 쿼리 수와 실측 부하를 기록해 상한의 적정성을 판단한다.
+
+##### M04 — 검증 후 레거시 제거·배포 준비
+
+- [ ] M02의 무기별 이전 매핑과 저장 후 재조회 결과를 전체 Weapon DA 목록과 대조한다. 이전 대상 누락 0, 기존 빈 항목 보존, 신규·구형 중복 0을 기록한다.
+- [ ] 구형 필드를 참조하는 C++/BP/테스트/에셋 직렬화 경로 탐색. 이전하지 않은 항목이 있다면 삭제 중단.
+- [ ] `OnDamageStatusEffects`와 레거시 이중 경로는 **회귀 테스트를 통과한 후에만** 삭제. `DA_Status_*` 자체는 유지.
+- [ ] 프로젝트 패키징/재시작/PIE/레벨 전환/장착 교체/풀링 반복 테스트 완료.
+- [ ] 테스트 결과, 설정값, 본문 표와 흐름도의 실제 구현 매핑 기록.
+- [ ] 변경 파일/변경 목적/기존→신규 DA 참조 매핑·복구 가능한 Git 버전 보고. 사용자 승인 없는 기존 BP·DA 삭제·RowName 변경 금지.
+
+**M04 Gate — 배포 전 인수.** 운영 DA와 C++·BP·테스트·직렬화 참조 검사를 마치고 이전 전후 회귀를 확인한 뒤 레거시를 제거한다. 제거 후 Editor 재시작·PIE·레벨 전환·장착 교체·풀 반복·패키징에서 P01~P06 및 P07 회귀 결과를 기록한다. E 액티브 교체의 인수는 P08에서 수행한다.
+
+---
+
+#### 19. 최종 QA 승인 기준·위험 등록부·보류 항목
+
+##### 19.1 기능 검증 테스트 매트릭스
+
+| ID | 테스트 방식 | 입력·상황 | **합격 조건** |
+|---|---|---|---|
+| WFX-001 | Data Validation | `Weapon→Explosion→Burning` 정상·Burning 공유·순환 DA | 정상 DAG 통과, 순환 실패, 공유 말단 허용 |
+| WFX-002 | Async/Functional | 최초 A 폭발, 하위 Burning/FX 미사전 로드 조건 | 장착 준비 단계에서 모두 해소, 타격 경로 동기 로드 0 |
+| WFX-003 | Lifecycle/PIE | 무기 교체 후 30초 장판 잔존 | 장판 및 화상/FX 정상, 마지막 이용자 종료 때 Lease 해제 |
+| WFX-004 | Automation | Weapon OnHitEffects에 OnEquip 넣기 | Validator 실패. EventEffects의 BeforeDamage는 통과 |
+| WFX-005 | Automation | `PerAttack` 성공/실패 고정 시드·3발 멀티샷 | 루트 Scope당 추첨 1회, 실패 후 재추첨 0 |
+| WFX-006 | Automation | 동일 EffectDA를 별도 Binding 두 개가 공유 | BindingId가 다르면 독립 확률 추첨 |
+| WFX-007 | Automation/Profiler | 폭발 범위 대상 1명→64명 | HitRequest는 N개, 큰 `AttackSpec.OnHitEffects` 값 복사는 대상마다 발생하지 않음 |
+| WFX-008 | Automation | E +30% Fire, 기존 +20%, H Normal/Boss | Fire Bonus 합계 +50%, H는 방어·저항 전 각각 ×3/×0.5 |
+| WFX-009 | Automation | 죽음과 풀 반환이 같은 피해 호출에서 일어남 | 결과 스냅샷은 이전 세대 참조, 사망·보상 1회, 이전 참조 재사용 0 |
+| WFX-010 | Functional | A 10% 폭발을 강제 발동 | 순간 SphereOverlap·넉백·FX 1회; 폭발 게임플레이 Actor 0; 폭발 피격만 Burning 검사 |
+| WFX-011 | Time-control Functional | B장판 정상 30초 수명 | t0 피해 0, t1 첫 공격, t30 30번째 후 종료, t31 공격 0 |
+| WFX-012 | Functional | 동일 대상에 B 장판 3개 동시 중첩 | 각 장판의 직접 피해 1회씩, 다른 장판과 대상 중복 제거 0 |
+| WFX-013 | Automation·RNG 강제 | 대상이 이미 Burning, 각 장판 틱의 확률 강제 성공 | 매 틱 `RefreshedExisting`, ExpireAt는 최신 성공 시점 + Duration, 활성 Burning 1개 |
+| WFX-014 | Automation·RNG 강제 | 활성 Burning에서 실패/성공 교차 | 실패 시 상태 수명 변화 없음, 성공 시 수명 갱신, `NextDotTickAt` 불변 |
+| WFX-015 | Automation | 20% 장판 두 개가 동일 대상/틱에 공격 | 정확히 **2회 독립 RNG 호출**; 성공 시 신규 DoT Timer 증식 0 |
+| WFX-016 | Automation | B 장판의 30% 생성 효과와 20% 화상 효과 | 각 위치에서 1회씩만 RNG, 화상 성공이 장판 추가 생성하지 않음 |
+| WFX-017 | Functional | Pet+Effect 3개 및 월드 48개 상한 도달 | 신규 장판 0개, 기존 장판 수명·피해 유지, 카운터 정상 |
+| WFX-018 | Lifecycle/Pooling | Actor·발사체 재사용 100회 | `AreaInstanceId`, Timer, Proc 캐시, TargetGeneration, FX·Lease 및 상한 슬롯 초기화 |
+| WFX-019 | Automation | CascadeDepth/Spec/HitBudget 중 하나 초과 | 추가 파생만 생략, 원본 피해·보상 정상, 로그에 초과 원인 기록 |
+| WFX-020 | Automation | D 8-Hop 단일 Chain Action | 깊이 4 안전값이 정상 8-Hop을 잘못 차단하지 않음 |
+| WFX-021 | Functional/PIE | B 화상 DoT와 AreaTick가 같은 프레임 실행 | 화상 Timer Reset 0, DoT 피해 중복·기아 0, AreaTick가 원본 무기 효과를 상속하지 않음 |
+| WFX-022 | Regression | 레거시 상태이상 0%/100%/중첩/면역·실피해 조건 | 기존 결과와 신규 결과의 의미 동일, 확률 이중 판정 0 |
+| WFX-023 | Unreal Insights | 1/10/48개 장판 및 10/30/64대상 | 활성 슬롯·Overlap/초·HitResolver 호출 수·GameThread 시간 측정. 최종 상한 조정 근거 제출 |
+
+**확률 테스트의 원칙:** 통계적 표본만으로 정확한 RNG 호출 횟수를 입증하지 않는다. 0%/100%·`FRandomStream` 고정 시드·테스트용 결정론적 RNG 주입/호출 횟수 계측을 병행한다. **이미 Burning인 대상에서도 실제 RNG 호출이 다시 발생했는지**를 반드시 별도로 검사한다. 개발용 `ForceProc`는 출시 빌드에서 비활성화한다.
+
+##### 19.2 최종 위험과 대응
+
+| 위험 | 발생 메커니즘 | 계획상 대응 | 남은 판단 |
+|---|---|---|---|
+| 첫 적중 시 히치 | 하위 soft 참조 미로드 | 전체 그래프 사전 로드·Hit 시 SyncLoad 금지 | 대상 플랫폼 메모리 예산 |
+| DA·Spec 가변 상태 혼재 | 멀티샷·풀링 중 Proc 상태 복제 | 별도 Root ProcState 공유, 성공/실패 캐시·정리 | 구현 클래스/맵 위치 |
+| Spec 배열 복사 폭증 | AoE 대상당 `TArray` 값 복사 | 공격 Spec은 한 번, 대상은 const 참조 | 측정 전 공유 불변 집합 도입 안 함 |
+| Trigger 위치 오류 | 배열/Trigger 이중 분류 | 배열별 허용 Trigger 검증 | 없음 |
+| E/H 배율 오류 | 스탯·치명타·방어 전후 경계 모호 | 단계별 파이프라인과 Golden Test | 현행 코드의 수식/계산 위치 대조 |
+| 장판 상한 초과·카운터 누수 | 풀·월드 종료 시 이중 반납/누락 | 예약 토큰+Generation 대조, 종료 1회 | 초기 상한 3/48 프로파일링 |
+| 장판 중첩 피해 급증 | 독립 장판 여러 개가 같은 적 타격 | **기획 의도대로 허용**하고 개수·대상 상한으로 관리 | 밸런스 테스트 |
+| 화상 갱신 시 DoT 기아 | 매 1초 재적용에서 NextTick 리셋 | `ExpireAt`만 갱신, DoT Timer 유지 | 기존 컴포넌트와의 충돌 여부 |
+| 화상 DoT 인스턴스 폭증 | 이미 화상인 적에 새 Timer/객체 누적 | 대상+Burning 태그 단일 상태, 신규/갱신 구분 | 다른 Pet의 기여 귀속 정책 확인 |
+| AoE와 무기 방식 부적합 | 근접·빔에 폭발 Binding 재사용 | **이번 개정에서 자동 차단하지 않음. 콘텐츠 검수로 관리** | 개선안 6 추후 별도 검토 |
+| 긴 수명 Root 예산 조기 소진 | 30초 장판을 원본 루트의 즉시 연쇄 예산에 누적 | 장판 매 틱 새 Cascade/Proc Scope | 없음 |
+
+##### 19.3 명확하게 이번 버전에서 미구현·보류할 것
+
+1. **개선안 6 전체:** AoE 중복 발동 정책 변경, 무기 공격 방식 허용 리스트, 호환성 검증, 전 무기 공통 `PerAttack` 강제.
+2. `ABaseWeapon::Attack()`이라는 단 하나의 신규 진입점 강제, 현행 `OnAttack()` 대규모 이름/흐름 교체.
+3. GAS·모든 효과 Actor화·범용 Effect Graph 에디터·불필요한 전역 Subsystem 신설.
+4. Spec의 무조건적 POD화/DA 포인터만 저장/모든 Binding을 C++ 공유 포인터로 바꾸는 성능 선행 최적화.
+5. 장판 병합·중첩 피해 상쇄·기존 장판 강제 교체·생성 직후 t=0 타격.
+6. 화상 재적용 성공 때마다 새 독립 DoT Timer 또는 무한 스택을 생성하는 정책.
+
+##### 19.4 문서가 확정하는 사실과 실제 구현 전 확인할 값
+
+**확정:** 동일 적중 효과 데이터 타입, 자식 공격의 자기 `OnHitEffects`, 모든 타격의 공통 AttackSpec/Resolver, 공격 방식과 효과의 분리, A Actor 없는 폭발, B Actor 장판/30초/1초 후 최초 공격/독립 중첩/화상 매 틱 새 추첨/성공 시 지속 시간 갱신/독립 Burning 무제한 인스턴스 금지, 개선안 6 보류.
+
+**권장 기본안:** 장판 Pet·Effect별 3개·월드 48개·틱 최대 대상 64, Cascade 깊이 4·파생 Spec 32·Hit 요청 128, 상한 도달 신규 장판 거부, E FireBonus 가산, 화상 DoT Timer 유지 및 마지막 성공 적용자에게 향후 DoT 귀속.
+
+**현재 코드에서 확인한 화상 처리** — UCombatStatusEffectComponent::TryApplyStatus는 활성 상태를 태그로 찾고 신규 레코드에서만 NextDamageAt을 초기화한다. 갱신 성공 시 Source와 ExpiresAt을 갱신한다. ProcessDueEffects는 만료와 주기 피해의 다음 예정 시각을 사용한다. 새 Binding 경유 시 같은 프레임 처리와 다른 Pet의 갱신 후 실제 처치 보상은 M02 검증 대상이다.
+
+**추가 확인 대상** — M02에서 운영 DA 저장값·실제 발동 조건·DoT 귀속을 대조한다. M03에서 장판 20% 기획값과 신규 데이터, 반경·Niagara/Sound ID·월드 슬롯 소유권, 대표 적·Pet 수와 목표 하드웨어 부하를 확인한다. H/E 실무기의 피해 보정과 수신 측 방어·저항·치명타 계산 순서는 해당 실무기 사례에서 확인한다.
+
+##### 19.5 최종 인수 조건
+
+1. **기획 정합성:** 본문의 데이터 필드·배열·확률 정책·타이밍·흐름도 간 상충하는 규칙이 없음. 개선안 6을 어느 장에서도 신규 필수 구현으로 요구하지 않음.
+2. **데이터·코드 계약:** Weapon DA/Effect DA 모두 `TArray<FWeaponEffectBinding> OnHitEffects`를 사용하고 모든 피격이 `FCombatAttackSpec → FCombatHitResolver → FCombatHitResult → EffectExecutor`를 통과함. 피격 Actor는 무기별 효과 DA를 해석하지 않음.
+3. **안정성:** 순환/누락 참조 검증, 장착 준비 전체 프리로드, 진행 중 Asset Lease, 실패/풀 세대/사망 결과 캡처, Cascade 및 장판 상한 포함.
+4. **사례별 인수:** P07의 A는 단일 적 발사체 → 10% 즉시 폭발 → 폭발 적중 화상 → 종료, B는 30% 장판 → t=1..30 독립 타격 → 매 틱 20% 화상 판정 → 동일 DoT 주기 유지 → 회수로 확인한다. H의 Normal ×3/Boss ×0.5는 방어 전 배율의 실무기 검증 항목이다. E의 장착 Fire +30%와 Fire 시너지 5/Pet Fire 특화 조건에 따른 “불의 화신” 교체·복원은 P08 사례 E에서 인수한다.
+5. **마이그레이션 실행성:** M00 기준선→M01 계약·안정성→M02 상태이상 이관→M03 A/B 사례→M04 레거시 제거의 각 검증 Gate와 복구 지점이 명시되고 해당 테스트가 실제 구현 완료 후 통과함.
+
+**현재 판정** — P07은 IN_PROGRESS다. M01-C까지 구현·자동화한 범위와 실제 PIE 증거는 §18 및 §11에 기록했다. 다음 작업은 M02이며 운영 DA 이전, M03 실제 폭발·장판, M04 레거시 제거·패키징의 인수는 남아 있다.
+
+### P08 — AI 고유 액티브·무기 및 시너지 교체
+
+**목적·상태** — Pet당 고유 스킬 한 슬롯, AI 자동 사용, 안정 쿨타임·취소. 기능, 선행 P06 및 P07 공통 효과 계약, NOT_STARTED.
+
+**기존 → 목표** — 기본타와 별도인 스킬 정의를 Pet DA에 두고, BT가 적·아군 적합성을 판단하며 Combat이 시전 결정·실행한다. 기존 Fire/Poison 단계와 E 무기 후보를 같은 resolver에서 평가한다. 스킬을 변경해도 활성 슬롯 `ReadyAt`을 유지한다.
 
 | 작업 | 파일/애셋 | 수정 대상 | 작업 내용 | 이유 |
 |---|---|---|---|---|
 | ADD | `S/Data/PetActiveSkillDataAsset.h` | `UPetActiveSkillDataAsset` | 피해/회복/버프/상태 스킬 데이터와 순수 검증 | Pet 고유 정의 재사용 |
-| MODIFY | `S/Data/PetBaseDataAsset.h`, `S/Data/PetSynergyDataAsset.h`, `S/Component/PetItemComponent.{h,cpp}` | `DefaultActiveSkill`, 원본 자격, 승자 override/Pet trait | 유효 스킬 결정, 강화·교체 해제 | 업그레이드와 복구 |
+| MODIFY | `S/Data/PetBaseDataAsset.h`, `S/Data/PetSynergyDataAsset.h`, `S/Component/PetItemComponent.{h,cpp}` | `DefaultActiveSkill`, SpecialtyElementTag, 원본 자격, 승자 override/Pet trait | 유효 스킬 결정, 강화·교체 해제 | 업그레이드와 복구 |
+| MODIFY | `S/Component/PetItemComponent.{h,cpp}`, `S/Component/PetStatComponent.{h,cpp}` | E의 EventEffects와 장착 무기 InstanceId Source | 화염 보너스 등록·회수와 스킬 후보 재평가 | 장착 수명과 스킬 슬롯을 연결 |
 | MODIFY | `S/Character/Pet/PetCompanionCharacter.{h,cpp}`, `S/Component/PetCombatComponent.{h,cpp}` | 초기 정의, `CanUseActiveSkill`, `TryUseActiveSkill`, cast/cooldown/취소 및 알림 | 실행 책임·세대·Downed·전술 guard | AI 중복 실행 방지 |
 | ADD | `S/AI/Pet/BTService_PetActiveSkill.{h,cpp}` | `TickNode`, 아군/적 후보 평가 | 사용 기회와 후보만 선택 | BT 선택과 실행 분리 |
 | MODIFY | `/Game/AI/Pet/BT_Pet`, `/Game/Data/Pets/DA_Pet_Test_01`, `DA_Pet_Test_02` | root service·기본 스킬 참조 | 자동 평가 및 초기 콘텐츠 | 두 Pet의 차이 확인 |
@@ -801,7 +2195,7 @@ UE-MCP로 두 변경의 dry run, 8개 패키지 지정 저장, DA 속성·DT 16�
 
 **C++ 명세** — 신규 `UDataAsset`의 `UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)`에 `FName SkillId`, 실행 enum(DirectDamage/AreaDamage/AreaHeal/AreaBuff), 범위/반경 cm, `float CastSeconds`, `CooldownSeconds`, magnitude, single Element, 상태/버프 payload, 아군 HP threshold. 기본 skill은 Pet DA의 nullable soft reference. 예시별 유형으로 단일 적 Fireball, 범위 전격, 범위 아군 회복 및 버프, 범위 독 피해/상태. Lightning 예시는 피해 baseline Normal과 VFX로 표현하거나 신규 Lightning 저항 속성 확장 승인 뒤 사용한다. 시너지 DA는 조건 `PetRowName`/기본 SkillId, 대체 soft reference 또는 승인 필드 강화(사거리·배율), `SupportTargetPolicy` 등 Pet 고유 특성 override. 후보 판단은 활성 티어/선순위. 준비된 대상 스킬 DA를 `UPROPERTY(Transient)`로 소유. 로드 실패의 안전 기본은 정상 기존 skill; 결과가 늦으면 cast 중 snapshot을 보존한다.
 
-Combat public native `bool CanUseActiveSkill(const FCombatTargetRef& Target) const`, `bool TryUseActiveSkill(const FCombatTargetRef& Target)`, `void CancelActiveSkill()`, `float GetActiveSkillCooldownRemaining() const`. private `double ActiveSkillReadyAt=0.0`, `FTimerHandle ActiveSkillCastTimer`, `uint32 ActiveSkillCastGeneration=0`, cast 중 strong definition 및 value payload. `OnActiveSkillChanged(FName)`, `OnActiveSkillCastChanged(FName,bool)`. Try 시작 시 cooldown/준비/Alive/전술/범위/적·아군 검사 후 cast를 승인하고 ReadyAt 설정. 성공 cast 완료 직전 대상·대상 세대·전술 다시 검사. 취소/시너지 변경 후 ReadyAt 보존. 시전 중 기본 타이머 발사를 멈추고 끝나면 같은 조건 검증 후 재개. 지원 스킬은 Manager 소유의 Alive 아군을 우선 사용하고 Player 회복 계약이 없으면 Pet만 지원한다. AoE 제한·PC/Pet 팀·사거리·HP 검증은 Combat에서 반복. Pet 특성의 선택 입력을 support evaluator에 반영한다. 공격 스킬과 DoT는 P03/P05 직접 경로. 새 모듈 없음.
+Combat public native `bool CanUseActiveSkill(const FCombatTargetRef& Target) const`, `bool TryUseActiveSkill(const FCombatTargetRef& Target)`, `void CancelActiveSkill()`, `float GetActiveSkillCooldownRemaining() const`. private `double ActiveSkillReadyAt=0.0`, `FTimerHandle ActiveSkillCastTimer`, `uint32 ActiveSkillCastGeneration=0`, cast 중 strong definition 및 value payload. `OnActiveSkillChanged(FName)`, `OnActiveSkillCastChanged(FName,bool)`. Try 시작 시 cooldown/준비/Alive/전술/범위/적·아군 검사 후 cast를 승인하고 ReadyAt 설정. 성공 cast 완료 직전 대상·대상 세대·전술 다시 검사. 취소/시너지 변경 후 ReadyAt 보존. 시전 중 기본 타이머 발사를 멈추고 끝나면 같은 조건 검증 후 재개. 지원 스킬은 Manager 소유의 Alive 아군을 우선 사용하고 Player 회복 계약이 없으면 Pet만 지원한다. AoE 제한·PC/Pet 팀·사거리·HP 검증은 Combat에서 반복. Pet 특성의 선택 입력을 support evaluator에 반영한다. 신규 공격 스킬의 피격은 P07 공통 계약을 사용한다. DoT는 P05의 피해·수명 규칙을 재사용하고 적중 효과 목록을 비운다. 새 모듈 없음.
 
 **에디터 명세** — BT의 root 기존 Radar 다음에 전용 Service를 배치하고 간격/필수 키를 읽어 설정. 읽기 분석은 UE-MCP로 가능, Behavior Tree Editor 수동 연결·저장. DA 참조는 임의 추정 없이 실제 이름/필드를 Change Plan으로 승인. Skill Cast 시각 동기화는 P11. 클립이 없어도 C++ timing으로 P08 검증.
 
@@ -810,10 +2204,52 @@ Combat public native `bool CanUseActiveSkill(const FCombatTargetRef& Target) con
 | 목적 | 환경·사전 조건 | 절차 | 기대·실패 판정 |
 |---|---|---|---|
 | AI 자동 사용 | Editor Build, BT 저장 readback, PIE, 적/아군 fixture | 사거리 밖/안, 쿨다운, 체력 부족·가득, 기본타 중 시전 | 유효 상황에서만 자동 사용 1회. 기본타 타이머, heal/buff/area 팀 보호. |
-| 시너지 교체 | 자동화 + PIE, Fire 4/5/10 및 Poison 5 힐 Pet | cast 또는 cooldown 도중 tier 승강, 원본 아닌 Pet 비교 | 구성 결정표와 일치, 진행 cast snapshot 유지, ReadyAt 동일·권한 있는 스킬만 교체. |
+| 시너지·무기 교체 | 자동화 + PIE, Fire 4/5/10, Poison 5 힐 Pet, E 장착 Pet | 시전·쿨타임 중 tier 승강, E 장착·해제, Fire 특화 여부, 복수 override 후보 비교 | 유효 후보 한 개 선택과 해제 복원, 장착 Source만 회수, 진행 cast snapshot 및 ReadyAt 보존. |
 | 취소 및 수명 | PIE, cast 중 Downed/제거/타깃 반환, 정상 재시전 | 각 사건 뒤 원래 실행 시간 경과 | 구 피해/회복/버프 없음, 새 활성 대상/쿨다운 일관. |
 
 **위험·복구** — BT 서비스 순서 또는 실패 시 기본타 동작을 관측한다. P08 클래스·asset refs·BT Service 한 덩어리 복구, P05/P06 smoke. **완료** — 자동 사용과 교체·취소·쿨타임·기존 AI 회귀가 검증됨.
+
+#### P08 사례 E
+
+**E의 두 효과는 서로 다른 실행 규칙**이다.
+
+1. 상시 패시브: E 장착 성공 시 `FireDamageBonus`에 `Additive +0.30` 수정자를 **E 무기 InstanceId를 SourceId로** 등록한다. 교체·해제 시 정확히 같은 Source만 제거한다.
+2. 조건부 스킬: `Fire` 시너지 **5개 이상**이고 `UPetBaseDataAsset.SpecialtyElementTag == Combat.Element.Fire`인 경우, P08의 `EffectiveActiveSkill` 후보로 `DA_Skill_FireIncarnate`를 선택한다.
+3. 시너지 5→4, Fire 특화 아닌 Pet, E 해제 시 기본 스킬 또는 다른 상위 우선순위 스킬로 복원한다.
+4. `UPetSynergyDataAsset`의 `RequiredTagCounts` 평가를 **재사용**하고 `OnSynergyChanged`에 반응한다. 단, 단순 활성 시너지 단계 5와 실제 태그 보유 수 5를 혼동하지 않는다. Fire count 정책은 `Item.Synergy.FireSet` 태그를 기준으로 명시하며 `bCountEquippedWeapon` 여부를 확정한다.
+5. 기존 `GetDominantElementTag()`는 소유 아이템에서 가장 많은 속성을 계산하므로 **Pet 고정 특화 속성을 뜻하지 않는다**. 별도 `SpecialtyElementTag`가 필요하다.
+6. P08의 액티브 슬롯은 원본 Pet 스킬 + 현재 적용 가능한 override 후보 중 **우선순위가 높은 하나**를 결정한다. 시너지/무기 효과가 같은 스킬을 동시에 교체하려 할 때 이중 덮어쓰기를 방지한다. 기존 시전은 스냅샷대로, 쿨다운 `ReadyAt`은 교체 후에도 유지한다.
+
+`FireDamageBonus +0.30`을 기존 화염 보너스에 가산해 **보너스 30%p를 추가**하는 것이 v5 권장 기본안이다. 기존 보너스가 20%라면 총 보너스가 50%가 된다. 만약 디자인 의도가 *최종 화염 피해 자체를 1.3배*로 만드는 것이라면 별도의 `FinalFireDamageMultiplier` 계산 단계를 정의해야 하며 결과가 다르다.
+
+**v5 연동** — E의 화염 보너스는 공격 생성 시 스탯 스냅샷에 반영한다. 가산 30%p는 v5 권장 기본안이다. 현행 Fire 보너스 수식은 M00에서 대조한다. H의 배율은 공격자 속성 보너스와 치명타 뒤, 대상 방어·저항 전에 적용한다. E의 패시브 등록·회수와 스킬 재평가를 분리하고, 스킬 후보가 바뀌어도 이미 생성된 시전 스냅샷과 슬롯의 ReadyAt은 보존한다.
+
+#### E무기 장착·시너지·스킬 변경 흐름
+
+```mermaid
+flowchart TD
+    A["DT_Weapon_E → DA_Weapon_E"] --> B["PetItemComponent 장착 확정"]
+    A --> C["EventEffects: StatBonus + SkillOverride"]
+    C --> B
+    B --> D["OnEquip: FireDamageBonus +0.30 등록"]
+    D --> E["PetStatComponent / SourceId 저장"]
+    B --> F["현재 시너지·Pet 특화 재평가"]
+    F --> G{"Fire 시너지 ≥5?"}
+    G -- "아니요" --> L["기본 또는 다른 우선순위 스킬 유지"]
+    G -- "예" --> H{"Pet 고정 특화 = Fire?"}
+    H -- "아니요" --> L
+    H -- "예" --> I["SkillOverride 후보: 불의 화신"]
+    I --> J["P08 Skill Resolver 우선순위 확정"]
+    J --> K["EffectiveActiveSkill 변경 / 쿨타임 유지"]
+    L --> N["OnSynergyChanged 때 재평가"]
+    K --> N
+    N --> F
+    B --> O["OnUnequip"]
+    O --> P["SourceId 보너스 제거 · override 회수"]
+    P --> Q["기본 스탯·유효 스킬 복원"]
+```
+
+> E의 `EventEffects` 항목도 `FWeaponEffectBinding`과 `UWeaponEffectDataAsset`을 재사용하지만, 장착/시너지 이벤트는 **적중이 아니다**. 따라서 `FCombatAttackSpec.OnHitEffects`를 검사하거나 파생 공격을 생성하지 않는다. H의 `BeforeDamage`도 `EventEffects`로 처리한다.
 
 ### P09 — 개별·전체 전술
 
@@ -917,10 +2353,10 @@ Combat public native `bool CanUseActiveSkill(const FCombatTargetRef& Target) con
 
 ## 8. 테스트 및 회귀 검증 계획
 
-- **자동화** — P02 Stat/소스/실패 원자성, P03 저항/활성 세대, P05 스택/만료, P06 tier diff, P07 deterministic random/한도, P08 슬롯 쿨다운, P09 명령 우선순위를 고정 입력으로 검증한다. `S/Tests/` 아래 신규 테스트는 해당 단계 Change Plan에 파일별 승인. P01 수명 자동화와 P02 계약 자동화를 추가·실행하며 단계별 결과는 해당 절에 기록한다.
+- **자동화** — P02 Stat/소스/실패 원자성, P03 저항/활성 세대, P05 스택/만료, P06 tier diff, P07/P08 v5 QA(WFX-001~023)의 참조 검증·프리로드·Lease, 고정 시드·RNG 호출 수, 피해/보상·풀 세대, 장판 타이밍·독립 중첩·화상 갱신·안전 예산, P08 E 보너스/스킬 복원·슬롯 쿨다운, P09 명령 우선순위를 고정 입력으로 검증한다. `S/Tests/` 아래 신규 테스트는 해당 단계 Change Plan에 파일별 승인. P01 수명 자동화와 P02 계약 자동화를 추가·실행하며 단계별 결과는 해당 절에 기록한다.
 - **PIE/기능 회귀** — P00 기준선과 동일한 MainLobby→PetTest에서 두 종 및 동일 종 두 Actor, Guard가 필요한 장애물/NavMesh, 유효/무효 일반 Actor, Enemy pooled wave를 사용. 개별 UI 검증과 실제 전투 상호작용을 구분. 각 레벨업/상점 지급의 선택·Gold·Stat과 동일 적의 보상 이벤트 수를 기록한다.
 - **진입점 보호** — C++ 컴파일·UHT 결과, 각 수정 WBP/AnimBP의 Editor compile과 저장/재열기, BT/BB의 키 타입/관찰/Abort, 실제 UI 입력/포커스/PIE를 각각 기록한다. 테스트하지 않은 범위를 장부에서 표시하고 실패나 미검증으로 남은 필수 조건은 COMPLETED 불가.
-- **성능** — P00의 설정과 구간을 동일하게 맞추고 P11에서 BT 서비스/Navigation 요청, 활성 발사체/풀/타이머/상태, 게임 스레드 및 반복 종료 후 잔류를 수집한다. 프레임 기준·하드웨어·표본 수와 승인 허용치를 같이 기록하며 측정 전에는 개선 수치를 주장하지 않는다. P05에서 이관된 실제 맵 PIE에서는 다수 대상에 상태이상을 동시·분산 적용하고 프레임당 타이머 콜백·피해 호출 횟수와 게임 스레드 시간을 비교한다.
+- **성능** — P07의 WFX-023에서 장판 1/10/48개와 대상 10/30/64명 부하를 비교한다. P11에서는 P00의 설정과 구간을 동일하게 맞추고 BT 서비스/Navigation 요청, 활성 발사체/풀/타이머/상태, 게임 스레드 및 반복 종료 후 잔류를 수집한다. 프레임 기준·하드웨어·표본 수와 승인 허용치를 같이 기록하며 측정 전에는 개선 수치를 주장하지 않는다. P05에서 이관된 실제 맵 PIE에서는 다수 대상에 상태이상을 동시·분산 적용하고 프레임당 타이머 콜백·피해 호출 횟수와 게임 스레드 시간을 비교한다.
 
 ## 9. Codex + UE-MCP 작업 규칙
 
@@ -937,10 +2373,10 @@ Combat public native `bool CanUseActiveSkill(const FCombatTargetRef& Target) con
 |---|---|---|
 | P00 | 첫 Radar tick의 순서, Prod/배치 Pet의 Owner 공급, active NavMesh, 실제 Projectile/Pet/Enemy 충돌 응답 | PIE debugger·BP CDO/Components·BT Runtime Debugger. 실제 셋업을 기준선에 기록. |
 | P02 | Override 우선키 및 과거 단위 값, 교체 무기 인벤토리 반환 여부, 실패 UX, 보상 풀 확대 | 기존 Item GUID 소비자를 재조회. 기본안은 교체 무기 소유 종료, 실패 원상 유지, 보상 풀 그대로. 사용자 승인. |
-| P03/P04 | 기존 Lightning/Wind 상품의 Normal 기본 적응, 속성 보너스의 10~50 단위, 환경 kill 보상, 방어 곡선 및 다운 후 in-flight 공격 | 데이터 표본과 피해 fixture 비교. 기본안은 이미 발사된 피해 유지, Downed/제거 후 신규 실행·proc 금지. 초기 Poison/Bleed 상품 추가 및 적 타깃 우선권 승인. |
+| P03/P04 | 기존 Lightning/Wind 상품의 Normal 기본 적응, 속성 보너스의 10~50 단위, 환경 kill 보상, 방어 곡선 및 다운 후 in-flight 공격 | 데이터 표본과 피해 fixture 비교. 기본안은 이미 발사된 피해 유지, Downed/제거 후 신규 기본 공격 금지. 이미 생성된 공격 스펙의 후속 효과와 장판 수명은 P07 계약을 적용. 초기 Poison/Bleed 상품 추가 및 적 타깃 우선권 승인. |
 | P04 | 부활 규칙 | 명시적 추후 설계. 이번 단계는 Downed 유지 계약·테스트. |
 | P05/P06 | Burning/Wet/Frostbite/Poisoned/Bleeding 실수치·기간·중첩·원천 공유, 시험용 +999와 실전 tier 충돌 | fixture 검증 후 콘텐츠 값 승인. Wet 연쇄 반응 등 구체 기능은 새 설계 승인. |
-| P07/P08 | 확률·대상 수 상한, 실제 스킬 배치·data 우선순위, 스킬 취소 시 쿨타임 소비, Player 회복·버프 여부 | 솔로 플레이와 다중 Pet fixture에서 비교. Fire/Poison 예시 및 슬롯 보존은 요구사항에 포함. |
+| P07/P08 | A/B 반경 또는 지름, A 폭발 화상 확률, 효과별 피해·대상 수, C 면역, F 획득·Downed, G 스택·낙뢰, E Fire 보너스 연산·장착 무기 태그 집계·스킬 우선순위, Player 회복·버프, 화상 재적용 피해 귀속, 리소스 및 성능 한도 | B의 생성 30%·화상 20%와 1~30초 공격·독립 중첩·화상 갱신은 설계 계약으로 둔다. A 화상 20%는 설명용 예시다. 장판 3/48과 안전 예산 4/32/128/64는 권장 초기값이며 M00 기준선·부하 테스트로 조정한다. 구현 위치·공식·애셋 실값은 M00에서 확인한다. |
 | P09/P10 | 추적 거리, Guard 경계/부분 경로, Recall 허용 오차 및 pending 중 명령 정책, Focus 대상 유실 기본 상태, UI 명령 입력/표시 | 제안 계약으로 단계 계획 제출. Guard/Focus/Recall의 확정 의미 유지. |
 | P11 | Skeleton socket(지원 범위), 승인 Cast 클립과 AnimBP/Montage 패키지명, 패키징 참조·성능 허용치 | Skeleton/AnimBP Editor, cook smoke, 기준선 비교. 이름 후보가 승인되기 전 기존 자산으로 인용 금지. |
 | 전 단계 | 라이브 Bridge의 writer schemas, Blueprint 실제 컴파일/PIE, Native Toolset 재확인 | 관련 단계에서 조회와 실행 구분. `blueprint(read_node_property)`는 BT 입력에 “Blueprint not found”였고 BT의 일부 노드 속성은 소유 객체 조회로 확인. 남은 상세는 BT Editor에서 확인. |
@@ -975,3 +2411,14 @@ Combat public native `bool CanUseActiveSkill(const FCombatTargetRef& Target) con
 | 2026-11-30 KST | P06 코드·자동화 검증 및 PetTest 기준선 | PetItemComponent.h/.cpp, PetStatComponent.h/.cpp, PetCombatComponent.h/.cpp, PetSynergyDataAsset.h, PetSynergyTests.cpp, PetSystemRework.md | UE 5.8.4 UHT·UBT·링크와 최종 BornToEndure.Pet 자동화 10/10 통과, 테스트 오류 0. 4→5→10→9→4, Defense 100↔1099, 준비 무기 회수·재시도, Source 격리·정리 로그 확인. PetTest PIE에서 두 Pet의 DA 비동기 로드와 기존 조건 불충족, 종료 정리 확인. Fire 에셋 재조회에서 조건 Combat.Element.Fire ×1, Defense +999, bCountEquippedWeapon=false. 조건 변경 승인 및 저장·재조회, 실제 맵 활성·원복·ImGui 확인 대기. P06 IN_PROGRESS. |
 | 2026-11-30 KST | P06 테스트용 시너지 데이터 적용·검증 | DA_Synergy_P06_Fire_02·Fire_04·Ice_02·Ice_04·Wind_02·Wind_04·FireIce_02, DT_StatItem, PetSystemRework.md | UE-MCP dry run, DA 7개 및 DT 12셀 저장·재조회, 16행의 태그 외 필드 보존, PetSynergy 등록 8개 확인. 저장값으로 세 계열 승강·교차 조건 대조. PetTest PIE 두 Pet 로드·시작 무기 미발동·종료 확인. 기존 격리 P06 자동화 1/1 통과. UE-MCP 지급 인수의 리플렉션 제약으로 실제 아이템 투입 후의 승강·효과는 PIE 미실행. 기존 Fire DA 보존. P06 IN_PROGRESS. |
 | 2026-11-30 KST | P06 사용자 수동 검증·완료 | PetSystemRework.md | 사용자 테스트에서 시너지 적용 및 추가·제거에 따른 스탯 변화 정상 확인. 기존 빌드·자동화·에셋 저장값 검증과 합산하여 COMPLETED. 이번 갱신은 문서만 변경. |
+| 2026-11-30 KST | P07/P08 계획 개편안 통합 | PetSystemRework.md | 공통 피격·효과 스냅샷, 상태이상 M00~M04 이전, A~H 사례, E 스킬 교체 및 검증 기준 반영. P07/P08 NOT_STARTED. 구현·에셋 변경·빌드·PIE 미실행. |
+| 2026-11-30 KST | P07/P08 v5 기획 기준선 통합 | PetSystemRework.md | 확률 소유권·참조 그래프/Lease·피해 순서·장판/화상 계약·M00~M04·WFX-001~023 반영. P07/P08 NOT_STARTED. 구현·에셋 변경·빌드·PIE 미실행. |
+| 2026-11-30 KST | [P07][M00] 착수 승인 | PetSystemRework.md | RunId=20261130_220306_KST_7c7b6a5. 동일 활성 세대의 사망 처리에서 처치 확정, 비동기 리소스 준비 → 완료 시 요청·대상 재검증 → 기존 동기 커밋을 M01 설계 계약으로 승인. P07 IN_PROGRESS. |
+| 2026-11-30 KST | [P07][M00] 기준선 부분 검증 | PetSystemRework.md | RunId=20261130_220306_KST_7c7b6a5. 기존 UE 5.8.4 UBT 성공 기록·DA 5종 조회, 신규 BornToEndure.Pet 자동화 10/10 통과. PetTest 로그에서 직격 21, 화상 생성/갱신/DoT 2/1/6, 처치 보상 7, 시작 무기 2, 스탯 지급 2, Ice 상점 구매 1 확인. 사용자 Escape로 Computer Use 중단. 화상 자연 만료·레벨업 보상 지급·최종 PIE 종료/패키지 상태 미확인. M00 Gate 미충족, P07 IN_PROGRESS. 로그 3종은 승인한 CreatorTemp P07/M00의 RunId 폴더. |
+| 2026-11-30 KST | [P07][M00] 기준선 기록 마감 | PetSystemRework.md | RunId=20261130_220306_KST_7c7b6a5. 회전된 원본 로그에서 마지막 PIE 종료, Pet 무기·타이머·대상 잔류 0, 추가 상점 구매 3건 확인. 상점 구매 누계 4건, 비용 합계 160, 마지막 잔액 395. 재접속한 PetTest는 PIE 비활성·미저장 패키지 0. 종료 직후 패키지, 같은 커밋의 PIE 화상 자연 만료·레벨업 보상 지급, 대표 부하·목표 하드웨어는 미확인. M00 Gate 통과 보류, P07 IN_PROGRESS. |
+| 2026-11-30 KST | [P07][M01] A 공통 피격·결과 기록 구현 | CombatDamageEvent.h/.cpp, CombatHitResolver.h/.cpp, BaseEnemyCharacter.h/.cpp, BaseProjectile.cpp, PetDamageTests.cpp, PetSystemRework.md | RunId=20261130_222209_KST_7c7b6a5. M00 잔여 검증 이관 승인 반영. 기존 가상 TakeDamage 1회, 콜백 전 실피해 기록·동일 세대 사망 확정 후 처치 기록·기존 보상 유지. UE 5.8.4 UHT/UBT/링크 성공, Pet 자동화 11/11과 M00 동일 초기 진단 10개 확인. Computer Use 없이 UE-MCP PetTest PIE에서 Pet_01 시작 무기·등록·종료 정리와 미저장 패키지 0 확인. 웨이브 미시작으로 PetTest 전투 미실행, 피격 콜백 내 세대 교체 직접 재현 미실행. M01-B·C와 전체 M01 Gate 대기. |
+| 2026-11-30 KST | [P07][M01] B1 공격 식별자와 스펙 분리 | CombatTypes.h, PetCombatComponent.cpp, BaseProjectile.cpp, CombatHitResolver.h/.cpp, FireWeapon.cpp, PetDamageTests.cpp, PetSystemRework.md | RunId=20261130_233803_KST_7c7b6a5. 기본 공격 Root·Proc·Cascade, 발사체 Instance, 대상별 AttackId를 분리하고 발사체 충돌 시 스펙을 로컬에 보존. UE 5.8.4 UHT/UBT/링크 및 최종 Pet 자동화 11/11 통과. 같은 루트·같은 적의 두 타격은 각각 29.70 적용, Instance·AttackId는 서로 다름. 이전 M01-A와 동일한 DT 초기화 진단 10개. Computer Use 없이 UE-MCP PetTest에서 Fire 시작 무기, Pet 등록·종료 정리·미저장 패키지 0 확인. PetTest 전투와 피해 콜백 중 재활성화 직접 재현은 미실행. M01-B2 및 C 별도 계획 승인 대기. |
+| 2026-12-01 KST | [P07][M01] B2 공통 효과 실행·확률·파생 예산 | WeaponEffectTypes.h, WeaponEffectDataAsset.h/.cpp, PetWeaponItemDataAsset.h/.cpp, CombatTypes.h, CombatDamageEvent.h, CombatCascadeBudget.h/.cpp, RootAttackRuntimeState.h/.cpp, WeaponEffectExecutor.h/.cpp, CombatHitResolver.h/.cpp, BaseEnemyCharacter.h/.cpp, BaseProjectile.cpp, WeaponEffectTests.cpp, PetSystemRework.md | RunId=20261130_235923_KST_7c7b6a5. UE 5.8.4 Editor 빌드·링크 및 Pet 자동화 14/14 통과. 스냅샷 220 → 배율 적용 660 → Fire 저항 후 495, 면역 0, 동일 세대 처치 확정, 상태 단일 추첨, 성공·실패 캐시, 파생 한도와 공유 말단·순환 검증. 기존 DT 초기화 진단 10개 동일. Computer Use 없이 PetTest PIE 등록 1, Fire 시작 무기 지급, 종료 잔류 및 미저장 패키지 0 확인. PIE 실전 전투 미실행. 실제 무기 스냅샷·비동기 장착 준비·Lease는 M01-C, 운영 DA와 Burning 동작은 M02. |
+| 2026-12-01 KST | [P07][M01] C1~C3 준비·지급·공격 연결 | WeaponEffectAssetPreloader.h/.cpp, WeaponEffectDataAsset.h/.cpp, PetItemComponent.h/.cpp, PetManagerComponent.h/.cpp, PetCompanionCharacter.h/.cpp, PlayerCharacter.cpp, DefaultPlayerController.h/.cpp, LevelUpRewardWidget.h/.cpp, PetAddAndRemoveDebugActor.cpp, PetItemDebugActor.cpp, PetCombatComponent.h/.cpp, BaseWeapon.h/.cpp, CombatTypes.h, BaseProjectile.h/.cpp, RootAttackRuntimeState.h/.cpp, WeaponEffectExecutor.cpp, WeaponEffectTests.cpp, PetSystemRework.md | RunId=20261201_005112_KST_7c7b6a5. UE 5.8.4 Editor UHT/UBT/링크, BornToEndure.Pet 17/17, 기존 DT 진단 10개 동일. 디스크 하위 DA 콜드 로드, 시작 Pet 비동기 등록, 이전 요청 및 제거된 Pet의 지급 차단, 실패 골드 복구·성공 통지 1회 확인. 무기 교체 후 실제 공격 스냅샷의 두 탄이 각각 66 피해, Wet 적용, 마지막 Lease 해제 및 무기 인스턴스 쿨다운 독립 확인. Computer Use 없이 UE-MCP PetTest에서 호환 스폰 등록 1, Fire 시작 무기, 종료 잔류 및 미저장 패키지 0 확인. PIE 상점·레벨업·실전 전투는 미실행. 운영 DA 이전/Burning은 M02, 폭발·장판 Gate는 M03. |
+| 2026-12-01 KST | [P07][M00][M01][M02][M03][M04] 기획서 재점검 | PetSystemRework.md | [M00] 기록 마감·Gate 보류 근거는 CreatorTemp/BornToEndure/P07/M00/20261130_220306_KST_7c7b6a5/P07_M00_Baseline.log. [M01] 17/17 및 PIE 범위는 같은 P07 로그 루트의 M01/20261201_005112_KST_7c7b6a5/P07_M01_Validation.log. [M02] Fire 선행 이전·화상 주기와 보상 귀속, [M03] A/B 개별 인수, [M04] 참조 전수 검사·제거 후 회귀 순서를 명시했다. 이번 변경은 문서이며 신규 빌드·PIE는 미실행. |
+| 2026-12-01 KST | [P07][M02] 다른 PC 재개 기준 작성 | PetSystemRework.md | 마지막 완료 M01-C3, 다음 M02-1. 운영 DA 이전 미착수. §18에 M02-1~4별 완료 증거, 소스 인계·검증 로그 위치·시험 이름·잔여 PIE를 기록했다. |
