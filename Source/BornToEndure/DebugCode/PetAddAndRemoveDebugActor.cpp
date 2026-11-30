@@ -119,23 +119,19 @@ void APetAddAndRemoveDebugActor::RenderImGui()
 	// Load only on an explicit click, after the table iteration and ImGui stacks end.
 	if (!RequestedAsset.IsNull() && RequestedManager.IsValid())
 	{
-		if (!IsValid(RequestedAsset.LoadSynchronous()))
-		{
-			LastResult = TEXT("Pet DataAsset 로드 실패: 에셋 경로를 확인하세요.");
-			return;
-		}
 		UPetManagerComponent* Manager = RequestedManager.Get();
-		AActor* ManagerOwner = IsValid(Manager) ? Manager->GetOwner() : nullptr;
-		if (!IsValid(ManagerOwner) || ManagerOwner->IsActorBeingDestroyed() || !IsValid(Manager->GetWorld())
-			|| !IsValid(Manager->DefaultPetClass.Get())) return;
-		const int32 PreviousCount = Manager->GetPetCount();
-		Manager->SpawnAndAddPet(RequestedRowName, RequestedAsset);
-		// The current production implementation returns nullptr even after adding a pet.
-		if (RequestedManager.IsValid() && IsValid(this) && !IsActorBeingDestroyed())
-		{
-			LastResult = RequestedManager->GetPetCount() > PreviousCount
-				? TEXT("보유 펫 수 증가를 확인했습니다.") : TEXT("추가 후 보유 펫 수 증가를 확인하지 못했습니다.");
-		}
+		const TWeakObjectPtr<APetAddAndRemoveDebugActor> WeakThis(this);
+		const FGuid RequestId = Manager->RequestSpawnAndAddPet(RequestedRowName, RequestedAsset,
+			[WeakThis](FGuid Id, APetCompanionCharacter* Pet)
+			{
+				if (APetAddAndRemoveDebugActor* Debug = WeakThis.Get(); Debug && !Debug->IsActorBeingDestroyed())
+				{
+					Debug->LastResult = IsValid(Pet) ? TEXT("Pet 등록 성공") : TEXT("Pet 등록 실패");
+					UE_LOG(LogTemp, Display, TEXT("[APetAddAndRemoveDebugActor] [P07][M01][C2] Pet 요청 완료 요청=%s 성공=%d"),
+						*Id.ToString(), IsValid(Pet));
+				}
+			});
+		LastResult = RequestId.IsValid() ? TEXT("Pet 리소스 준비 중") : TEXT("Pet 추가 요청 거부");
 	}
 }
 #endif

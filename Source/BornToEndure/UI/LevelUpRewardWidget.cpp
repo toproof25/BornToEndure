@@ -11,6 +11,7 @@
 #include "Components/HorizontalBox.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Component/PetManagerComponent.h"
+#include "Component/PetItemComponent.h"
 #include "Data/DataTableRow/ItemDataRow.h"
 #include "Data/DataTableRow/StatItemDataRow.h"
 #include "Data/DataTableRow/WeaponItemDataRow.h"
@@ -27,6 +28,7 @@ void ULevelUpRewardWidget::NativeOnInitialized()
 
 void ULevelUpRewardWidget::InitializeWithLevelUpData(const FLevelUpDataBundle& InLevelUpData)
 {
+	CancelPendingReward();
 	bRewardClaimed = false;
 	if (!PetListBox || !ItemListBox) return;
 
@@ -90,7 +92,7 @@ void ULevelUpRewardWidget::InitializeWithLevelUpData(const FLevelUpDataBundle& I
 
 void ULevelUpRewardWidget::ExitButtonClicked()
 {
-	if (bRewardClaimed || bRewardInProgress || !IsValid(SelectedPet) || SelectedItem.ItemRowName.IsNone())
+	if (bRewardClaimed || bRewardInProgress || PendingRewardRequest.IsValid() || !IsValid(SelectedPet) || SelectedItem.ItemRowName.IsNone())
 	{
 		return;
 	}
@@ -98,6 +100,34 @@ void ULevelUpRewardWidget::ExitButtonClicked()
 	UPetManagerComponent* Manager = PC && PC->GetPawn() ? PC->GetPawn()->FindComponentByClass<UPetManagerComponent>() : nullptr;
 	if (!Manager)
 	{
+		return;
+	}
+
+	if (SelectedItem.ItemType == EItemType::Weapon)
+	{
+		if (!Manager->GetPetList().Contains(SelectedPet) || !SelectedPet->GetItemComponent())
+		{
+			return;
+		}
+		const TWeakObjectPtr<ULevelUpRewardWidget> WeakThis(this);
+		PendingRewardRequest = SelectedPet->GetItemComponent()->RequestWeaponPreparation(SelectedItem.ItemRowName,
+			[WeakThis](FGuid Id, bool bPrepared)
+			{
+				if (ULevelUpRewardWidget* Widget = WeakThis.Get())
+				{
+					Widget->CompleteRewardClaim(Id, bPrepared);
+				}
+			});
+		if (PendingRewardRequest.IsValid())
+		{
+			PendingRewardPet = SelectedPet;
+			PendingRewardItem = SelectedItem;
+		}
+		if (DescriptionText)
+		{
+			DescriptionText->SetText(FText::FromString(PendingRewardRequest.IsValid()
+				? TEXT("무기 보상을 준비하고 있습니다.") : TEXT("보상 준비 요청에 실패했습니다.")));
+		}
 		return;
 	}
 
@@ -118,14 +148,74 @@ void ULevelUpRewardWidget::ExitButtonClicked()
 }
 
 
+void ULevelUpRewardWidget::CompleteRewardClaim(FGuid RequestId, bool bPrepared)
+{
+	if (!PendingRewardRequest.IsValid() || PendingRewardRequest != RequestId)
+	{
+		return;
+	}
+	ADefaultPlayerController* PC = GetOwningPlayer<ADefaultPlayerController>();
+	UPetManagerComponent* Manager = PC && PC->GetPawn() ? PC->GetPawn()->FindComponentByClass<UPetManagerComponent>() : nullptr;
+	APetCompanionCharacter* Pet = PendingRewardPet.Get();
+	const FName RowName = PendingRewardItem.ItemRowName;
+	TGuardValue<bool> RewardGuard(bRewardInProgress, true);
+	const bool bClaimed = bPrepared && !bRewardClaimed && IsInViewport() && Manager && Pet && Pet == SelectedPet
+		&& SelectedItem.ItemType == EItemType::Weapon && SelectedItem.ItemRowName == RowName
+		&& Manager->TryGivePreparedWeaponToPet(Pet, RowName, RequestId);
+	if (PendingRewardRequest != RequestId)
+	{
+		return;
+	}
+	CancelPendingReward();
+	UE_LOG(LogTemp, Display, TEXT("[ULevelUpRewardWidget] [P07][M01][C2] 보상 커밋 결과 요청=%s 행=%s 성공=%d"),
+		*RequestId.ToString(), *RowName.ToString(), bClaimed);
+	if (bClaimed)
+	{
+		bRewardClaimed = true;
+		PC->SetGameInputMode();
+		RemoveFromParent();
+	}
+	else if (DescriptionText)
+	{
+		DescriptionText->SetText(FText::FromString(TEXT("보상 지급에 실패했습니다. 다시 시도해 주세요.")));
+	}
+}
+
+void ULevelUpRewardWidget::CancelPendingReward()
+{
+	const FGuid RequestId = PendingRewardRequest;
+	APetCompanionCharacter* Pet = PendingRewardPet.Get();
+	PendingRewardRequest.Invalidate();
+	PendingRewardPet.Reset();
+	PendingRewardItem = FItemDataHandle();
+	if (RequestId.IsValid() && Pet && Pet->GetItemComponent())
+	{
+		Pet->GetItemComponent()->CancelWeaponPreparation(RequestId);
+	}
+}
+
+void ULevelUpRewardWidget::NativeDestruct()
+{
+	CancelPendingReward();
+	Super::NativeDestruct();
+}
+
 void ULevelUpRewardWidget::HandlePetSelected(APetCompanionCharacter* InSelectedPet)
 {
+	if (SelectedPet != InSelectedPet)
+	{
+		CancelPendingReward();
+	}
 	SelectedPet = InSelectedPet;
 	UE_LOG(LogTemp, Log, TEXT("Pet selected"));
 }
 
 void ULevelUpRewardWidget::HandleItemSelected(const FItemDataHandle& InSelectedItem)
 {
+	if (SelectedItem.ItemType != InSelectedItem.ItemType || SelectedItem.ItemRowName != InSelectedItem.ItemRowName)
+	{
+		CancelPendingReward();
+	}
 	SelectedItem = InSelectedItem;
 	UE_LOG(LogTemp, Log, TEXT("[LevelUpRewardWidget] SeletedItem %s"), *SelectedItem.ItemRowName.ToString());
 	UE_LOG(LogTemp, Log, TEXT("LevelUpRewardWidget Item selected"));

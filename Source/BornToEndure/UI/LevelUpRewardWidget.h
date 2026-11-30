@@ -52,6 +52,7 @@ public:
 public:
 
 	virtual void NativeOnInitialized() override;
+	virtual void NativeDestruct() override;
 
 	void InitializeWithLevelUpData(const FLevelUpDataBundle& InLevelUpData);
 
@@ -78,6 +79,12 @@ public:
 private:
 	bool bRewardClaimed = false;
 	bool bRewardInProgress = false;
+
+	FGuid PendingRewardRequest;
+	TWeakObjectPtr<APetCompanionCharacter> PendingRewardPet;
+	FItemDataHandle PendingRewardItem;
+	void CompleteRewardClaim(FGuid RequestId, bool bPrepared);
+	void CancelPendingReward();
 
 	UPROPERTY()
 	APetCompanionCharacter* SelectedPet;

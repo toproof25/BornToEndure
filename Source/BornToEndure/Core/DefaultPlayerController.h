@@ -14,6 +14,7 @@
 
 class UItemStoreWidget;
 class APetCompanionCharacter;
+class UPetManagerComponent;
 class UInputMappingContext;
 class UPlayerHUDWidget;
 class ULevelUpRewardWidget;
@@ -105,6 +106,22 @@ private:
 
 	/** 골드 변경 알림 방송 중 구매 재진입을 방지합니다. */
 	bool bStorePurchaseInProgress = false;
+
+	struct FPendingStorePurchase
+	{
+		FGuid RequestId;
+		FName RowName = NAME_None;
+		int32 Index = INDEX_NONE;
+		int32 Cost = 0;
+		TWeakObjectPtr<APetCompanionCharacter> Pet;
+		TWeakObjectPtr<UPetManagerComponent> Manager;
+		TWeakObjectPtr<UItemStoreWidget> StoreWidget;
+		TWeakObjectPtr<UPlayerExperienceComponent> Currency;
+	};
+
+	TOptional<FPendingStorePurchase> PendingStorePurchase;
+	void CompleteStorePurchase(FGuid RequestId, bool bPrepared);
+	void CancelPendingStorePurchase();
 
 	static constexpr int32 StoreOfferCount = 3;
 
