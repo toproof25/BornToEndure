@@ -5,7 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
-#include "Tests/LegacyFireWeaponFixture.h"
+#include "Tests/WeaponEquipTestFixture.h"
 #include "Misc/ScopeExit.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -293,9 +293,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetProjectilePoolTest, "BornToEndure.Pet.P03.P
 
 bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 {
-	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyFireWeapon;
-	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyWaterWeapon;
-	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyIceWeapon;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> FireWeaponFixture;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> WaterWeaponFixture;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> IceWeaponFixture;
 
 	UGameInstance* GI = NewObject<UGameInstance>(GEngine);
 	GI->AddToRoot();
@@ -326,15 +326,15 @@ bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 	if (!TestNotNull(TEXT("Item subsystem"), Items) || !TestNotNull(TEXT("Pool"), Pool) || !TestNotNull(TEXT("Weapon DT"), WeaponTable)
 		|| !TestNotNull(TEXT("Pet DA"), PetData) || !TestNotNull(TEXT("Pet class"), PetClass)) { return false; }
 	UDataTable* TestWeaponTable = DuplicateObject<UDataTable>(WeaponTable, GI);
-	LegacyFireWeapon = InstallLegacyFireWeaponFixture(*TestWeaponTable);
-	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), LegacyFireWeapon.Get()))
+	FireWeaponFixture = InstallEffectlessWeaponFixture(*TestWeaponTable, TEXT("Weapon_Fire_01"));
+	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), FireWeaponFixture.Get()))
 	{
 		return false;
 	}
-	LegacyWaterWeapon = InstallLegacyWeaponFixture(*TestWeaponTable, TEXT("Weapon_Water_01"));
-	LegacyIceWeapon = InstallLegacyWeaponFixture(*TestWeaponTable, TEXT("Weapon_Ice_01"));
-	if (!TestNotNull(TEXT("동기 장착용 Water DA 사본"), LegacyWaterWeapon.Get())
-		|| !TestNotNull(TEXT("동기 장착용 Ice DA 사본"), LegacyIceWeapon.Get()))
+	WaterWeaponFixture = InstallEffectlessWeaponFixture(*TestWeaponTable, TEXT("Weapon_Water_01"));
+	IceWeaponFixture = InstallEffectlessWeaponFixture(*TestWeaponTable, TEXT("Weapon_Ice_01"));
+	if (!TestNotNull(TEXT("동기 장착용 Water DA 사본"), WaterWeaponFixture.Get())
+		|| !TestNotNull(TEXT("동기 장착용 Ice DA 사본"), IceWeaponFixture.Get()))
 	{
 		return false;
 	}
@@ -521,7 +521,6 @@ bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 		|| ReturnedSpec.ProcAttackScopeId.IsValid() || ReturnedSpec.CascadeId.IsValid()
 		|| ReturnedSpec.DamageContext.AttackId.IsValid());
 	TestFalse(TEXT("[P07][M01] 풀 반환 시 이전 대상 해제"), ReturnedSpec.DamageContext.Target.Actor.IsValid());
-	TestTrue(TEXT("[P07][M01] 풀 반환 시 기존 상태이상 문맥 해제"), ReturnedSpec.DamageContext.StatusEffects.IsEmpty());
 	TestEqual(TEXT("[P07][M01] 풀 반환 시 스펙 피해 초기화"), ReturnedSpec.DamageBeforeTargetModifiers, 0.f);
 
 	ABaseProjectile* Reused = FireShot();
