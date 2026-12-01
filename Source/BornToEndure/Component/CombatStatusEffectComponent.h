@@ -7,6 +7,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Data/CombatDamageEvent.h"
+#include "Data/CombatStatusEffectTypes.h"
 #include "Engine/TimerHandle.h"
 #include "CombatStatusEffectComponent.generated.h"
 
@@ -18,13 +19,22 @@ class BORNTOENDURE_API UCombatStatusEffectComponent : public UActorComponent
 	GENERATED_BODY()
 
 public:
-	/** 검증된 공격 스냅샷을 적용합니다. MaxHealth는 적용 시점의 대상 최대 체력입니다. */
-	bool TryApplyStatus(const FCombatStatusApplication& Application, const FCombatDamageContext& Context, float TargetMaxHealth);
+	/**
+	 * 발동이 확정된 상태를 현재 대상에 부착하거나 갱신합니다.
+	 * @param Spec 호출자가 검증한 상태 정의입니다.
+	 * @param Context 공격 출처와 대상의 활성화 세대입니다.
+	 * @param TargetMaxHealth 적용 시점의 대상 최대 체력입니다.
+	 * @return 부착 또는 갱신되면 true입니다.
+	 */
+	bool TryApplyStatus(const FCombatStatusEffectSpec& Spec, const FCombatDamageContext& Context, float TargetMaxHealth);
 
 	/** 현재 타이머와 효과를 회수합니다. 반복 호출해도 안전합니다. */
 	void ClearAllEffects();
 
 	bool HasStatus(FGameplayTag StatusTag) const;
+
+	/** 현재 활성 상태의 만료 및 다음 주기 피해 게임 시각(초)을 읽습니다. */
+	bool GetActiveStatusTiming(FGameplayTag StatusTag, double& OutExpiresAt, double& OutNextDamageAt) const;
 
 	/** 활성 이동 효과의 고정 감소량(cm/s)과 합성 배율을 반환합니다. */
 	void GetMoveSpeedAdjustment(float& OutFlatReduction, float& OutMultiplier) const;
