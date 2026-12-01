@@ -5,7 +5,6 @@
 #include "Item/Weapon/BaseWeapon.h"
 #include "Combat/RootAttackRuntimeState.h"
 #include "Combat/WeaponEffectAssetPreloader.h"
-#include "Data/CombatStatusEffectDataAsset.h"
 
 #include "Subsystem/EffectSubsystem.h"
 #include "Data/DataTableRow/WeaponItemDataRow.h"
@@ -87,31 +86,6 @@ void ABaseWeapon::InitializeWeapon(const UPetWeaponItemDataAsset& ItemData)
 	}
 	UE_LOG(LogBaseWeapon, Display, TEXT("[ABaseWeapon] [P03][InitializeWeapon] 속성 적용 무기=%s 속성=%s"),
 		*GetName(), *AttackElement.ToString());
-
-	// 장착 시 검증된 효과 정의를 값으로 보관
-	ResolvedOnDamageStatusEffects.Reset();
-	TSet<FGameplayTag> ResolvedTags;
-	for (const FWeaponStatusApplication& Application : ItemData.OnDamageStatusEffects)
-	{
-		if (!Application.Effect || !Application.Effect->IsEffectSpecValid()
-			|| !FMath::IsFinite(Application.Chance) || Application.Chance < 0.f || Application.Chance > 1.f)
-		{
-			UE_LOG(LogBaseWeapon, Warning, TEXT("[ABaseWeapon] [P05][InitializeWeapon] 무효한 명중 상태이상 설정 제외 무기=%s"), *GetName());
-			continue;
-		}
-		const FCombatStatusEffectSpec& Spec = Application.Effect->EffectSpec;
-		if (ResolvedTags.Contains(Spec.StatusTag))
-		{
-			UE_LOG(LogBaseWeapon, Warning, TEXT("[ABaseWeapon] [P05][InitializeWeapon] 중복 명중 상태이상 설정 제외 무기=%s 상태=%s"), *GetName(), *Spec.StatusTag.ToString());
-			continue;
-		}
-		ResolvedTags.Add(Spec.StatusTag);
-		FCombatStatusApplication& Resolved = ResolvedOnDamageStatusEffects.AddDefaulted_GetRef();
-		Resolved.EffectSpec = Spec;
-		Resolved.Chance = Application.Chance;
-		UE_LOG(LogBaseWeapon, Display, TEXT("[ABaseWeapon] [P05][InitializeWeapon] 명중 효과 설정 무기=%s DA=%s 상태=%s 확률=%.3f"),
-			*GetName(), *ItemData.GetPathName(), *Spec.StatusTag.ToString(), Application.Chance);
-	}
 
 	SpawnSoundId = ItemData.WeaponPrimaryAssetIds.SpawnSoundId;
 	SpawnNiagaraId = ItemData.WeaponPrimaryAssetIds.SpawnNiagaraId;
