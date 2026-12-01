@@ -8,7 +8,6 @@
 #include "GameFramework/Actor.h"
 
 #include "Data/CombatTypes.h"
-#include "Data/CombatStatusEffectTypes.h"
 #include "Data/DataTableRow/WeaponItemDataRow.h"
 
 #include "UObject/PrimaryAssetId.h"
@@ -57,9 +56,6 @@ public:
 
 	FGameplayTag GetAttackElement() const { return AttackElement; }
 
-	/** 장착 시 검증된 명중 효과의 값 스냅샷입니다. */
-	const TArray<FCombatStatusApplication>& GetOnDamageStatusEffects() const { return ResolvedOnDamageStatusEffects; }
-
 protected:
 	/** 초기화 시 복사한 속성입니다. 빈 DA 속성은 Normal로 저장합니다. */
 	FGameplayTag AttackElement;
@@ -98,6 +94,5 @@ protected:
 private:
 	TSharedPtr<const FWeaponEffectAssetLease> EffectAssetLease;
 	TSharedPtr<FWeaponCooldownState> WeaponCooldownState;
-	TArray<FCombatStatusApplication> ResolvedOnDamageStatusEffects;
 
 };
