@@ -435,7 +435,6 @@ FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
 	DamageContext.SourcePetRowName = Pet->GetPetRowName();
 	DamageContext.SourcePetInstanceId = Pet->GetPetInstanceId();
 	DamageContext.Element = DefaultWeaponClassTest->GetAttackElement();
-	DamageContext.StatusEffects = DefaultWeaponClassTest->GetOnDamageStatusEffects();
 
 	// 준비된 장착 효과를 이번 공격에 고정
 	Info.AssetLease = DefaultWeaponClassTest->GetEffectAssetLease();
@@ -458,11 +457,6 @@ FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
 		UE_LOG(LogTemp, Verbose, TEXT("[UPetCombatComponent] [P07][M01][C3] 효과 스냅샷 루트=%s DA=%s 사전=%d 명중=%d 참조=%p"),
 			*AttackSpec.RootAttackId.ToString(), *AttackSpec.EffectOwnerId.ToString(),
 			AttackSpec.BeforeDamageEffects.Num(), AttackSpec.OnHitEffects.Num(), Info.AssetLease.Get());
-	}
-	if (!DamageContext.StatusEffects.IsEmpty())
-	{
-		UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P07][M01] 기존 명중 효과 전달 Pet=%s 루트=%s 무기=%s 효과수=%d"),
-			*Pet->GetName(), *AttackSpec.RootAttackId.ToString(), *GetNameSafe(DefaultWeaponClassTest.Get()), DamageContext.StatusEffects.Num());
 	}
 	DamageContext.Target = FCombatTargetRef::Capture(CurrentTarget.Get());
 	Info.ElementTag = DamageContext.Element;
