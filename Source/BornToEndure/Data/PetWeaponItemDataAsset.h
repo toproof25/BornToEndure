@@ -13,19 +13,6 @@
 
 class ABaseWeapon;
 class UStaticMesh;
-class UCombatStatusEffectDataAsset;
-
-USTRUCT(BlueprintType)
-struct FWeaponStatusApplication
-{
-	GENERATED_BODY()
-
-	UPROPERTY(EditDefaultsOnly)
-	TObjectPtr<UCombatStatusEffectDataAsset> Effect = nullptr;
-
-	UPROPERTY(EditDefaultsOnly, meta = (ClampMin = "0", ClampMax = "1"))
-	float Chance = 1.f;
-};
 
 USTRUCT(BlueprintType)
 struct BORNTOENDURE_API FWeaponPrimaryAssetIds
@@ -55,10 +42,7 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data", meta = (Categories = "Combat.Element"))
 	FGameplayTag AttackElement;
 
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data")
-	TArray<FWeaponStatusApplication> OnDamageStatusEffects;
-
-	/** 피해 전후에 평가할 효과 바인딩입니다. 기존 상태이상 목록과 함께 저장됩니다. */
+	/** 적중 처리 중 지정된 트리거에서 평가할 효과 바인딩입니다. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data|Effects")
 	TArray<FWeaponEffectBinding> OnHitEffects;
 
