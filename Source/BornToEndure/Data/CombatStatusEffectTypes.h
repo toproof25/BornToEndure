@@ -1,6 +1,6 @@
 ﻿/**
  * @file CombatStatusEffectTypes.h
- * @brief 상태이상 에셋과 공격 스냅샷 사이의 값 계약을 정의합니다.
+ * @brief 공용 상태이상 정의와 주기 피해·이동 보정의 값 계약을 정의합니다.
  */
 #pragma once
 
@@ -96,16 +96,4 @@ struct FCombatStatusEffectSpec
 
 	UPROPERTY(EditDefaultsOnly)
 	FCombatMoveSpeedEffectSpec MoveSpeed;
-};
-
-USTRUCT()
-struct FCombatStatusApplication
-{
-	GENERATED_BODY()
-
-	UPROPERTY()
-	FCombatStatusEffectSpec EffectSpec;
-
-	UPROPERTY()
-	float Chance = 1.f;
 };
