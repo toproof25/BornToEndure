@@ -6,7 +6,6 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DamageEvents.h"
-#include "Data/CombatStatusEffectTypes.h"
 #include "GameplayTagContainer.h"
 
 class AActor;
@@ -45,7 +44,6 @@ struct BORNTOENDURE_API FCombatDamageContext
 	FGameplayTag Element;
 	ECombatAttackOrigin Origin = ECombatAttackOrigin::BasicAttack;
 	FCombatTargetRef Target;
-	TArray<FCombatStatusApplication> StatusEffects;
 };
 
 /** 대상의 활성화 세대와 수신자가 확정한 피해·처치 결과입니다. */
