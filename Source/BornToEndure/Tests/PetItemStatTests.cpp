@@ -5,6 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Tests/LegacyFireWeaponFixture.h"
 #include "Misc/ScopeExit.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -108,6 +109,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetItemTransactionTest, "BornToEndure.Pet.P02.
 
 bool FPetItemTransactionTest::RunTest(const FString& Parameters)
 {
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyFireWeapon;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyWaterWeapon;
+
 	UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
 	GameInstance->AddToRoot();
 	GameInstance->InitializeStandalone();
@@ -142,7 +146,38 @@ bool FPetItemTransactionTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Pet01 확률 저장값"), Data01->BaseStats.BaseValues.FindRef(EPetStatType::CriticalRate), 0.5f);
 	TestEqual(TEXT("Pet02 확률 저장값"), Data02->BaseStats.BaseValues.FindRef(EPetStatType::CriticalRate), 0.5f);
 	UDataTable* WeaponTable = DuplicateObject<UDataTable>(SourceTable, GameInstance);
+	LegacyFireWeapon = InstallLegacyFireWeaponFixture(*WeaponTable);
+	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), LegacyFireWeapon.Get()))
+	{
+		return false;
+	}
+	LegacyWaterWeapon = InstallLegacyWeaponFixture(*WeaponTable, TEXT("Weapon_Water_01"));
+	if (!TestNotNull(TEXT("동기 장착용 Water DA 사본"), LegacyWaterWeapon.Get()))
+	{
+		return false;
+	}
+	// 테스트 전용 행은 직접 지급용 ID 조회에서만 노출
+	const FName DebugWeaponId(TEXT("P02_DebugOnlyWeapon"));
+	FWeaponItemDataRow DebugWeaponRow{};
+	DebugWeaponRow.ItemID = DebugWeaponId;
+	DebugWeaponRow.ItemType = EItemType::Weapon;
+	DebugWeaponRow.WeaponType = EWeaponType::Fire;
+	DebugWeaponRow.bDebugOnly = true;
+	WeaponTable->AddRow(DebugWeaponId, DebugWeaponRow);
+
 	Items->InitializeItemPoolSubsystem(WeaponTable, 1);
+	const FWeaponItemDataRow* DebugWeapon = Items->GetWeaponItemDataRowByID(DebugWeaponId);
+	TestTrue(TEXT("테스트 무기는 ID로 조회"), DebugWeapon && DebugWeapon->bDebugOnly);
+	const TArray<FItemDataHandle> RandomWeapons = Items->GetRandomWeaponItemData(WeaponTable->GetRowNames().Num());
+	TestFalse(TEXT("테스트 무기는 상점 및 보상 무기 추첨에서 제외"), RandomWeapons.ContainsByPredicate([DebugWeaponId](const FItemDataHandle& Item)
+	{
+		return Item.ItemRowName == DebugWeaponId;
+	}));
+	TestTrue(TEXT("기존 Fire 무기는 추첨 후보 유지"), RandomWeapons.ContainsByPredicate([](const FItemDataHandle& Item)
+	{
+		return Item.ItemRowName == TEXT("Weapon_Fire_01");
+	}));
+
 	UDataTable* StatTable = NewObject<UDataTable>(GameInstance);
 	StatTable->RowStruct = FStatItemDataRow::StaticStruct();
 	FStatItemDataRow StatRow;

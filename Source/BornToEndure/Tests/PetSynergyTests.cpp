@@ -6,6 +6,7 @@
 
 #include "Algo/Reverse.h"
 #include "Misc/AutomationTest.h"
+#include "Tests/LegacyFireWeaponFixture.h"
 #include "Misc/ScopeExit.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Component/PetCombatComponent.h"
@@ -30,6 +31,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetSynergyTest, "BornToEndure.Pet.P06.Synergy"
 
 bool FPetSynergyTest::RunTest(const FString& Parameters)
 {
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyFireWeapon;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyWaterWeapon;
+
 	// 원본을 저장하지 않는 게임 월드와 테스트 행 준비
 	AddInfo(TEXT("[P06] 테스트 시작"));
 	UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
@@ -63,7 +67,18 @@ bool FPetSynergyTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	Items->InitializeItemPoolSubsystem(DuplicateObject<UDataTable>(WeaponTable, GameInstance), 1);
+	UDataTable* TestWeaponTable = DuplicateObject<UDataTable>(WeaponTable, GameInstance);
+	LegacyFireWeapon = InstallLegacyFireWeaponFixture(*TestWeaponTable);
+	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), LegacyFireWeapon.Get()))
+	{
+		return false;
+	}
+	LegacyWaterWeapon = InstallLegacyWeaponFixture(*TestWeaponTable, TEXT("Weapon_Water_01"));
+	if (!TestNotNull(TEXT("동기 장착용 Water DA 사본"), LegacyWaterWeapon.Get()))
+	{
+		return false;
+	}
+	Items->InitializeItemPoolSubsystem(TestWeaponTable, 1);
 
 	const FGameplayTag Fire = FGameplayTag::RequestGameplayTag(TEXT("Item.Synergy.FireSet"));
 	const FGameplayTag Ice = FGameplayTag::RequestGameplayTag(TEXT("Item.Synergy.IceSet"));

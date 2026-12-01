@@ -5,6 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Tests/LegacyFireWeaponFixture.h"
 #include "Misc/ScopeExit.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -292,6 +293,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetProjectilePoolTest, "BornToEndure.Pet.P03.P
 
 bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 {
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyFireWeapon;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyWaterWeapon;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyIceWeapon;
+
 	UGameInstance* GI = NewObject<UGameInstance>(GEngine);
 	GI->AddToRoot();
 	GI->InitializeStandalone();
@@ -320,7 +325,20 @@ bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 	UClass* PetClass = LoadClass<APetCompanionCharacter>(nullptr, TEXT("/Game/Bluepinrts/BP_PetCompanionCharacter2.BP_PetCompanionCharacter2_C"));
 	if (!TestNotNull(TEXT("Item subsystem"), Items) || !TestNotNull(TEXT("Pool"), Pool) || !TestNotNull(TEXT("Weapon DT"), WeaponTable)
 		|| !TestNotNull(TEXT("Pet DA"), PetData) || !TestNotNull(TEXT("Pet class"), PetClass)) { return false; }
-	Items->InitializeItemPoolSubsystem(DuplicateObject<UDataTable>(WeaponTable, GI), 1);
+	UDataTable* TestWeaponTable = DuplicateObject<UDataTable>(WeaponTable, GI);
+	LegacyFireWeapon = InstallLegacyFireWeaponFixture(*TestWeaponTable);
+	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), LegacyFireWeapon.Get()))
+	{
+		return false;
+	}
+	LegacyWaterWeapon = InstallLegacyWeaponFixture(*TestWeaponTable, TEXT("Weapon_Water_01"));
+	LegacyIceWeapon = InstallLegacyWeaponFixture(*TestWeaponTable, TEXT("Weapon_Ice_01"));
+	if (!TestNotNull(TEXT("동기 장착용 Water DA 사본"), LegacyWaterWeapon.Get())
+		|| !TestNotNull(TEXT("동기 장착용 Ice DA 사본"), LegacyIceWeapon.Get()))
+	{
+		return false;
+	}
+	Items->InitializeItemPoolSubsystem(TestWeaponTable, 1);
 	APawn* OwnerPawn = World->SpawnActor<APawn>();
 	UPetManagerComponent* Manager = NewObject<UPetManagerComponent>(OwnerPawn);
 	OwnerPawn->AddInstanceComponent(Manager);

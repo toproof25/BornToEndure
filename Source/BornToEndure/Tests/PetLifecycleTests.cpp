@@ -5,6 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Tests/LegacyFireWeaponFixture.h"
 #include "Misc/ScopeExit.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -32,6 +33,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetLifecycleTest, "BornToEndure.Pet.P01.Lifecy
 
 bool FPetLifecycleTest::RunTest(const FString& Parameters)
 {
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyFireWeapon;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyWaterWeapon;
+
 	UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
 	GameInstance->AddToRoot();
 	GameInstance->InitializeStandalone();
@@ -67,6 +71,16 @@ bool FPetLifecycleTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	UDataTable* WeaponTable = DuplicateObject<UDataTable>(SourceTable, GameInstance);
+	LegacyFireWeapon = InstallLegacyFireWeaponFixture(*WeaponTable);
+	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), LegacyFireWeapon.Get()))
+	{
+		return false;
+	}
+	LegacyWaterWeapon = InstallLegacyWeaponFixture(*WeaponTable, TEXT("Weapon_Water_01"));
+	if (!TestNotNull(TEXT("동기 장착용 Water DA 사본"), LegacyWaterWeapon.Get()))
+	{
+		return false;
+	}
 	Items->InitializeItemPoolSubsystem(WeaponTable, 1);
 
 	APawn* OwnerPawn = World->SpawnActor<APawn>();

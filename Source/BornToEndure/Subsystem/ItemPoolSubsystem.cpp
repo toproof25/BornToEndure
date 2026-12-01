@@ -25,13 +25,21 @@ void UItemPoolSubsystem::InitializeItemPoolSubsystem(UDataTable* ItemDataTable, 
 			StatDataTable = ItemDataTable;
 			break;
 		case 1:
-			// Weapon 아이템
-			ItemDataTable->GetAllRows<FItemDataRow>(
-				TEXT("UItemPoolSubsystem InitializeItemPoolSubsystemDebug: Actor LoadAllPetItemsAsync"), 
-				WeaponItemDataList
-			);
+		{
+			// 직접 조회용 테이블은 유지하고 일반 추첨 후보만 제한
 			WeaponDataTable = ItemDataTable;
+			WeaponItemDataList.Reset();
+			TArray<FWeaponItemDataRow*> WeaponRows;
+			ItemDataTable->GetAllRows<FWeaponItemDataRow>(TEXT("InitializeItemPoolSubsystem"), WeaponRows);
+			for (FWeaponItemDataRow* Row : WeaponRows)
+			{
+				if (Row && !Row->bDebugOnly)
+				{
+					WeaponItemDataList.Add(Row);
+				}
+			}
 			break;
+		}
 		default:
 			UE_LOG(LogItemPoolSubsystem, Error, TEXT("[UItemPoolSubsystem] InitializeItemPoolSubsystem: 잘못된 DataType 값 (%d) 전달됨"), DataType);
 			break;

@@ -6,8 +6,11 @@
 
 #include "Data/WeaponEffectTypes.h"
 
+class UExplosionWeaponEffectDataAsset;
+class UWorld;
 struct FCombatAttackSpec;
 struct FCombatDamageContext;
+struct FCombatHitRequest;
 struct FCombatHitResult;
 struct FRootAttackRuntimeState;
 
@@ -19,7 +22,12 @@ struct BORNTOENDURE_API FWeaponEffectExecutor
 	/** 수신자가 확정한 명중, 실피해 또는 처치 기록과 발동 조건을 비교합니다. */
 	static bool MatchesHitTrigger(EWeaponEffectTrigger Trigger, const FCombatHitResult& Hit);
 
-	/** 로드된 효과로 살아 있는 같은 세대의 대상에게 상태이상을 적용합니다. */
-	static void HandleResolvedHit(const FCombatAttackSpec& AttackSpec, const FCombatHitResult& Hit,
-		const FCombatDamageContext& Context, FRootAttackRuntimeState& State);
+	/** 확정된 피격 결과로 상태이상을 적용하거나 충돌점에서 폭발을 실행합니다. */
+	static void HandleResolvedHit(UWorld& World, const FCombatHitRequest& Request, const FCombatAttackSpec& AttackSpec,
+		const FCombatHitResult& Hit, const FCombatDamageContext& Context, FRootAttackRuntimeState& State);
+
+private:
+	/** 한 번의 구체 조회로 폭발 대상을 모으고 공통 Resolver로 파생 피해를 적용합니다. */
+	static void ExecuteExplosion(UWorld& World, const FCombatHitRequest& Request, const FCombatAttackSpec& AttackSpec,
+		const FCombatDamageContext& Context, const UExplosionWeaponEffectDataAsset& Explosion, FRootAttackRuntimeState& State);
 };

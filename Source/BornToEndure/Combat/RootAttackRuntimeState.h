@@ -1,6 +1,6 @@
 ﻿/**
  * @file RootAttackRuntimeState.h
- * @brief 같은 기본 공격에서 비롯된 타격의 확률 결과와 즉시 파생 예산을 보관합니다.
+ * @brief 같은 기본 공격에서 비롯된 타격의 확률 결과·실행 기록과 즉시 파생 예산을 보관합니다.
  */
 #pragma once
 
@@ -45,6 +45,9 @@ struct BORNTOENDURE_API FRootAttackRuntimeState
 	/** 유효한 PerAttack 키의 최초 성공 또는 실패를 보관합니다. Chance는 0~1입니다. */
 	bool TryRoll(const FWeaponProcKey& Key, EWeaponProcScope Scope, float Chance, float CooldownSeconds = 0.f);
 
+	/** 유효한 PerAttack 키의 효과 실행을 최초 한 번만 등록합니다. */
+	bool TryMarkEffectExecuted(const FWeaponProcKey& Key);
+
 	/** 발사 시 장착 인스턴스의 쿨다운을 공유하고 게임 시간의 출처를 고정합니다. */
 	void BindWeaponCooldownState(TSharedPtr<FWeaponCooldownState> Cooldowns, UWorld* World);
 
@@ -53,6 +56,7 @@ struct BORNTOENDURE_API FRootAttackRuntimeState
 
 private:
 	TMap<FWeaponProcKey, bool> ProcResults;
+	TSet<FWeaponProcKey> ExecutedEffects;
 	TSharedPtr<FWeaponCooldownState> WeaponCooldowns;
 	TWeakObjectPtr<UWorld> ProcWorld;
 	FRandomStream Random;

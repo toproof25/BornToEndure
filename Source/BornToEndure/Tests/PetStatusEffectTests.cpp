@@ -5,6 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Tests/LegacyFireWeaponFixture.h"
 
 #include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Character/Pet/PetCompanionCharacter.h"
@@ -29,6 +30,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetStatusEffectTest, "BornToEndure.Pet.StatusE
 
 bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 {
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyFireWeapon;
+
 	// 실제 타이머와 월드 시간이 함께 진행되는 격리 월드
 	UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
 	GameInstance->AddToRoot();
@@ -277,7 +280,13 @@ bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	GameInstance->GetSubsystem<UItemPoolSubsystem>()->InitializeItemPoolSubsystem(DuplicateObject<UDataTable>(Weapons, GameInstance), 1);
+	UDataTable* TestWeaponTable = DuplicateObject<UDataTable>(Weapons, GameInstance);
+	LegacyFireWeapon = InstallLegacyFireWeaponFixture(*TestWeaponTable);
+	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), LegacyFireWeapon.Get()))
+	{
+		return false;
+	}
+	GameInstance->GetSubsystem<UItemPoolSubsystem>()->InitializeItemPoolSubsystem(TestWeaponTable, 1);
 	APetCompanionCharacter* Pet = World->SpawnActor<APetCompanionCharacter>();
 	APawn* PetOwner = World->SpawnActor<APawn>();
 	if (!TestNotNull(TEXT("Pet 오너"), PetOwner)

@@ -5,6 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Tests/LegacyFireWeaponFixture.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -40,6 +41,7 @@ struct FPetHealthFixture
 	UWorld* World = nullptr;
 	UPetManagerComponent* Manager = nullptr;
 	UPetBaseDataAsset* Data = nullptr;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyFireWeapon;
 
 	bool Initialize()
 	{
@@ -63,7 +65,13 @@ struct FPetHealthFixture
 		{
 			return false;
 		}
-		GI->GetSubsystem<UItemPoolSubsystem>()->InitializeItemPoolSubsystem(DuplicateObject<UDataTable>(Weapons, GI), 1);
+		UDataTable* TestWeaponTable = DuplicateObject<UDataTable>(Weapons, GI);
+		LegacyFireWeapon = InstallLegacyFireWeaponFixture(*TestWeaponTable);
+		if (!LegacyFireWeapon)
+		{
+			return false;
+		}
+		GI->GetSubsystem<UItemPoolSubsystem>()->InitializeItemPoolSubsystem(TestWeaponTable, 1);
 		Data = DuplicateObject<UPetBaseDataAsset>(Source, GI);
 		Data->BaseStats.BaseValues.Add(EPetStatType::MaxHealth, 100.f);
 		Data->BaseStats.BaseValues.Add(EPetStatType::CurrentHealth, 80.f);

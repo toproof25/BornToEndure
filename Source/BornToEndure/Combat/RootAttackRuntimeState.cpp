@@ -17,6 +17,18 @@ void FRootAttackRuntimeState::BindWeaponCooldownState(TSharedPtr<FWeaponCooldown
 	ProcWorld = World;
 }
 
+bool FRootAttackRuntimeState::TryMarkEffectExecuted(const FWeaponProcKey& Key)
+{
+	if (!Key.ProcAttackScopeId.IsValid() || Key.EffectOwnerId.IsNull() || Key.BindingId.IsNone())
+	{
+		return false;
+	}
+
+	bool bAlreadyExecuted = false;
+	ExecutedEffects.Add(Key, &bAlreadyExecuted);
+	return !bAlreadyExecuted;
+}
+
 bool FRootAttackRuntimeState::TryRoll(const FWeaponProcKey& Key, EWeaponProcScope Scope, float Chance, float CooldownSeconds)
 {
 	if (!FMath::IsFinite(Chance) || Chance < 0.f || Chance > 1.f

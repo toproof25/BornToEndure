@@ -8,6 +8,7 @@
 #include "Combat/RootAttackRuntimeState.h"
 #include "Combat/WeaponEffectExecutor.h"
 #include "Data/CombatTypes.h"
+#include "Engine/World.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/DamageType.h"
 
@@ -41,10 +42,11 @@ FCombatHitResult FCombatHitResolver::ResolveHit(const FCombatHitRequest& Request
 		FCombatDamageEvent Event(MoveTemp(Context), Result);
 		UClass* DamageType = Request.DamageTypeClass.Get();
 		Event.DamageTypeClass = DamageType ? DamageType : UDamageType::StaticClass();
+		const TWeakObjectPtr<UWorld> WorldBeforeHit = Enemy->GetWorld();
 		Enemy->TakeDamage(Damage, Event, Event.Context.SourceController.Get(), Request.DamageCauser.Get());
-		if (bRuntimeReady)
+		if (UWorld* World = WorldBeforeHit.Get(); bRuntimeReady && World)
 		{
-			FWeaponEffectExecutor::HandleResolvedHit(AttackSpec, Result, Event.Context, *State);
+			FWeaponEffectExecutor::HandleResolvedHit(*World, Request, AttackSpec, Result, Event.Context, *State);
 		}
 	}
 

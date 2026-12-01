@@ -1,6 +1,6 @@
 ﻿/**
  * @file WeaponEffectDataAsset.h
- * @brief 무기 효과의 하위 타격 목록과 피해 보정·상태이상 페이로드를 정의합니다.
+ * @brief 무기 효과의 하위 타격 목록과 피해 보정·상태이상·폭발 페이로드를 정의합니다.
  */
 #pragma once
 
@@ -10,6 +10,8 @@
 
 class FDataValidationContext;
 class UCombatStatusEffectDataAsset;
+class UNiagaraSystem;
+class USoundBase;
 
 UCLASS(Abstract, BlueprintType)
 class BORNTOENDURE_API UWeaponEffectDataAsset : public UDataAsset
@@ -65,4 +67,43 @@ public:
 
 	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const override;
 	virtual void AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
+};
+
+UCLASS(BlueprintType)
+class BORNTOENDURE_API UExplosionWeaponEffectDataAsset : public UWeaponEffectDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	/** 월드 범위 조회에 사용하는 구체의 반경(cm)입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect")
+	float RadiusCm = 0.f;
+
+	/** 발사 스냅샷의 대상 보정 전 피해에 적용하는 배율입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect")
+	float DamageMultiplier = 1.f;
+
+	/** 생존 대상에 적용하는 수평 넉백 속도(cm/s)입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect")
+	float KnockbackSpeedCmPerSecond = 0.f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect")
+	bool bRequireClearPath = false;
+
+	/** 충돌점에서 폭발당 한 번 재생할 선택적 시각 효과입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Presentation")
+	TSoftObjectPtr<UNiagaraSystem> ExplosionNiagara;
+
+	/** 충돌점에서 폭발당 한 번 재생할 선택적 사운드입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Presentation")
+	TSoftObjectPtr<USoundBase> ExplosionSound;
+
+	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const override;
+	virtual bool CanCreateHit() const override;
+
+	/** 비어 있지 않은 연출 참조는 무기 준비 단계의 비동기 로드 대상입니다. */
+	virtual void AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
+
+	/** 반경과 배율은 유한한 양수, 넉백 속도는 유한한 0 이상이어야 합니다. */
+	bool HasValidParameters() const;
 };

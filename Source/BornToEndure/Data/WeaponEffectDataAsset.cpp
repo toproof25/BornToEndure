@@ -41,6 +41,35 @@ void UStatusWeaponEffectDataAsset::AppendRequiredAssetPaths(TArray<FSoftObjectPa
 	OutPaths.Add(StatusDefinition.ToSoftObjectPath());
 }
 
+bool UExplosionWeaponEffectDataAsset::SupportsTrigger(EWeaponEffectTrigger Trigger) const
+{
+	return Trigger == EWeaponEffectTrigger::OnDamageApplied;
+}
+
+bool UExplosionWeaponEffectDataAsset::CanCreateHit() const
+{
+	return true;
+}
+
+void UExplosionWeaponEffectDataAsset::AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const
+{
+	if (!ExplosionNiagara.IsNull())
+	{
+		OutPaths.Add(ExplosionNiagara.ToSoftObjectPath());
+	}
+	if (!ExplosionSound.IsNull())
+	{
+		OutPaths.Add(ExplosionSound.ToSoftObjectPath());
+	}
+}
+
+bool UExplosionWeaponEffectDataAsset::HasValidParameters() const
+{
+	return FMath::IsFinite(RadiusCm) && RadiusCm > 0.f
+		&& FMath::IsFinite(DamageMultiplier) && DamageMultiplier > 0.f
+		&& FMath::IsFinite(KnockbackSpeedCmPerSecond) && KnockbackSpeedCmPerSecond >= 0.f;
+}
+
 namespace
 {
 struct FEffectGraphVisit
@@ -80,6 +109,13 @@ void ValidateDefinition(const UWeaponEffectDataAsset& Asset, TArray<FString>& Er
 		if (!FMath::IsFinite(Modifier->DamageMultiplier) || Modifier->DamageMultiplier <= 0.f)
 		{
 			Errors.Add(FString::Printf(TEXT("피해 배율은 유한한 양수여야 함: %s"), *Asset.GetPathName()));
+		}
+	}
+	else if (const UExplosionWeaponEffectDataAsset* Explosion = Cast<UExplosionWeaponEffectDataAsset>(&Asset))
+	{
+		if (!Explosion->HasValidParameters())
+		{
+			Errors.Add(FString::Printf(TEXT("폭발 반경, 피해 배율 또는 넉백 속도 설정 오류: %s"), *Asset.GetPathName()));
 		}
 	}
 	else if (const UStatusWeaponEffectDataAsset* StatusEffect = Cast<UStatusWeaponEffectDataAsset>(&Asset))
@@ -145,6 +181,10 @@ void ValidateList(
 		if (!Definition->SupportsTrigger(Binding.Trigger))
 		{
 			Errors.Add(FString::Printf(TEXT("효과 정의가 트리거를 지원하지 않음: %s"), *Label));
+		}
+		if (Definition->IsA<UExplosionWeaponEffectDataAsset>() && Binding.ProcScope != EWeaponProcScope::PerAttack)
+		{
+			Errors.Add(FString::Printf(TEXT("폭발 바인딩은 PerAttack이어야 함: %s"), *Label));
 		}
 		Stack.Add({ Definition.Get(), false });
 	}

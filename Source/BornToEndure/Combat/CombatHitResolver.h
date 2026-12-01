@@ -19,6 +19,9 @@ struct BORNTOENDURE_API FCombatHitRequest
 	FGuid AttackId;
 	TSubclassOf<UDamageType> DamageTypeClass;
 	TWeakObjectPtr<AActor> DamageCauser;
+
+	/** 범위 효과의 중심으로 쓰는 월드 충돌점(cm)입니다. */
+	TOptional<FVector> ImpactPoint;
 };
 
 struct BORNTOENDURE_API FCombatHitResolver

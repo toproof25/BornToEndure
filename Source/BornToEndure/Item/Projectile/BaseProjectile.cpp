@@ -259,6 +259,15 @@ void ABaseProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* Othe
 		Request.AttackId = FGuid::NewGuid();
 		Request.DamageTypeClass = DamageType.Get();
 		Request.DamageCauser = this;
+
+		// 범위 효과는 물리 충돌점을 우선 사용
+		const FVector EffectImpactPoint = Hit.bBlockingHit && !Hit.ImpactPoint.ContainsNaN()
+			? FVector(Hit.ImpactPoint) : ImpactLocation;
+		if (!EffectImpactPoint.ContainsNaN())
+		{
+			Request.ImpactPoint = EffectImpactPoint;
+		}
+
 		Result = FCombatHitResolver::ResolveHit(Request, AttackSpec, RuntimeState.Get());
 	}
 
