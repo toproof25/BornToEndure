@@ -25,22 +25,20 @@ bool IsStatusTargetCurrent(const FCombatTargetRef& Target)
 }
 }
 
-bool UCombatStatusEffectComponent::TryApplyStatus(const FCombatStatusApplication& Application,
+bool UCombatStatusEffectComponent::TryApplyStatus(const FCombatStatusEffectSpec& Spec,
 	const FCombatDamageContext& Context, float TargetMaxHealth)
 {
 	const UWorld* World = GetWorld();
-	const FCombatStatusEffectSpec& Spec = Application.EffectSpec;
 	if (!World || !GetOwner()->HasAuthority() || Context.Target.Actor.Get() != GetOwner()
 		|| !IsStatusTargetCurrent(Context.Target) || Context.Origin == ECombatAttackOrigin::DamageOverTime
-		|| !Spec.StatusTag.IsValid() || !FMath::IsFinite(Spec.DurationSeconds) || Spec.DurationSeconds <= 0.f
-		|| !FMath::IsFinite(Application.Chance) || Application.Chance <= 0.f || Application.Chance > 1.f)
+		|| !Spec.StatusTag.IsValid() || !FMath::IsFinite(Spec.DurationSeconds) || Spec.DurationSeconds <= 0.f)
 	{
-		UE_LOG(LogTemp, Verbose, TEXT("[UCombatStatusEffectComponent] [P05][TryApplyStatus] 적용 조건 미충족 대상=%s 상태=%s 공격=%s 확률=%.3f"),
-			*GetNameSafe(GetOwner()), *Spec.StatusTag.ToString(), *Context.AttackId.ToString(), Application.Chance);
+		UE_LOG(LogTemp, Verbose, TEXT("[UCombatStatusEffectComponent] [P05][TryApplyStatus] 적용 조건 미충족 대상=%s 상태=%s 공격=%s"),
+			*GetNameSafe(GetOwner()), *Spec.StatusTag.ToString(), *Context.AttackId.ToString());
 		return false;
 	}
 
-	// 피해 스냅샷과 부착 확률 확인
+	// 주기 피해량과 실행 간격 검증
 	const FCombatPeriodicDamageSpec& Damage = Spec.PeriodicDamage;
 	double DamagePerStack = 0.0;
 	if (Damage.bEnabled)
@@ -66,12 +64,6 @@ bool UCombatStatusEffectComponent::TryApplyStatus(const FCombatStatusApplication
 			Spec.StackPolicy == ECombatStatusStackPolicy::Ignore ? TEXT("중첩 무시") : TEXT("정의 충돌"));
 		return false;
 	}
-	if (Application.Chance < 1.f && FMath::FRand() >= Application.Chance)
-	{
-		UE_LOG(LogTemp, Verbose, TEXT("[UCombatStatusEffectComponent] [P05][TryApplyStatus] 확률 미발동 대상=%s 상태=%s 공격=%s 확률=%.3f"),
-			*GetNameSafe(GetOwner()), *Spec.StatusTag.ToString(), *Context.AttackId.ToString(), Application.Chance);
-		return false;
-	}
 
 	// 레코드 반영 후 예약과 변경 통지
 	FActiveStatusEffect& Record = ActiveEffects.FindOrAdd(Spec.StatusTag);
@@ -89,7 +81,6 @@ bool UCombatStatusEffectComponent::TryApplyStatus(const FCombatStatusApplication
 		++Record.Stacks;
 	}
 	Record.Source = Context;
-	Record.Source.StatusEffects.Reset();
 	Record.DamagePerStack = DamagePerStack;
 	Record.ExpiresAt = Now + Spec.DurationSeconds;
 	Record.Revision = ++NextRevision;
@@ -258,6 +249,20 @@ void UCombatStatusEffectComponent::EndPlay(const EEndPlayReason::Type EndPlayRea
 {
 	ClearAllEffects();
 	Super::EndPlay(EndPlayReason);
+}
+
+bool UCombatStatusEffectComponent::GetActiveStatusTiming(FGameplayTag StatusTag, double& OutExpiresAt, double& OutNextDamageAt) const
+{
+	const UWorld* World = GetWorld();
+	const FActiveStatusEffect* Record = ActiveEffects.Find(StatusTag);
+	if (!World || !Record || Record->ExpiresAt <= World->GetTimeSeconds())
+	{
+		return false;
+	}
+
+	OutExpiresAt = Record->ExpiresAt;
+	OutNextDamageAt = Record->NextDamageAt;
+	return true;
 }
 
 bool UCombatStatusEffectComponent::HasStatus(FGameplayTag StatusTag) const
