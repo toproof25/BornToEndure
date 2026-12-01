@@ -7,6 +7,7 @@
 #include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Combat/WeaponEffectAssetPreloader.h"
+#include "Combat/WeaponAreaActor.h"
 #include "Component/PetCombatComponent.h"
 #include "Component/PetItemComponent.h"
 #include "Component/PetManagerComponent.h"
@@ -22,6 +23,7 @@
 #include "Item/Weapon/BaseWeapon.h"
 #include "Subsystem/ItemPoolSubsystem.h"
 #include "Subsystem/ObjectPoolSubsystem.h"
+#include "Subsystem/WeaponAreaSubsystem.h"
 #include "TimerManager.h"
 #include "Combat/CombatHitResolver.h"
 #include "Combat/RootAttackRuntimeState.h"
@@ -35,9 +37,10 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/WorldSettings.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
-#include "Tests/LegacyFireWeaponFixture.h"
+#include "Tests/WeaponEquipTestFixture.h"
 #include "Misc/DataValidation.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/ScopeExit.h"
@@ -588,16 +591,16 @@ bool FWeaponAttackLeaseTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyFireWeapon =
-		InstallLegacyFireWeaponFixture(*Fixture->Items->WeaponDataTable);
-	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), LegacyFireWeapon.Get()))
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> FireWeaponFixture =
+		InstallEffectlessWeaponFixture(*Fixture->Items->WeaponDataTable, TEXT("Weapon_Fire_01"));
+	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), FireWeaponFixture.Get()))
 	{
 		return false;
 	}
 
-	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyWaterWeapon =
-		InstallLegacyWeaponFixture(*Fixture->Items->WeaponDataTable, TEXT("Weapon_Water_01"));
-	if (!TestNotNull(TEXT("동기 교체용 Water DA 사본"), LegacyWaterWeapon.Get()))
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> WaterWeaponFixture =
+		InstallEffectlessWeaponFixture(*Fixture->Items->WeaponDataTable, TEXT("Weapon_Water_01"));
+	if (!TestNotNull(TEXT("동기 교체용 Water DA 사본"), WaterWeaponFixture.Get()))
 	{
 		return false;
 	}
@@ -709,7 +712,7 @@ bool FWeaponAttackLeaseTest::RunTest(const FString& Parameters)
 		});
 	TestTrue(TEXT("공격 준비 요청 등록"), Request.IsValid());
 	// 비동기 검증이 끝날 때까지 시작 무기 사본 보유
-	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Done, LegacyFireWeapon = MoveTemp(LegacyFireWeapon), LegacyWaterWeapon = MoveTemp(LegacyWaterWeapon)]()
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Done, FireWeaponFixture = MoveTemp(FireWeaponFixture), WaterWeaponFixture = MoveTemp(WaterWeaponFixture)]()
 	{
 		return *Done || (FPlatformTime::Seconds() >= Fixture->Deadline && !TestTrue(TEXT("공격 준비 완료 대기"), false));
 	}));
@@ -869,8 +872,8 @@ bool FFireBurningMigrationTest::RunTest(const FString& Parameters)
 		for (const FPetAttackInfo* Info : {&FireA, &FireB})
 		{
 			const FCombatAttackSpec& Spec = Info->AttackSpec;
-			if (!TestTrue(TEXT("실제 발사체에 신규 효과 1개, 구형 효과 0개"),
-				Info->RuntimeState && Spec.OnHitEffects.Num() == 1 && Spec.DamageContext.StatusEffects.IsEmpty()))
+			if (!TestTrue(TEXT("실제 발사체에 적중 효과 1개"),
+				Info->RuntimeState && Spec.OnHitEffects.Num() == 1))
 			{
 				return true;
 			}
@@ -935,20 +938,12 @@ bool FFireBurningMigrationTest::RunTest(const FString& Parameters)
 			const UCombatStatusEffectComponent::FActiveStatusEffect* Record = Status->ActiveEffects.Find(BurningTag);
 			return Record ? *Record : UCombatStatusEffectComponent::FActiveStatusEffect{};
 		};
-		const auto Hit = [World, Status, &ReadBurning, Definition](const TCHAR* Case, const FPetAttackInfo& Fire, float Damage,
-			float Chance, int32 Seed, const FCombatHitRequest& Request, bool bLegacy = false)
+		const auto Hit = [World, Status, &ReadBurning](const TCHAR* Case, const FPetAttackInfo& Fire, float Damage,
+			float Chance, int32 Seed, const FCombatHitRequest& Request)
 		{
 			FCombatAttackSpec Spec = Fire.AttackSpec;
 			Spec.DamageBeforeTargetModifiers = Damage;
-			if (bLegacy)
-			{
-				Spec.OnHitEffects.Reset();
-				Spec.DamageContext.StatusEffects = {{Definition->EffectSpec, Chance}};
-			}
-			else
-			{
-				Spec.OnHitEffects[0].Chance = Chance;
-			}
+			Spec.OnHitEffects[0].Chance = Chance;
 			FRootAttackRuntimeState State(Spec.CascadeId, Seed, FCombatCascadeLimits());
 			const FCombatHitResult Result = FCombatHitResolver::ResolveHit(Request, Spec, &State);
 			const auto Record = ReadBurning();
@@ -975,36 +970,33 @@ bool FFireBurningMigrationTest::RunTest(const FString& Parameters)
 			return Enemy->EnemyRewardPayload.PetDamageMap.FindRef(Pet->GetPetRowName());
 		};
 
-		// 구형·신규의 0%·100%와 자연 만료 경계 대조
-		for (bool bLegacy : {true, false})
+		// 극단 확률의 피해·부착과 자연 만료 경계 검증
+		if (!PrepareEnemy(100.f))
 		{
-			if (!PrepareEnemy(100.f))
-			{
-				return true;
-			}
-			Hit(bLegacy ? TEXT("구형0") : TEXT("신규0"), FireA, 2.f, 0.f, SuccessSeed, NewHitRequest(), bLegacy);
-			CheckNoBurning(TEXT("0%에서 화상 없음"));
-			const double StartedAt = World->GetTimeSeconds();
-			const auto FullChance = Hit(bLegacy ? TEXT("구형100") : TEXT("신규100"),
-				FireA, 2.f, 1.f, MissSeed, NewHitRequest(), bLegacy);
-			const auto Initial = ReadBurning();
-			TestEqual(TEXT("100%에서 실제 난수 소비 없음"), FullChance.Value, 0);
-			TestTrue(TEXT("100% 화상 1레코드, 만료 5초, 첫 틱 1초"),
-				Status->ActiveEffects.Num() == 1 && Initial.Stacks == 1
-				&& FMath::IsNearlyEqual(Initial.ExpiresAt, StartedAt + 5.0, 0.001)
-				&& FMath::IsNearlyEqual(Initial.NextDamageAt, StartedAt + 1.0, 0.001));
-			TestEqual(TEXT("적용 즉시 지속 피해 없음"), DamageBy(PetA), 4.f);
-			for (int32 Tick = 1; Tick <= 4; ++Tick)
-			{
-				TickWorld(Tick == 1 ? 9 : 8);
-				TestEqual(TEXT("화상 틱당 5 피해 한 번"), DamageBy(PetA), 4.f + 5.f * Tick);
-			}
-			TickWorld(8);
-			CheckNoBurning(TEXT("5초 경계 뒤 자연 만료"));
-			TestEqual(TEXT("만료 경계에 다섯 번째 피해 없음"), DamageBy(PetA), 24.f);
-			UE_LOG(LogTemp, Display, TEXT("[FFireBurningMigrationTest] [P07][M02][M02-3] 자연 만료 구형=%d 시각=%.3f 귀속피해=%.2f 상태수=%d"),
-				bLegacy, World->GetTimeSeconds(), DamageBy(PetA), Status->ActiveEffects.Num());
+			return true;
 		}
+		const auto ZeroChance = Hit(TEXT("0%"), FireA, 2.f, 0.f, SuccessSeed, NewHitRequest());
+		TestEqual(TEXT("0%에서 실제 난수 소비 없음"), ZeroChance.Value, 0);
+		CheckNoBurning(TEXT("0%에서 화상 없음"));
+		const double StartedAt = World->GetTimeSeconds();
+		const auto FullChance = Hit(TEXT("100%"), FireA, 2.f, 1.f, MissSeed, NewHitRequest());
+		const auto Initial = ReadBurning();
+		TestEqual(TEXT("100%에서 실제 난수 소비 없음"), FullChance.Value, 0);
+		TestTrue(TEXT("100% 화상 1레코드, 만료 5초, 첫 틱 1초"),
+			Status->ActiveEffects.Num() == 1 && Initial.Stacks == 1
+			&& FMath::IsNearlyEqual(Initial.ExpiresAt, StartedAt + 5.0, 0.001)
+			&& FMath::IsNearlyEqual(Initial.NextDamageAt, StartedAt + 1.0, 0.001));
+		TestEqual(TEXT("적용 즉시 지속 피해 없음"), DamageBy(PetA), 4.f);
+		for (int32 Tick = 1; Tick <= 4; ++Tick)
+		{
+			TickWorld(Tick == 1 ? 9 : 8);
+			TestEqual(TEXT("화상 틱당 5 피해 한 번"), DamageBy(PetA), 4.f + 5.f * Tick);
+		}
+		TickWorld(8);
+		CheckNoBurning(TEXT("5초 경계 뒤 자연 만료"));
+		TestEqual(TEXT("만료 경계에 다섯 번째 피해 없음"), DamageBy(PetA), 24.f);
+		UE_LOG(LogTemp, Display, TEXT("[FFireBurningMigrationTest] [P07][M02][M02-3] 자연 만료 시각=%.3f 귀속피해=%.2f 상태수=%d"),
+			World->GetTimeSeconds(), DamageBy(PetA), Status->ActiveEffects.Num());
 
 		// 실피해 0·치명타격·중복 타격·이전 활성 세대 차단
 		if (!PrepareEnemy(100.f, 1.f))
@@ -1323,8 +1315,7 @@ bool FOperatingWeaponStatusMigrationTest::RunTest(const FString& Parameters)
 
 		const FPetAttackInfo Shot = Projectile->GetCurrentAttackInfo();
 		const bool bHasEffect = Case.Status != nullptr;
-		if (!TestTrue(TEXT("발사 스냅샷의 신규·구형 배열 수"), Shot.AttackSpec.DamageContext.StatusEffects.IsEmpty()
-			&& Shot.AttackSpec.OnHitEffects.Num() == (bHasEffect ? 1 : 0)
+		if (!TestTrue(TEXT("발사 스냅샷의 적중 효과 수"), Shot.AttackSpec.OnHitEffects.Num() == (bHasEffect ? 1 : 0)
 			&& Shot.RuntimeState.IsValid() == bHasEffect))
 		{
 			return true;
@@ -1333,8 +1324,8 @@ bool FOperatingWeaponStatusMigrationTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("운영 발사체 실제 피해와 풀 반환"), Projectile->IsHidden() && Enemy->EnemyRewardPayload.TotalDamageReceiced > 0.f);
 		if (!bHasEffect)
 		{
-			TestTrue(TEXT("빈 무기 DA의 레거시·적중·이벤트 배열 0개"),
-				Data->OnDamageStatusEffects.IsEmpty() && Data->OnHitEffects.IsEmpty() && Data->EventEffects.IsEmpty());
+			TestTrue(TEXT("빈 무기 DA의 적중·이벤트 배열 0개"),
+				Data->OnHitEffects.IsEmpty() && Data->EventEffects.IsEmpty());
 			for (const TCHAR* TagName : {TEXT("Combat.Status.Burning"), TEXT("Combat.Status.Wet"), TEXT("Combat.Status.Frostbite")})
 			{
 				TestFalse(TEXT("효과 없는 무기는 기존 상태이상 미부착"), Status->HasStatus(FGameplayTag::RequestGameplayTag(TagName)));
@@ -1521,7 +1512,6 @@ bool FWeaponExplosionTest::RunTest(const FString& Parameters)
 	const TStrongObjectPtr<UCombatStatusEffectDataAsset> Wet(NewObject<UCombatStatusEffectDataAsset>());
 	const TStrongObjectPtr<UWeaponDamageModifierEffectDataAsset> Modifier(NewObject<UWeaponDamageModifierEffectDataAsset>());
 	const FGameplayTag FireTag = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Fire"));
-	const FGameplayTag LegacyTag = FGameplayTag::RequestGameplayTag(TEXT("Combat.Status.Frostbite"));
 	Burning->EffectSpec.StatusTag = FGameplayTag::RequestGameplayTag(TEXT("Combat.Status.Burning"));
 	Burning->EffectSpec.DurationSeconds = 5.f;
 	Burning->EffectSpec.PeriodicDamage.bEnabled = true;
@@ -1611,9 +1601,6 @@ bool FWeaponExplosionTest::RunTest(const FString& Parameters)
 		Spec.DamageContext.Element = FireTag;
 		Spec.DamageContext.SourcePetInstanceId = FGuid::NewGuid();
 		Spec.DamageContext.SourcePetRowName = TEXT("ExplosionTestPet");
-		FCombatStatusApplication& Legacy = Spec.DamageContext.StatusEffects.AddDefaulted_GetRef();
-		Legacy.EffectSpec.StatusTag = LegacyTag;
-		Legacy.EffectSpec.DurationSeconds = 5.f;
 		Spec.RootAttackId = FGuid::NewGuid();
 		Spec.AttackInstanceId = Spec.RootAttackId;
 		Spec.ProcAttackScopeId = Spec.RootAttackId;
@@ -1668,9 +1655,8 @@ bool FWeaponExplosionTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("벽 뒤 넉백 없음"), Blocked->GetCharacterMovement()->PendingLaunchVelocity.IsZero());
 
 		UCombatStatusEffectComponent* Status = Near->FindComponentByClass<UCombatStatusEffectComponent>();
-		TestTrue(TEXT("폭발 하위 화상만 적용하고 원본 무기 효과와 레거시 상태를 상속하지 않음"),
-			Status && Status->HasStatus(Burning->EffectSpec.StatusTag) && !Status->HasStatus(Wet->EffectSpec.StatusTag)
-			&& !Status->HasStatus(LegacyTag));
+		TestTrue(TEXT("폭발 하위 화상 적용 및 원본 무기 젖음 상속 차단"),
+			Status && Status->HasStatus(Burning->EffectSpec.StatusTag) && !Status->HasStatus(Wet->EffectSpec.StatusTag));
 		if (!bLethal)
 		{
 			TestEqual(TEXT("직격 생존 적에 폭발 추가 피해 1회"), Health->GetPropertyValue_InContainer(Direct), 70.f);
@@ -1682,6 +1668,480 @@ bool FWeaponExplosionTest::RunTest(const FString& Parameters)
 			DebugQueries->GetInt(), bLethal, QueryLog.Queries.Num() - QueryStart, Health->GetPropertyValue_InContainer(Near));
 	}
 
+	return true;
+}
+
+namespace
+{
+struct FWeaponAreaTestWorld
+{
+	UGameInstance* Instance = NewObject<UGameInstance>(GEngine);
+	UWorld* World = nullptr;
+	UWeaponAreaSubsystem* Areas = nullptr;
+	UObjectPoolSubsystem* Pool = nullptr;
+	uint64 TestFrame = GFrameCounter;
+
+	bool Initialize()
+	{
+		Instance->AddToRoot();
+		Instance->InitializeStandalone();
+		World = Instance->GetWorld();
+		const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/Engine.GameModeBase"), TRAVEL_Absolute);
+		if (!World || !World->SetGameMode(URL))
+		{
+			return false;
+		}
+		World->CreateAISystem();
+		World->InitializeActorsForPlay(URL);
+		World->BeginPlay();
+		Areas = World->GetSubsystem<UWeaponAreaSubsystem>();
+		Pool = World->GetSubsystem<UObjectPoolSubsystem>();
+		return Areas && Pool;
+	}
+
+	~FWeaponAreaTestWorld()
+	{
+		if (World)
+		{
+			World->EndPlay(EEndPlayReason::EndPlayInEditor);
+			Instance->Shutdown();
+			GEngine->DestroyWorldContext(World);
+			World->DestroyWorld(false);
+		}
+		Instance->RemoveFromRoot();
+	}
+
+	void Advance(float Seconds, float Step = 0.125f)
+	{
+		TGuardValue<uint64> RestoreFrameCounter(GFrameCounter, GFrameCounter);
+		float& FrameLimit = World->GetWorldSettings()->MaxUndilatedFrameTime;
+		TGuardValue<float> RestoreFrameLimit(FrameLimit, FMath::Max(FrameLimit, Step));
+		for (float Elapsed = 0.f; Elapsed < Seconds; Elapsed += Step)
+		{
+			GFrameCounter = ++TestFrame;
+			World->Tick(LEVELTICK_All, FMath::Min(Step, Seconds - Elapsed));
+		}
+	}
+
+	TArray<TWeakObjectPtr<AWeaponAreaActor>> GetAreas() const
+	{
+		TArray<TWeakObjectPtr<AWeaponAreaActor>> Result;
+		Areas->GetActiveAreas(Result);
+		return Result;
+	}
+
+	ABaseEnemyCharacter* SpawnEnemy(const FVector& Position) const
+	{
+		FActorSpawnParameters Spawn;
+		Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ABaseEnemyCharacter* Enemy = World->SpawnActor<ABaseEnemyCharacter>(Position, FRotator::ZeroRotator, Spawn);
+		FEnemyDataRow Row{};
+		Row.Health = 100.f;
+		if (!Enemy || !Enemy->TryInitializeEnemy(Row, FWaveDifficultyValues()) || !Enemy->MarkEnemyCombatReady())
+		{
+			return nullptr;
+		}
+		Enemy->GetCapsuleComponent()->SetCollisionObjectType(ECC_GameTraceChannel3);
+		Enemy->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		Enemy->GetCharacterMovement()->DisableMovement();
+		return Enemy;
+	}
+};
+
+FCombatAttackSpec MakeAreaAttack()
+{
+	FCombatAttackSpec Attack;
+	Attack.DamageBeforeTargetModifiers = 1.f;
+	Attack.DamageContext.SourcePetInstanceId = FGuid::NewGuid();
+	Attack.DamageContext.Element = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Fire"));
+	Attack.RootAttackId = FGuid::NewGuid();
+	Attack.AttackInstanceId = FGuid::NewGuid();
+	Attack.ProcAttackScopeId = FGuid::NewGuid();
+	Attack.CascadeId = FGuid::NewGuid();
+	return Attack;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponAreaLifecycleTest, "BornToEndure.Pet.P07.WeaponAreaLifecycle",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWeaponAreaLifecycleTest::RunTest(const FString& Parameters)
+{
+	FWeaponAreaTestWorld TestWorld;
+	if (!TestTrue(TEXT("장판 격리 월드 준비"), TestWorld.Initialize()))
+	{
+		return false;
+	}
+	const TStrongObjectPtr<UAreaWeaponEffectDataAsset> Area(NewObject<UAreaWeaponEffectDataAsset>());
+	Area->RadiusCm = 500.f;
+	const FVector Center(0, 0, 100);
+	ABaseEnemyCharacter* Enemy = TestWorld.SpawnEnemy(Center);
+	const FFloatProperty* Health = FindFProperty<FFloatProperty>(ABaseEnemyCharacter::StaticClass(), TEXT("CurrentHealth"));
+	if (!Enemy || !Health)
+	{
+		AddError(TEXT("장판 피해 측정 대상 준비 실패"));
+		return false;
+	}
+
+	FCombatAttackSpec Attack = MakeAreaAttack();
+	TSharedPtr<const FWeaponEffectAssetLease> Lease = MakeShared<FWeaponEffectAssetLease>();
+	const TWeakPtr<const FWeaponEffectAssetLease> WeakLease = Lease;
+	if (!TestTrue(TEXT("30초 장판 시작"), TestWorld.Areas->TryActivateArea(Center, *Area, Attack, Lease)))
+	{
+		return false;
+	}
+	AWeaponAreaActor* Actor = TestWorld.GetAreas()[0].Get();
+	FWeaponAreaDebugState InitialState;
+	Actor->GetDebugState(InitialState);
+	Lease.Reset();
+	Attack.DamageBeforeTargetModifiers = 20.f;
+	TestTrue(TEXT("외부 장착 참조 해제 후 장판 Lease 유지"), WeakLease.IsValid());
+	TestWorld.Advance(0.875f);
+	TestEqual(TEXT("생성 직후부터 첫 예약 전 피해 0"), Health->GetPropertyValue_InContainer(Enemy), 100.f);
+	// 타이머 매니저의 프레임 경계 처리 여유를 두고 첫 공격 확인
+	TestWorld.Advance(0.375f);
+	TestEqual(TEXT("첫 예약 후 최초 스냅샷으로 피해 적용"), Health->GetPropertyValue_InContainer(Enemy), 99.f);
+	TestWorld.Advance(28.f);
+	TestEqual(TEXT("29번째 공격"), Health->GetPropertyValue_InContainer(Enemy), 71.f);
+	TestWorld.Advance(1.f);
+	TestEqual(TEXT("30번째 공격 후 종료"), Health->GetPropertyValue_InContainer(Enemy), 70.f);
+	TestEqual(TEXT("자연 종료 후 슬롯 0"), TestWorld.GetAreas().Num(), 0);
+	TestFalse(TEXT("자연 종료 후 마지막 Lease 해제"), WeakLease.IsValid());
+	TestWorld.Advance(1.f);
+	TestEqual(TEXT("31초 추가 피해 없음"), Health->GetPropertyValue_InContainer(Enemy), 70.f);
+
+	// 같은 Actor를 반복 회수하고 이전 장판 ID가 되살아나지 않는지 확인
+	Lease = MakeShared<FWeaponEffectAssetLease>();
+	TSet<FGuid> UsedIds{InitialState.AreaInstanceId};
+	for (int32 Cycle = 0; Cycle < 100; ++Cycle)
+	{
+		if (!TestWorld.Areas->TryActivateArea(Center, *Area, Attack, Lease))
+		{
+			AddError(TEXT("반복 풀 재사용 실패"));
+			return false;
+		}
+		AWeaponAreaActor* Reused = TestWorld.GetAreas()[0].Get();
+		FWeaponAreaDebugState State;
+		Reused->GetDebugState(State);
+		TestTrue(TEXT("동일 Actor와 신규 ID, 초기 틱 0"),
+			Reused == Actor && State.AreaInstanceId.IsValid() && !UsedIds.Contains(State.AreaInstanceId)
+			&& State.AttackTickIndex == 0);
+		UsedIds.Add(State.AreaInstanceId);
+		TestWorld.Pool->ReturnPoolActor(Reused);
+	}
+	TestEqual(TEXT("100회 중도 회수 후 잔류 0"), TestWorld.GetAreas().Num(), 0);
+	TestWorld.Advance(1.f);
+	TestEqual(TEXT("회수한 이전 타이머에서 추가 피해 없음"), Health->GetPropertyValue_InContainer(Enemy), 70.f);
+
+	Area->DurationSeconds = 2.f;
+	TestTrue(TEXT("지연 검증용 장판 시작"), TestWorld.Areas->TryActivateArea(Center, *Area, Attack, Lease));
+	TestWorld.Advance(0.125f);
+	TestWorld.Advance(5.f, 5.f);
+	TestEqual(TEXT("만료를 넘긴 지연에서 누락 공격을 몰아서 실행하지 않음"), Health->GetPropertyValue_InContainer(Enemy), 70.f);
+	TestEqual(TEXT("지연 종료 후 슬롯 0"), TestWorld.GetAreas().Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponAreaDamageTest, "BornToEndure.Pet.P07.WeaponAreaDamage",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWeaponAreaDamageTest::RunTest(const FString& Parameters)
+{
+	FWeaponAreaTestWorld TestWorld;
+	if (!TestTrue(TEXT("장판 격리 월드 준비"), TestWorld.Initialize()))
+	{
+		return false;
+	}
+	const TStrongObjectPtr<UAreaWeaponEffectDataAsset> Area(NewObject<UAreaWeaponEffectDataAsset>());
+	const TStrongObjectPtr<UStatusWeaponEffectDataAsset> Effect(NewObject<UStatusWeaponEffectDataAsset>());
+	const TStrongObjectPtr<UCombatStatusEffectDataAsset> Burning(NewObject<UCombatStatusEffectDataAsset>());
+	const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(TEXT("Combat.Status.Burning"));
+	Burning->EffectSpec.StatusTag = Tag;
+	Burning->EffectSpec.StackPolicy = ECombatStatusStackPolicy::Refresh;
+	Burning->EffectSpec.DurationSeconds = 10.f;
+	Burning->EffectSpec.PeriodicDamage.bEnabled = true;
+	Burning->EffectSpec.PeriodicDamage.IntervalSeconds = 5.f;
+	Burning->EffectSpec.PeriodicDamage.Magnitude = 1.f;
+	Effect->StatusDefinition = Burning.Get();
+	Area->RadiusCm = 10000.f;
+	Area->OnHitEffects.Add(MakeBinding(TEXT("AreaBurning"), EWeaponEffectTrigger::OnDamageApplied, Effect.Get()));
+	const FVector Center(0, 0, 100);
+	ABaseEnemyCharacter* Near = nullptr;
+	ABaseEnemyCharacter* Far = nullptr;
+	for (int32 Index = 0; Index < 65; ++Index)
+	{
+		ABaseEnemyCharacter* Enemy = TestWorld.SpawnEnemy(Center + FVector(Index * 120.0, 0, 0));
+		if (!TestNotNull(TEXT("범위 피해 측정 대상"), Enemy))
+		{
+			return false;
+		}
+		if (Index == 0)
+		{
+			Near = Enemy;
+		}
+		Far = Enemy;
+	}
+	UBoxComponent* Duplicate = NewObject<UBoxComponent>(Near);
+	Duplicate->SetupAttachment(Near->GetRootComponent());
+	Duplicate->InitBoxExtent(FVector(12));
+	Duplicate->SetCollisionObjectType(ECC_GameTraceChannel3);
+	Duplicate->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Duplicate->RegisterComponent();
+
+	const TSharedPtr<const FWeaponEffectAssetLease> Lease = MakeShared<FWeaponEffectAssetLease>();
+	const FCombatAttackSpec Attack = MakeAreaAttack();
+	for (int32 Index = 0; Index < 2; ++Index)
+	{
+		TestTrue(TEXT("겹친 장판 시작"), TestWorld.Areas->TryActivateArea(Center, *Area, Attack, Lease));
+	}
+	TestWorld.Advance(1.25f);
+	for (const TWeakObjectPtr<AWeaponAreaActor>& Actor : TestWorld.GetAreas())
+	{
+		FWeaponAreaDebugState State;
+		Actor->GetDebugState(State);
+		TestEqual(TEXT("중복 컴포넌트 제외 후보 65명"), State.LastTickResult.CandidateCount, 65);
+		TestEqual(TEXT("각 장판에서 독립적으로 피해 상한 64명"), State.LastTickResult.AcceptedCount, 64);
+	}
+	const FFloatProperty* Health = FindFProperty<FFloatProperty>(ABaseEnemyCharacter::StaticClass(), TEXT("CurrentHealth"));
+	if (!TestNotNull(TEXT("대상 체력 프로퍼티"), Health))
+	{
+		return false;
+	}
+	TestEqual(TEXT("겹친 두 장판의 직접 피해는 각각 한 번"), Health->GetPropertyValue_InContainer(Near), 98.f);
+	TestEqual(TEXT("상한을 초과한 가장 먼 대상 피해 0"), Health->GetPropertyValue_InContainer(Far), 100.f);
+	UCombatStatusEffectComponent* Status = Near->FindComponentByClass<UCombatStatusEffectComponent>();
+	double ExpiresAt = 0.0;
+	double NextDotAt = 0.0;
+	if (!TestTrue(TEXT("첫 틱에 화상 적용"), Status && Status->GetActiveStatusTiming(Tag, ExpiresAt, NextDotAt)))
+	{
+		return false;
+	}
+	TestWorld.Advance(1.f);
+	double RefreshExpiresAt = 0.0;
+	double RefreshDotAt = 0.0;
+	TestTrue(TEXT("재적용 성공은 만료만 연장하고 다음 DoT 시각 보존"),
+		Status->GetActiveStatusTiming(Tag, RefreshExpiresAt, RefreshDotAt)
+		&& RefreshExpiresAt > ExpiresAt && RefreshDotAt == NextDotAt);
+
+	// 실제 확률 사용 시 이미 화상인 대상도 장판별로 다시 추첨
+	for (const TWeakObjectPtr<AWeaponAreaActor>& Actor : TestWorld.GetAreas())
+	{
+		TestWorld.Pool->ReturnPoolActor(Actor.Get());
+	}
+	Area->OnHitEffects[0].Chance = 0.20f;
+	TestTrue(TEXT("확률 장판 A 시작"), TestWorld.Areas->TryActivateArea(Center, *Area, Attack, Lease));
+	TestTrue(TEXT("확률 장판 B 시작"), TestWorld.Areas->TryActivateArea(Center, *Area, Attack, Lease));
+	TestWorld.Advance(1.25f);
+	for (const TWeakObjectPtr<AWeaponAreaActor>& Actor : TestWorld.GetAreas())
+	{
+		FWeaponAreaDebugState State;
+		Actor->GetDebugState(State);
+		TestEqual(TEXT("활성 화상 대상 포함 장판별 새 추첨 64회"), State.LastTickResult.RngDrawCount, 64);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponAreaCapacityTest, "BornToEndure.Pet.P07.WeaponAreaCapacity",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWeaponAreaCapacityTest::RunTest(const FString& Parameters)
+{
+	FWeaponAreaTestWorld TestWorld;
+	if (!TestTrue(TEXT("장판 격리 월드 준비"), TestWorld.Initialize()))
+	{
+		return false;
+	}
+	const TStrongObjectPtr<UAreaWeaponEffectDataAsset> Area(NewObject<UAreaWeaponEffectDataAsset>());
+	Area->RadiusCm = 500.f;
+	const TSharedPtr<const FWeaponEffectAssetLease> Lease = MakeShared<FWeaponEffectAssetLease>();
+	FCombatAttackSpec Attack = MakeAreaAttack();
+	const TStrongObjectPtr<UPetWeaponItemDataAsset> Weapon(NewObject<UPetWeaponItemDataAsset>());
+	Attack.EffectOwnerId = FSoftObjectPath(Weapon.Get());
+	const FVector Center(0, 0, 100);
+	TestFalse(TEXT("예약 후 Lease 없는 초기화 실패"), TestWorld.Areas->TryActivateArea(Center, *Area, Attack, nullptr));
+	TestEqual(TEXT("초기화 실패 후 잔류 슬롯 0"), TestWorld.GetAreas().Num(), 0);
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		TestTrue(TEXT("동일 Pet 장판 슬롯 확보"), TestWorld.Areas->TryActivateArea(Center, *Area, Attack, Lease));
+	}
+	TestFalse(TEXT("동일 Pet의 네 번째 장판 거부"), TestWorld.Areas->TryActivateArea(Center, *Area, Attack, Lease));
+
+	// 실피해 진입점에서 바닥이 있어도 상한 도달 시 30% 추첨을 건너뜀
+	AActor* Floor = TestWorld.World->SpawnActor<AActor>();
+	ABaseEnemyCharacter* Enemy = TestWorld.SpawnEnemy(Center);
+	if (!Floor || !Enemy)
+	{
+		AddError(TEXT("상한 검증용 바닥 및 대상 생성 실패"));
+		return false;
+	}
+	UBoxComponent* FloorBox = NewObject<UBoxComponent>(Floor);
+	Floor->SetRootComponent(FloorBox);
+	FloorBox->InitBoxExtent(FVector(500, 500, 10));
+	FloorBox->SetCollisionObjectType(ECC_WorldStatic);
+	FloorBox->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	FloorBox->SetCollisionResponseToAllChannels(ECR_Block);
+	FloorBox->SetWorldLocation(FVector(0, 0, -10));
+	FloorBox->RegisterComponent();
+	FHitResult FloorHit;
+	const bool bFloorFound = TestWorld.World->LineTraceSingleByObjectType(FloorHit, Center + FVector(0, 0, 10),
+		Center - FVector(0, 0, 500), FCollisionObjectQueryParams(ECC_WorldStatic));
+	if (!TestTrue(TEXT("상한 검사 전에 유효한 설치 바닥 확인"),
+		bFloorFound && FloorHit.GetActor() == Floor && !FloorHit.bStartPenetrating && FloorHit.ImpactNormal.Z > 0.0))
+	{
+		return false;
+	}
+	FWeaponEffectBinding Binding = MakeBinding(TEXT("PlaceArea"), EWeaponEffectTrigger::OnDamageApplied, Area.Get());
+	Binding.Chance = 0.30f;
+	Binding.ProcScope = EWeaponProcScope::PerAttack;
+	Attack.OnHitEffects.Add(Binding);
+	FCombatHitRequest Request;
+	Request.Target = FCombatTargetRef::Capture(Enemy);
+	Request.AttackId = FGuid::NewGuid();
+	Request.ImpactPoint = Center;
+	Request.AssetLease = Lease;
+	FRootAttackRuntimeState CappedState(Attack.CascadeId, 42, FCombatCascadeLimits{});
+	TestEqual(TEXT("상한에서 직격 피해 유지"), FCombatHitResolver::ResolveHit(Request, Attack, &CappedState).AppliedDamage, 1.f);
+	TestEqual(TEXT("상한에서 장판 RNG 추첨 생략"), CappedState.GetRngDrawCount(), 0);
+	TestEqual(TEXT("기존 장판 3개 보존"), TestWorld.GetAreas().Num(), 3);
+	TestWorld.Pool->ReturnPoolActor(TestWorld.GetAreas().Last().Get());
+	int32 SuccessSeed = 0;
+	while (FRandomStream(SuccessSeed).GetFraction() >= Binding.Chance)
+	{
+		++SuccessSeed;
+	}
+	Request.AttackId = FGuid::NewGuid();
+	FRootAttackRuntimeState OpenState(Attack.CascadeId, SuccessSeed, FCombatCascadeLimits{});
+	FCombatHitResolver::ResolveHit(Request, Attack, &OpenState);
+	TestEqual(TEXT("슬롯이 열리면 30% 난수 한 번 사용"), OpenState.GetRngDrawCount(), 1);
+	if (!TestEqual(TEXT("바닥과 슬롯이 유효하면 실제 피격에서 장판 생성"), TestWorld.GetAreas().Num(), 3))
+	{
+		return false;
+	}
+
+	for (int32 Index = 3; Index < 48; ++Index)
+	{
+		Attack.DamageContext.SourcePetInstanceId = FGuid::NewGuid();
+		TestTrue(TEXT("월드 장판 슬롯 확보"), TestWorld.Areas->TryActivateArea(Center, *Area, Attack, Lease));
+	}
+	Attack.DamageContext.SourcePetInstanceId = FGuid::NewGuid();
+	TestFalse(TEXT("49번째 월드 장판 거부"), TestWorld.Areas->TryActivateArea(Center, *Area, Attack, Lease));
+	TestEqual(TEXT("기존 월드 장판 48개 보존"), TestWorld.GetAreas().Num(), 48);
+
+	for (const TWeakObjectPtr<AWeaponAreaActor>& Actor : TestWorld.GetAreas())
+	{
+		Actor->Destroy();
+	}
+	TestEqual(TEXT("EndPlay에서 월드 슬롯 전량 회수"), TestWorld.GetAreas().Num(), 0);
+
+	// 실제 장착 준비에서 받은 Lease로 장판을 만들고 교체와 Downed 이후 피해 확인
+	const TSharedRef<FPreparedWeaponFixture> Fixture = MakeShared<FPreparedWeaponFixture>();
+	if (!TestTrue(TEXT("장판 무기 준비 테스트 초기화"), Fixture->Init() && Fixture->MakeWeaponData()))
+	{
+		return false;
+	}
+	const TStrongObjectPtr<UPetFireWeaponItemDataAsset> FireWeaponFixture = InstallEffectlessWeaponFixture(*Fixture->Items->WeaponDataTable, TEXT("Weapon_Fire_01"));
+	APetCompanionCharacter* Pet = FireWeaponFixture ? Fixture->Manager->SpawnAndAddPet(TEXT("Pet_02"),
+		TSoftObjectPtr<UPetBaseDataAsset>(FSoftObjectPath(TestPetPath))) : nullptr;
+	if (!TestNotNull(TEXT("장판 출처 Pet 준비"), Pet))
+	{
+		return false;
+	}
+	const TSharedRef<bool> Done = MakeShared<bool>(false);
+	const TWeakPtr<FPreparedWeaponFixture> WeakFixture = Fixture;
+	const FGuid PrepareId = Pet->GetItemComponent()->RequestWeaponPreparation(TEXT("P07_Prepared"),
+		[this, WeakFixture, Pet, Done](FGuid RequestId, bool bPrepared)
+	{
+		const TSharedPtr<FPreparedWeaponFixture> Active = WeakFixture.Pin();
+		if (!Active || !TestTrue(TEXT("Lease를 가진 무기 장착"),
+			bPrepared && Active->Manager->TryGivePreparedWeaponToPet(Pet, TEXT("P07_Prepared"), RequestId)))
+		{
+			*Done = true;
+			return;
+		}
+		UWorld* World = Active->World;
+		UWeaponAreaSubsystem* Areas = World->GetSubsystem<UWeaponAreaSubsystem>();
+		ABaseWeapon* Equipped = Pet->GetCombatComponent()->DefaultWeaponClassTest.Get();
+		UAreaWeaponEffectDataAsset* PreparedArea = NewObject<UAreaWeaponEffectDataAsset>();
+		PreparedArea->RadiusCm = 500.f;
+		const FVector Center(0, 0, 300);
+		FCombatAttackSpec Snapshot = MakeAreaAttack();
+		Snapshot.DamageContext.SourceActor = Pet;
+		Snapshot.DamageContext.SourcePetInstanceId = Pet->GetPetInstanceId();
+		Snapshot.DamageContext.SourcePetRowName = TEXT("Pet_02");
+		const TWeakPtr<const FWeaponEffectAssetLease> PreviousLease = Equipped->GetEffectAssetLease();
+		if (!TestTrue(TEXT("실제 장착 Lease로 장판 활성화"), PreviousLease.IsValid()
+			&& Areas->TryActivateArea(Center, *PreparedArea, Snapshot, Equipped->GetEffectAssetLease())))
+		{
+			*Done = true;
+			return;
+		}
+		const FGuid SwapId = Pet->GetItemComponent()->RequestWeaponPreparation(TEXT("Weapon_Water_01"),
+			[this, WeakFixture, Pet, PreviousLease, Done, Center](FGuid Id, bool bReady)
+		{
+			const TSharedPtr<FPreparedWeaponFixture> Swapping = WeakFixture.Pin();
+			if (!Swapping || !TestTrue(TEXT("준비 완료 후 다른 무기로 교체"),
+				bReady && Swapping->Manager->TryGivePreparedWeaponToPet(Pet, TEXT("Weapon_Water_01"), Id)))
+			{
+				*Done = true;
+				return;
+			}
+			const FDamageEvent Damage;
+			Pet->TakeDamage(100000.f, Damage, nullptr, nullptr);
+			TestFalse(TEXT("장판 출처 Pet Downed"), Pet->IsPetAlive());
+			TestTrue(TEXT("교체 및 Downed 뒤 이전 Lease 유지"), PreviousLease.IsValid());
+
+			// 스트리머 콜백이 끝난 뒤 격리 월드에서 첫 틱을 실행
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+				[this, WeakFixture, PreviousLease, Done, Center](float)
+			{
+				const TSharedPtr<FPreparedWeaponFixture> Current = WeakFixture.Pin();
+				if (!Current)
+				{
+					*Done = true;
+					return false;
+				}
+				UWorld* TickWorld = Current->World;
+				ABaseEnemyCharacter* Enemy = TickWorld->SpawnActor<ABaseEnemyCharacter>(Center, FRotator::ZeroRotator);
+				FEnemyDataRow Row{};
+				Row.Health = 100.f;
+				if (TestTrue(TEXT("Downed 이후 피해 측정 대상 준비"),
+					Enemy && Enemy->TryInitializeEnemy(Row, FWaveDifficultyValues()) && Enemy->MarkEnemyCombatReady()))
+				{
+					Enemy->GetCapsuleComponent()->SetCollisionObjectType(ECC_GameTraceChannel3);
+					Enemy->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+					Enemy->GetCharacterMovement()->DisableMovement();
+					TGuardValue<uint64> RestoreFrameCounter(GFrameCounter, GFrameCounter);
+					for (int32 Frame = 0; Frame < 12; ++Frame)
+					{
+						++GFrameCounter;
+						TickWorld->Tick(LEVELTICK_All, 0.125f);
+					}
+					TestEqual(TEXT("Downed 이후 장판 피해의 Pet 귀속"),
+						Enemy->EnemyRewardPayload.PetDamageMap.FindRef(TEXT("Pet_02")), 1.f);
+				}
+				TArray<TWeakObjectPtr<AWeaponAreaActor>> Areas;
+				TickWorld->GetSubsystem<UWeaponAreaSubsystem>()->GetActiveAreas(Areas);
+				TestEqual(TEXT("교체와 Downed 이후 장판 유지"), Areas.Num(), 1);
+				for (const TWeakObjectPtr<AWeaponAreaActor>& Actor : Areas)
+				{
+					TickWorld->GetSubsystem<UObjectPoolSubsystem>()->ReturnPoolActor(Actor.Get());
+				}
+				TestFalse(TEXT("회수 후 이전 장착 Lease 해제"), PreviousLease.IsValid());
+				*Done = true;
+				return false;
+			}));
+		});
+		if (!TestTrue(TEXT("교체 무기 준비 요청 등록"), SwapId.IsValid()))
+		{
+			*Done = true;
+		}
+	});
+	TestTrue(TEXT("장판 무기 준비 요청 등록"), PrepareId.IsValid());
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Done, FireWeaponFixture]()
+	{
+		return *Done || (FPlatformTime::Seconds() >= Fixture->Deadline
+			&& !TestTrue(TEXT("장판 무기 교체 및 Downed 검사 대기"), false));
+	}));
 	return true;
 }
 
