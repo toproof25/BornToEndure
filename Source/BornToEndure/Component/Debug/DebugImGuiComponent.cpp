@@ -21,6 +21,9 @@
 #include "Subsystem/ItemPoolSubsystem.h"
 
 #include "Subsystem/ObjectPoolSubsystem.h"
+#include "Subsystem/WeaponAreaSubsystem.h"
+#include "Combat/WeaponAreaActor.h"
+#include "Component/CombatStatusEffectComponent.h"
 #include "Subsystem/EffectSubsystem.h"
 
 #include "GameFramework/Character.h"
@@ -567,6 +570,62 @@ void UDebugImGuiComponent::DrawSystemAndMemoryInfo()
 	if (bPoolHeaderOpen)
 	{
 		DrawObjectPoolInfo();
+	}
+
+	DrawWeaponAreaInfo();
+}
+
+void UDebugImGuiComponent::DrawWeaponAreaInfo()
+{
+	const UWorld* World = GetWorld();
+	const UWeaponAreaSubsystem* Areas = World ? World->GetSubsystem<UWeaponAreaSubsystem>() : nullptr;
+	if (!Areas || !ImGui::CollapsingHeader("무기 지속 장판"))
+	{
+		return;
+	}
+
+	// 마지막 틱 결과만 읽어 대상별 중첩 집계
+	TArray<TWeakObjectPtr<AWeaponAreaActor>> ActiveActors;
+	Areas->GetActiveAreas(ActiveActors);
+	ImGui::Text("활성 슬롯: %d", ActiveActors.Num());
+	TMap<TWeakObjectPtr<AActor>, int32> HitAreaCounts;
+	for (const TWeakObjectPtr<AWeaponAreaActor>& Actor : ActiveActors)
+	{
+		if (const AWeaponAreaActor* Area = Actor.Get())
+		{
+			FWeaponAreaDebugState State;
+			Area->GetDebugState(State);
+			ImGui::Text("ID %s | 틱 %d | 남은 %.2f초 | 최근 추첨 %d | 적중 %d/%d",
+				TCHAR_TO_UTF8(*State.AreaInstanceId.ToString()), State.AttackTickIndex, State.RemainingSeconds,
+				State.LastTickResult.RngDrawCount, State.LastTickResult.AcceptedCount, State.LastTickResult.CandidateCount);
+			for (const FCombatTargetRef& Target : State.LastTickResult.HitTargets)
+			{
+				if (Target.IsCurrent())
+				{
+					++HitAreaCounts.FindOrAdd(Target.Actor);
+				}
+			}
+		}
+	}
+
+	// 현재 대상 세대의 화상 시각 표시
+	const FGameplayTag BurningTag = FGameplayTag::RequestGameplayTag(TEXT("Combat.Status.Burning"), false);
+	for (const auto& Entry : HitAreaCounts)
+	{
+		const AActor* Target = Entry.Key.Get();
+		if (!Target)
+		{
+			continue;
+		}
+		const UCombatStatusEffectComponent* Status = Target->FindComponentByClass<UCombatStatusEffectComponent>();
+		double ExpiresAt = 0.0;
+		double NextDamageAt = 0.0;
+		ImGui::Text("%s | 최근 적중 장판 %d", TCHAR_TO_UTF8(*Target->GetName()), Entry.Value);
+		if (Status && Status->GetActiveStatusTiming(BurningTag, ExpiresAt, NextDamageAt))
+		{
+			ImGui::SameLine();
+			ImGui::Text("| 화상 만료 %.2f초 | 다음 DoT %.2f초", ExpiresAt, NextDamageAt);
+		}
 	}
 }
 
