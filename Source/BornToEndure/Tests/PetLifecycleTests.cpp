@@ -5,7 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
-#include "Tests/LegacyFireWeaponFixture.h"
+#include "Tests/WeaponEquipTestFixture.h"
 #include "Misc/ScopeExit.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -33,8 +33,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetLifecycleTest, "BornToEndure.Pet.P01.Lifecy
 
 bool FPetLifecycleTest::RunTest(const FString& Parameters)
 {
-	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyFireWeapon;
-	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyWaterWeapon;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> FireWeaponFixture;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> WaterWeaponFixture;
 
 	UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
 	GameInstance->AddToRoot();
@@ -71,13 +71,13 @@ bool FPetLifecycleTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	UDataTable* WeaponTable = DuplicateObject<UDataTable>(SourceTable, GameInstance);
-	LegacyFireWeapon = InstallLegacyFireWeaponFixture(*WeaponTable);
-	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), LegacyFireWeapon.Get()))
+	FireWeaponFixture = InstallEffectlessWeaponFixture(*WeaponTable, TEXT("Weapon_Fire_01"));
+	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), FireWeaponFixture.Get()))
 	{
 		return false;
 	}
-	LegacyWaterWeapon = InstallLegacyWeaponFixture(*WeaponTable, TEXT("Weapon_Water_01"));
-	if (!TestNotNull(TEXT("동기 장착용 Water DA 사본"), LegacyWaterWeapon.Get()))
+	WaterWeaponFixture = InstallEffectlessWeaponFixture(*WeaponTable, TEXT("Weapon_Water_01"));
+	if (!TestNotNull(TEXT("동기 장착용 Water DA 사본"), WaterWeaponFixture.Get()))
 	{
 		return false;
 	}
