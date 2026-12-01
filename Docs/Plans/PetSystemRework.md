@@ -160,7 +160,7 @@ P01 이후의 단계는 성공한 선행 단계 상태에서 개별 실행한다
 | P04 | Pet 피격·Downed | 필수 | P03 | COMPLETED | 자동 검증 8/8 통과. Pet HP 감소·Downed 후 공격 중단 사용자 확인. |
 | P05 | 상태이상 | 필수 | P04 | COMPLETED | 공용 효과 DA, 기간·스택·반환 정리, 자동화 및 화상 실전 확인. |
 | P06 | 가역 시너지와 단계 | 필수 | P02 | COMPLETED | 자동화와 테스트 데이터 검증 통과. 사용자 수동 테스트에서 시너지 적용·추가·제거에 따른 스탯 변화 확인. |
-| P07 | 공격 방식과 무기 효과 통합 | 기능 | P05, P06 | IN_PROGRESS | M01-C 구현 완료, 다음은 M02 운영 DA 이전. M00 기준선·M01 통합 검증 잔여와 M03 A/B·M04 회귀는 §18에서 추적. |
+| P07 | 공격 방식과 무기 효과 통합 | 기능 | P05, P06 | IN_PROGRESS | M02 통과. M03 A/B 구현과 시험 무기 연결 완료. M03 잔여 인수 및 M04 회귀는 §18에서 추적. |
 | P08 | AI 고유 액티브·무기 및 시너지 교체 | 기능 | P06, P07 공통 효과 계약 | NOT_STARTED | 자동 사용·취소, E 화염 보너스·조건부 스킬 교체와 복원, 시전 스냅샷·쿨타임 보존. |
 | P09 | 개별·전체 전술 | 기능 | P04, P08 | NOT_STARTED | 네 전술·Cancel·Abort, 일반 Focus, Downed 차단. |
 | P10 | Pet HUD·명령 표시 | 통합 | P02, P06, P09 | NOT_STARTED | 선택 대상의 표시·명령, 수명·기존 보상 UI 회귀. |
@@ -2092,6 +2092,12 @@ flowchart TD
 
 **M03-A2 마감 · 2026-12-01 KST** — 사용자가 `PetTest` PIE에서 폭발 발동, 적 피해 적용, 디버그 구체 표시를 확인했다. `Saved/Logs/BornToEndure.log`에서 테스트 무기 지급과 사전 로드 성공, 반경 500 cm 범위 조회 14회, 서로 다른 연쇄 ID 14개, 조회당 최대 10명 유효 적중을 대조했다. 예시 폭발에서 대상별 피해와 같은 타격 ID의 Burning 생성·갱신을 확인했다. 벽 뒤 차단과 넉백은 A1 격리 자동화에서 확인했다. PIE의 FX/SFX 개별 재생 횟수와 벽 뒤 차단·넉백은 별도 확인 기록이 없다. A2 연결·수동 검증을 마감하고 B 지속 장판을 다음 단계로 둔다.
 
+**M03-B1 구현·자동화 완료 · 2026-12-02 KST** — 실피해 확정 후 충돌점 아래의 설치 바닥과 슬롯을 확인한 뒤 장판 생성 확률을 판정한다. Pet·효과별 3개, 월드 48개, 틱당 유효 대상 64명으로 제한한다. 장판은 생성 시점의 피해 스냅샷과 Lease를 보관한다. 각 공격은 독립 연쇄로 공통 Resolver를 호출한다. UE 5.8.4 Editor UHT·컴파일·링크와 `BornToEndure.Pet` 23/23이 통과했다. 생성 즉시 피해 0, 첫 틱부터 30번째 틱까지 공격, 자연 종료 및 중도 반환, 지연 프레임에서 누락 틱 일괄 실행 방지, 풀 재사용 100회, 독립 중첩, Burning 갱신 시 DoT 주기 유지, 실제 무기 교체와 Downed 후 장판 유지 및 회수 후 Lease 해제를 자동화에서 확인했다. 로그는 `Saved/Logs/P07_M03_B1_PetRegression.log`에 있다.
+
+**M03-B2 저장·재조회 완료** — `DA_Weapon_Fire_Area_Test`는 기존 Fire 발사체를 사용하며 실피해 시 공격당 30%로 `DA_WeaponEffect_Fire_Area_Test`를 발동한다. 반경 500 cm, 피해 배율 1.0, 지속 시간 30초, 주기 1초로 저장했다. 대상별 Burning 20%에 기존 `DA_WeaponEffect_ApplyBurning`을, 지속 연출에 `NS_FireBarrier`를 연결했다. `DT_WeaponItem`에 `Weapon_Test_Fire_Area`를 `bDebugOnly=true`로 추가했다. 두 DA와 DataTable을 디스크에서 다시 로드해 Data Validation 3/3, 기존 6행의 무기 참조·ID·디버그 플래그 보존, 미저장 패키지 0을 확인했다. 운영 Fire, 상태·효과 Burning, 즉시 폭발 무기·효과, Niagara 원본, `PetTest`의 파일 해시가 작업 전과 일치했다. 편집 전 DataTable blob은 `6dc75d5`다.
+
+**M03-B 작업 마감 및 잔여 인수** — 사용자 `PetTest` PIE 로그의 시험 무기 지급 1회, 장판 Actor 생성 3회, 풀 사용 참조 0을 대조했다. 발사체 직격과 DoT의 공격 ID를 제외해 장판 피해로 분류한 Fire 피해는 291건이며 동일 공격 ID에서 Burning 생성 16건·갱신 41건이 기록됐다. Lightning 교체 뒤에도 장판 피해 4건과 갱신 2건이 이어졌다. 한 사례에서 갱신 34ms 뒤 기존 DoT가 실행됐다. 로그는 `Saved/Logs/BornToEndure.log`에 있다. 디버그 토글 설정과 Niagara 컴파일 기록을 확인했다. 판정 원·FX의 실제 표시와 소멸, 장판별 30번째 틱·자연 회수 및 중첩 피해의 PIE 개별 대조, Unreal Insights 부하 측정은 미확인이다. 남은 M03 인수를 확인한 뒤 M04 참조 전수 검사부터 재개한다.
+
 ```mermaid
 flowchart TD
     M02["현재 · M02 완료<br/>Fire / Water / Ice 상태이상 검증"] --> Hit["M03 · 기본 공격의 실제 피해 확정"]
@@ -2111,12 +2117,12 @@ flowchart TD
 - [x] A: 단일 대상 발사체 테스트 무기에 10% `PerAttack` 폭발과 하위 Burning을 연결했다. 순간 SphereOverlap과 Trace를 실행하며, 사용자가 PIE에서 폭발 피해와 디버그 구체를 확인했다. 넉백 및 폭발 Actor 생성 0은 A1 격리 자동화에서 확인했다.
 - [ ] A: FX/SFX 각각 한 번 재생하도록 연결했다. PIE에서 채널별 실제 재생 횟수는 별도 확인 기록이 없다.
 - [x] A: 대상별 새 AttackId, 같은 Root 기원, 폭발 전용 AttackSpec은 한 번 생성해 대상별 const 참조로 전달. 무기 효과 재상속 0. A1 C++ 및 격리 자동화 확인.
-- [ ] B: 30% 장판 생성 전에 소스·효과/월드 장판 슬롯 확인, 실패 시 생성 생략. 예약-Spawn 실패 보상·풀 반환 시 슬롯 해제 한 번만.
-- [ ] B: t=0 피해 0, 생성 후 t=1 첫 피해, 정상 조건 t=30의 30번째 공격 처리 후 회수. 같은 시점 수명 종료 경쟁 없는 단일 주기 로직.
-- [ ] B: 장판당 대상 최대 64 초기값. 같은 틱 내부에서만 대상 중복 제거, **다른 장판은 독립 피해**.
-- [ ] B: 매 틱 새 AttackInstance/ProcAttackScope/Cascade; 화상 20% PerHitTarget 새 추첨, 이미 Burning인 적도 추첨 후 성공하면 지속 시간 갱신, DoT 타이머 유지.
-- [ ] B: 생성 당시 Pet 스탯 스냅샷, 무기 교체/Downed 후 수명 유지, Actor·FX·Lease 독립 생명주기.
-- [ ] B: 최대 개수 상황에서 기존 30초 장판 삭제 없음, 신규 장판 거부 및 통계 기록.
+- [x] B: 생성 판정 전 Pet·효과별 3개와 월드 48개 상한 적용. 초기화 실패 및 풀 반환의 슬롯 회수 자동화 확인.
+- [x] B: 단일 공격 타이머로 생성 즉시 피해 0과 30번째 공격 직후 회수의 순서를 자동화에서 확인. 장판별 자연 종료의 PIE 대조는 잔여.
+- [x] B: 틱당 최대 64명, 틱 내부 중복 제거, 겹친 장판의 독립 피해를 자동화에서 확인.
+- [x] B: 매 틱 독립 공격 ID와 연쇄 예산을 사용. Burning 대상의 새 추첨과 갱신 시 DoT 시각 보존을 자동화에서 확인.
+- [x] B: 생성 당시 피해와 Lease 유지, 무기 교체·Downed 후 피해 및 회수 후 Lease 해제를 자동화에서 확인. 실제 FX 수명 확인은 잔여.
+- [x] B: 상한 도달 시 새 장판 거부, 확률 추첨 생략, 기존 장판 보존을 자동화에서 확인. 상한별 실측은 잔여.
 - [ ] ImGui PetTest: `AreaInstanceId`, TickIndex, 남은 초, 활성 슬롯, 최근 RNG 결과, Burning ExpireAt/NextDotTickAt 및 장판 겹침 수 표출.
 
 **M03 인수 조건 — A와 B의 실행 증거를 각각 남긴다.**
@@ -2126,14 +2132,93 @@ flowchart TD
 
 ##### M04 — 검증 후 레거시 제거·배포 준비
 
-- [ ] M02의 무기별 이전 매핑과 저장 후 재조회 결과를 전체 Weapon DA 목록과 대조한다. 이전 대상 누락 0, 기존 빈 항목 보존, 신규·구형 중복 0을 기록한다.
-- [ ] 구형 필드를 참조하는 C++/BP/테스트/에셋 직렬화 경로 탐색. 이전하지 않은 항목이 있다면 삭제 중단.
-- [ ] `OnDamageStatusEffects`와 레거시 이중 경로는 **회귀 테스트를 통과한 후에만** 삭제. `DA_Status_*` 자체는 유지.
-- [ ] 프로젝트 패키징/재시작/PIE/레벨 전환/장착 교체/풀링 반복 테스트 완료.
-- [ ] 테스트 결과, 설정값, 본문 표와 흐름도의 실제 구현 매핑 기록.
-- [ ] 변경 파일/변경 목적/기존→신규 DA 참조 매핑·복구 가능한 Git 버전 보고. 사용자 승인 없는 기존 BP·DA 삭제·RowName 변경 금지.
+**현재 상태 (2026-12-02 KST)** — 레거시 코드·반영 필드 제거와 제거 전후 자동 검증을 마쳤다. 사용자 수동 테스트와 Win64 Shipping 패키징이 남아 있어 M04 Gate는 **보류**, P07은 **IN_PROGRESS**다. **다음 작업은 아래 미완료 테스트부터 시작한다.** 결과와 증거를 기록한 뒤 M04 Gate를 판정하고 후속 작업으로 넘어간다.
 
-**M04 Gate — 배포 전 인수.** 운영 DA와 C++·BP·테스트·직렬화 참조 검사를 마치고 이전 전후 회귀를 확인한 뒤 레거시를 제거한다. 제거 후 Editor 재시작·PIE·레벨 전환·장착 교체·풀 반복·패키징에서 P01~P06 및 P07 회귀 결과를 기록한다. E 액티브 교체의 인수는 P08에서 수행한다.
+- [x] `DT_WeaponItem` 7개 행과 Asset Registry의 Weapon DA 7개를 대조했다. 미이관 항목 0, 신규·구형 중복 0, Lightning·Wind의 빈 배열 보존을 확인했다.
+- [x] C++·테스트·저장 패키지에서 구형 참조를 조사했다. Blueprint 57개와 맵 17개를 검색했고, Level Blueprint가 존재하는 맵 1개를 포함해 대상 호출·변수 노드는 0건이었다. Weapon DA 네이티브 클래스 2종의 기본 구형 배열도 비어 있었다.
+- [x] 제거 전 Pet 자동화와 Data Validation이 통과한 뒤 `OnDamageStatusEffects`와 레거시 적용 경로를 제거했다. `DA_Status_*`, 신규 `OnHitEffects`와 `EventEffects`, DT RowName 및 DA 경로는 보존했다. M04 에셋 편집과 저장은 0건이다.
+- [x] UE 5.8.4 Editor 빌드·재시작, Blueprint 컴파일, DA 재조회, Data Validation, Pet 자동화 및 발사체·장판 풀 반복을 확인했다.
+- [ ] 사용자 PIE·레벨 전환·장착 교체·플레이 회귀 및 Win64 Shipping 패키징 목록을 완료한다.
+- [ ] 배포 입력의 재현성과 복구 기준을 확인하고, 수동 결과까지 기록한 뒤 Gate를 판정한다.
+
+**Weapon DA 대조** — 구형 원본 비교 기준은 `aafd63d`다. 아래 현재값은 교체 전후 Editor에서 읽었으며, 재시작 후 모든 Weapon DA에서 구형 반영 필드가 사라지고 신규 배열과 DT 참조가 유지됨을 확인했다.
+
+| DT RowName | Weapon DA | 재조회한 효과 연결 |
+|---|---|---|
+| `Weapon_Fire_01` | `DA_Weapon_Fire_01` | `DA_WeaponEffect_ApplyBurning` → `DA_Status_Burning`, 25% |
+| `Weapon_Water_01` | `DA_Weapon_Water_01` | `DA_WeaponEffect_ApplyWet` → `DA_Status_Wet`, 50% |
+| `Weapon_Ice_01` | `DA_Weapon_Ice_01` | `DA_WeaponEffect_ApplyFrostbite` → `DA_Status_Frostbite`, 25% |
+| `Weapon_Lightning_01` | `DA_Weapon_Lightning_01` | `OnHitEffects`와 `EventEffects` 빈 배열 |
+| `Weapon_Wind_01` | `DA_Weapon_Wind_01` | `OnHitEffects`와 `EventEffects` 빈 배열 |
+| `Weapon_Test_Explosion` | `DA_Weapon_Fire_Explosion_Test` | `DA_WeaponEffect_Explosion_Test` 10%, 폭발 자체의 `DA_WeaponEffect_ApplyBurning` 20% |
+| `Weapon_Test_Fire_Area` | `DA_Weapon_Fire_Area_Test` | `DA_WeaponEffect_Fire_Area_Test` 30%, 장판 자체의 `DA_WeaponEffect_ApplyBurning` 20% |
+
+Fire·Water·Ice의 Binding은 각각 `DA_Weapon_Fire_01_ApplyBurning`, `DA_Weapon_Water_01_ApplyWet`, `DA_Weapon_Ice_01_ApplyFrostbite`다. 세 Binding의 트리거는 `OnDamageApplied`, 범위는 `PerHitTarget`, 쿨다운은 0초다. 폭발과 장판은 각각 자기 Effect DA의 자식 Binding을 사용한다.
+
+**반영 파일과 책임**
+
+| 파일 | M04 변경 목적 |
+|---|---|
+| `PetWeaponItemDataAsset.h`, `WeaponEffectDataAsset.cpp` | 구형 UPROPERTY와 `FWeaponStatusApplication` 제거. 이관 전용 중복 검사를 정리하고 신규 Binding 검증 보존 |
+| `BaseWeapon.h`, `BaseWeapon.cpp`, `PetCombatComponent.cpp` | 장착 시 구형 배열 해석·캐시·getter와 공격 스냅샷 주입 제거 |
+| `CombatDamageEvent.h`, `CombatStatusEffectTypes.h` | 피해 문맥의 `StatusEffects` 배열과 `FCombatStatusApplication` 제거 |
+| `BaseEnemyCharacter.h`, `BaseEnemyCharacter.cpp`, `PetCompanionCharacter.cpp` | 두 피격 클래스의 구형 적용 루프 제거. 적은 신규 효과로부터 확정된 상태 정의를 전달. 헤더는 `FCombatStatusEffectSpec` 전방 선언으로 의존성 명시 |
+| `CombatStatusEffectComponent.h`, `CombatStatusEffectComponent.cpp` | `TryApplyStatus`가 상태 정의를 직접 받음. 확률 판정은 Executor에서 수행. 컴포넌트는 중첩·갱신·주기 피해·만료 처리 |
+| `BaseProjectile.cpp`, `WeaponEffectExecutor.cpp`, `WeaponAreaActor.cpp` | 발사체의 구형 배열 집계 로그와 폭발·장판의 구형 배열 초기화 제거 |
+| `LegacyFireWeaponFixture.h`, `WeaponEquipTestFixture.h` | 구형 상태 주입 Fixture 삭제. 테스트용 DT에 효과 없는 메모리 무기 사본을 연결하는 Fixture 추가 |
+| `PetLifecycleTests.cpp`, `PetItemStatTests.cpp`, `PetDamageTests.cpp`, `PetHealthTests.cpp`, `PetSynergyTests.cpp` | 동기 장착 Fixture 교체. 발사체 풀 테스트의 구형 필드 단언 정리 |
+| `PetStatusEffectTests.cpp`, `WeaponEffectTests.cpp` | 적 상태이상은 신규 Resolver로 검증. Pet은 테스트에서 상태를 직접 부착한 뒤 실제 `TakeDamage`로 Downed를 일으켜 둔화·정리를 검증. 화상 경계값·무기 교체·폭발 효과 분리·장판 수명 회귀 유지 |
+| `PetSystemRework.md` | 검증 결과·미완료 항목·재개 지점 기록 |
+
+```mermaid
+flowchart TD
+    A["DT_WeaponItem → Weapon DA와 Effect DA"] --> B["UPetCombatComponent::BuildAttackInfo"]
+    B --> C["ABaseProjectile::OnProjectileHit"]
+    C --> D["FCombatHitResolver::ResolveHit"]
+    D --> E["FWeaponEffectExecutor::HandleResolvedHit"]
+    E -->|"상태 발동 확정"| F["ABaseEnemyCharacter::TryApplyWeaponStatus"]
+    F --> G["UCombatStatusEffectComponent::TryApplyStatus"]
+    E -->|"폭발·장판"| H["자체 OnHitEffects로 자식 공격 구성"]
+    H --> D
+```
+
+검증 흐름은 **참조 검사 → DA 이관 대조 → 제거 전 회귀 → 레거시 제거 → 제거 후 회귀** 순으로 진행했다. 런타임에서는 Weapon DA의 Binding이 발사 시 공격 스냅샷에 들어간다. 적중 결과를 받은 Executor가 발동을 판정하고 기존 `DA_Status_*`에서 읽은 상태 정의를 적에게 전달한다. 상태이상 컴포넌트는 부착 이후의 피해 주기와 수명을 관리한다.
+
+**확인된 결과**
+
+| 검증 | 실행 결과 |
+|---|---|
+| 제거 전 기준선 | Data Validation 18/18, Pet 자동화 23/23. 화상 구형·신규 모두 0%에서 상태 0개, 100%에서 상태 1개. 첫 DoT 1초, 만료 5초, 테스트의 누적 귀속 피해 24로 일치 |
+| UE 5.8.4 Editor 빌드 | `BornToEndureEditor Win64 Development` UHT·컴파일·링크 성공 |
+| Editor 재시작·Blueprint | 새 Editor에서 Weapon DA 7개와 `DT_WeaponItem`을 재조회. 관련 Blueprint 컴파일 17/17, 오류·경고 0, 미저장 패키지 0 |
+| 제거 후 Data Validation | Weapon DA 7개, Effect DA 5개, 상태 DA 6개 합계 18/18. 오류·경고·스킵 0 |
+| 제거 후 Pet 자동화 | `BornToEndure.Pet` 23/23. 실패·미실행 0이며 19건에 경고가 기록됨. Fire 0%·100%의 RNG 소비 0, 25% 경로의 단일 판정, 면역·실피해 0·처치·DoT 귀속 회귀 통과 |
+| 풀 재사용 | `BornToEndure.Pet.P03.ProjectilePool` 100회 실행·100회 통과. `WeaponAreaLifecycle`의 장판 100회 재사용 루프도 통과. 적의 이전 활성 세대 차단은 Pet 자동화에서 확인 |
+| PIE 착수 | `MainLobby`에서 PIE 인스턴스 1개 시작 확인. Pet 선택 이후 실제 레벨 왕복 및 플레이 결과는 미확정 |
+
+빌드·자동화 근거는 Windows 임시 폴더 `C:/Users/kmn27/AppData/Local/Temp` 아래에 있다.
+
+| 증거 | 상대 경로 |
+|---|---|
+| 제거 전 자동화와 구형·신규 비교 | `BornToEndure_M04_Pre_1796148900531/Report/index.json`, 같은 폴더의 `Automation.log` |
+| Editor 빌드 | `BornToEndure_M04_Build_1796149354798/EditorBuild.log` |
+| 제거 후 Pet 자동화 | `BornToEndure_M04_Post_1796149496441/Pet/Report/index.json` |
+| 발사체 반복 | `BornToEndure_M04_Post_1796149496441/ProjectilePool100/Report/index.json`, 같은 폴더의 `Automation.log` |
+
+**미완료 테스트 · 다음 재개 지점**
+
+| 순서 | 상태 | 테스트와 합격 조건 |
+|---|---|---|
+| 1 | 미완료 | **PIE 및 레벨 왕복.** `MainLobby`에서 Pet 선택 → `PetTest` → 로비 복귀 → 재진입. 시작 무기 지급·Pet 등록은 각 1회. 이전 월드 Pet·탄·장판·타이머·활성 슬롯·지연 콜백 잔류 0 |
+| 2 | 미완료 | **운영 무기와 상태이상.** Fire 화상, Water 젖음, Ice 동상과 둔화 복원, Lightning·Wind 상태 미부착 확인. 면역·실피해 0·직격 처치에서는 상태 미부착 |
+| 3 | 미완료 | **폭발·장판 실전.** 폭발의 자체 효과와 FX 확인. 장판은 통제된 시간 조건에서 t0 피해 0, t1 첫 피해, t30 30번째 후 회수, t31 피해 0. 중첩 장판은 독립 타격하고 Burning 갱신은 활성 상태 1개와 기존 DoT 시각 유지 |
+| 4 | 미완료 | **무기 교체·상점·레벨업 보상.** 교체 전 탄·장판은 발사 때 효과를 유지하고 교체 후 공격은 새 효과를 사용. 준비 실패 시 이전 무기 유지. 구매는 지급·골드 차감 각 1회, 레벨업 보상은 지급 1회·골드 차감 0 |
+| 5 | 미완료 | **P01~P06 플레이 회귀 및 종료 정리.** Pet 생성·해제, 장착 스탯, 피해·Downed, EXP·골드 보상 1회, 시너지 발동·철회를 확인. PIE 종료 후 상태·구독·풀 사용 참조 및 미저장 패키지 잔류 0 |
+| 6 | 미실행 | **Win64 Shipping 패키징·실행.** Build·Cook·Stage·Package 성공 후 패키지 실행 파일로 로비·레벨 전환·장착 교체·적중 확인. 누락 프로젝트 에셋·클래스·로드 오류 0 및 개발용 표시 비활성 확인 |
+
+**복구 및 배포 기준** — M04 작업 브랜치는 `feat/pet-system`, Git 기준은 `9b067b850f40426279daa8c98ab075fed34789f9`다. 작업 시작 시 기존 미커밋 변경이 있었으므로 기준 커밋만으로 작업 직전 상태 전체를 되돌릴 수 없다. 작업 당시 임시 복구 사본의 기록과 원본 대조는 같은 프로세스에서 성공했으나 후속 프로세스에서 해당 폴더를 열 수 없었다. 배포 전 접근 가능한 복구본과 실제 배포 입력을 확보해야 한다. `BornToEndure.uproject`는 로컬에 존재하고 Git 인덱스에는 삭제가 스테이징되어 있어 배포 재현성 확인도 남아 있다.
+
+**M04 Gate — 보류.** 위 목록의 미완료 테스트를 완료하고 합격 근거와 재현 가능한 배포 기준을 기록한 뒤 판정한다. 이 M04 기록을 P07의 재개 기준으로 사용한다. E 액티브 교체는 P08에서 인수한다.
 
 ---
 
@@ -2160,11 +2245,11 @@ flowchart TD
 | WFX-015 | Automation | 20% 장판 두 개가 동일 대상/틱에 공격 | 정확히 **2회 독립 RNG 호출**; 성공 시 신규 DoT Timer 증식 0 |
 | WFX-016 | Automation | B 장판의 30% 생성 효과와 20% 화상 효과 | 각 위치에서 1회씩만 RNG, 화상 성공이 장판 추가 생성하지 않음 |
 | WFX-017 | Functional | Pet+Effect 3개 및 월드 48개 상한 도달 | 신규 장판 0개, 기존 장판 수명·피해 유지, 카운터 정상 |
-| WFX-018 | Lifecycle/Pooling | Actor·발사체 재사용 100회 | `AreaInstanceId`, Timer, Proc 캐시, TargetGeneration, FX·Lease 및 상한 슬롯 초기화 |
+| WFX-018 | Lifecycle/Pooling | Actor·발사체 재사용 100회 | `AreaInstanceId`, Timer, Proc 캐시, TargetGeneration, FX·Lease 및 상한 슬롯 초기화. M04에서 `WeaponAreaLifecycle` 장판 100회와 `ProjectilePool` 100회 실행 통과. 실전 전환·종료 정리는 §18 M04에서 인수 |
 | WFX-019 | Automation | CascadeDepth/Spec/HitBudget 중 하나 초과 | 추가 파생만 생략, 원본 피해·보상 정상, 로그에 초과 원인 기록 |
 | WFX-020 | Automation | D 8-Hop 단일 Chain Action | 깊이 4 안전값이 정상 8-Hop을 잘못 차단하지 않음 |
 | WFX-021 | Functional/PIE | B 화상 DoT와 AreaTick가 같은 프레임 실행 | 화상 Timer Reset 0, DoT 피해 중복·기아 0, AreaTick가 원본 무기 효과를 상속하지 않음 |
-| WFX-022 | Regression | 레거시 상태이상 0%/100%/중첩/면역·실피해 조건 | 기존 결과와 신규 결과의 의미 동일, 확률 이중 판정 0 |
+| WFX-022 | Regression | 상태이상 0%/100%/중첩/면역·실피해 조건 | 제거 전 `FireBurningMigration`에서 구형·신규 결과 일치. 제거 후 신규 0%·100%, 25% 단일 추첨 및 `Pet.StatusEffects`·운영 무기 회귀 통과. 근거는 §18 M04 |
 | WFX-023 | Unreal Insights | 1/10/48개 장판 및 10/30/64대상 | 활성 슬롯·Overlap/초·HitResolver 호출 수·GameThread 시간 측정. 최종 상한 조정 근거 제출 |
 
 **확률 테스트의 원칙:** 통계적 표본만으로 정확한 RNG 호출 횟수를 입증하지 않는다. 0%/100%·`FRandomStream` 고정 시드·테스트용 결정론적 RNG 주입/호출 횟수 계측을 병행한다. **이미 Burning인 대상에서도 실제 RNG 호출이 다시 발생했는지**를 반드시 별도로 검사한다. 개발용 `ForceProc`는 출시 빌드에서 비활성화한다.
@@ -2212,7 +2297,7 @@ flowchart TD
 4. **사례별 인수:** P07의 A는 단일 적 발사체 → 10% 즉시 폭발 → 폭발 적중 화상 → 종료, B는 30% 장판 → t=1..30 독립 타격 → 매 틱 20% 화상 판정 → 동일 DoT 주기 유지 → 회수로 확인한다. H의 Normal ×3/Boss ×0.5는 방어 전 배율의 실무기 검증 항목이다. E의 장착 Fire +30%와 Fire 시너지 5/Pet Fire 특화 조건에 따른 “불의 화신” 교체·복원은 P08 사례 E에서 인수한다.
 5. **마이그레이션 실행성:** M00 기준선→M01 계약·안정성→M02 상태이상 이관→M03 A/B 사례→M04 레거시 제거의 각 검증 Gate와 복구 지점이 명시되고 해당 테스트가 실제 구현 완료 후 통과함.
 
-**현재 판정** — P07은 IN_PROGRESS다. M01-C까지 구현·자동화한 범위와 실제 PIE 증거는 §18 및 §11에 기록했다. 다음 작업은 M02이며 운영 DA 이전, M03 실제 폭발·장판, M04 레거시 제거·패키징의 인수는 남아 있다.
+**현재 판정** — P07은 IN_PROGRESS다. M04 레거시 제거와 자동 회귀 검증을 마쳤다. 다음 작업은 §18 M04의 미완료 수동 테스트와 Win64 Shipping 패키징부터 시작한다. 결과를 기록하고 M04 Gate를 판정한 뒤 P08로 넘어간다.
 
 ### P08 — AI 고유 액티브·무기 및 시너지 교체
 
@@ -2462,3 +2547,6 @@ flowchart TD
 | 2026-12-01 KST | [P07][M02-1][M02-2] 원본 대조 및 Fire 이전 | LegacyFireWeaponFixture.h, PetLifecycleTests.cpp, PetItemStatTests.cpp, PetDamageTests.cpp, PetHealthTests.cpp, PetStatusEffectTests.cpp, PetSynergyTests.cpp, WeaponEffectTests.cpp, DA_Weapon_Fire_01.uasset, DA_WeaponEffect_ApplyBurning.uasset, PetSystemRework.md | RunId=20261201_154314_KST_aafd63d. 원본 5종 일치. Fire Burning 25%를 이전하고 디스크 재조회, Data Validation 2/2, 동일 입력 재실행 중복 0·재저장 0을 확인했다. 동기 테스트에는 메모리 Fire 사본을 연결했다. UE 5.8.4 Editor 증분 빌드·링크 성공. UE-MCP에서 비동기 테스트 3개가 대기 기한을 넘겨 UE 명령행 자동화로 재실행하여 17/17 통과, 운영 Fire 비동기 시작 무기 장착 성공 및 기존 DT 초기화 진단 10개 일치 확인. PIE 미실행. 다음 M02-3. |
 | 2026-12-01 KST | [P07][M02-3] 운영 Fire 화상 회귀와 처치 귀속 | WeaponEffectTests.cpp, CombatStatusEffectComponent.h, PetSystemRework.md | RunId=20261201_161000_KST_aafd63d. UE 5.8.4 UHT·증분 컴파일·링크 통과. Fire 단독 1/1, Pet 전체 18/18, 기존 DT 초기화 진단 10개 일치. 실제 발사체 적중의 25% 단일 추첨, 구형·신규 화상 자연 만료, 같은 프레임 갱신 순서와 단일 피해를 확인했다. B 갱신 성공은 B, 실패는 A에게 DoT 처치 귀속. EXP +10·골드 +20 한 번, 적 재사용 후 지급 0. 사용자 Editor 종료 후 효과 DA blob이 `2f0ad00`으로 바뀐 것을 확인했다. 상태 참조와 빈 효과 목록은 M02-2 검증값과 일치했고, 이번 테스트 전후 두 DA의 blob은 동일했다. PIE·ImGui 미실행. 다음 M02-4. |
 | 2026-12-01 KST | [P07][M02-4] Water·Ice 이전 및 운영 회귀 | LegacyFireWeaponFixture.h, PetLifecycleTests.cpp, PetItemStatTests.cpp, PetDamageTests.cpp, PetSynergyTests.cpp, WeaponEffectTests.cpp, DA_Weapon_Water_01.uasset, DA_Weapon_Ice_01.uasset, DA_WeaponEffect_ApplyWet.uasset, DA_WeaponEffect_ApplyFrostbite.uasset, PetSystemRework.md | RunId=20261201_162226_KST_aafd63d. UE 5.8.4 증분 빌드·링크, 운영 무기 1/1, Pet 자동화 19/19, Data Validation 4/4. Wet 50%, Frostbite 25% 디스크 재조회 및 재실행 중복 0. 원본 복구 blob Water `7bf36a0`, Ice `c44ae45`. 사용자 PetTest PIE·ImGui 조작 로그에서 Fire 화상, Water 상점 지급 1회·40골드 차감과 젖음, Ice 레벨업 지급 1회·골드 차감 0과 동상 확인. 종료 잔류·미저장 패키지 0. M02 통과, M03 재개. |
+| 2026-12-02 KST | [P07][M03-B] 지속 장판 구현·시험 무기 연결 | WeaponAreaActor.h/.cpp, WeaponAreaSubsystem.h/.cpp, WeaponEffectDataAsset.h/.cpp, WeaponEffectExecutor.h/.cpp, CombatHitResolver.h, BaseProjectile.cpp, CombatStatusEffectComponent.h/.cpp, DebugImGuiComponent.h/.cpp, WeaponEffectTests.cpp, DA_WeaponEffect_Fire_Area_Test, DA_Weapon_Fire_Area_Test, DT_WeaponItem, PetSystemRework.md | RunId=20261202_023521_KST_9b067b8 (B1 자동화 종료). UE 5.8.4 Editor 빌드·링크 및 Pet 23/23 통과. DA 2개·DT 재로드와 Data Validation 3/3. 사용자 PetTest PIE 로그에서 지급 1회, 장판 Actor 3개, 장판 피해로 분류한 291건 및 Burning 생성 16건·갱신 41건, Lightning 교체 뒤 지속 피해, PIE 종료 시 장판 풀 참조 0을 확인했다. 실제 FX·판정 원, 장판별 자연 회수와 중첩 피해의 PIE 대조 및 부하 실측은 잔여. |
+| 2026-12-02 KST | [P07][M04] 레거시 제거 전후 검증 | §18 M04 반영 파일 표의 C++·테스트, PetSystemRework.md | Weapon DA 7개 및 DT 7행 대조. 이관 누락·중복·검색된 BP 참조 0. 제거 전후 Pet 23/23 및 Data Validation 각각 18/18. 구형 필드·이중 적용 제거 후 UE 5.8.4 UHT·UBT·링크, Editor 재시작, Blueprint 17/17, 발사체 반복 100/100과 장판 재사용 100회 확인. M04 에셋 편집 0건. |
+| 2026-12-02 KST | [P07][M04] 수동 테스트 인계 | PetSystemRework.md | MainLobby PIE 시작만 확인. 레벨 왕복·실전 효과·무기 교체·P01~P06 플레이 회귀 및 Win64 Shipping 패키징 대기. M04 Gate 보류, P07 IN_PROGRESS. 다음 작업은 §18 M04 미완료 테스트 완료와 결과 기록부터 진행. 이번 갱신은 기획안 기록만 반영. |
