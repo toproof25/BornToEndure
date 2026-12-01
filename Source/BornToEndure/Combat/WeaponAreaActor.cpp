@@ -1,0 +1,178 @@
+﻿/**
+ * @file WeaponAreaActor.cpp
+ * @brief 장판의 틱 공격을 예약하고 풀 반환이나 월드 종료 시 슬롯과 리소스를 정리합니다.
+ */
+#include "Combat/WeaponAreaActor.h"
+
+#include "Data/WeaponEffectDataAsset.h"
+#include "Engine/World.h"
+#include "NiagaraComponent.h"
+#include "NiagaraSystem.h"
+#include "Subsystem/ObjectPoolSubsystem.h"
+#include "Subsystem/WeaponAreaSubsystem.h"
+#include "TimerManager.h"
+
+AWeaponAreaActor::AWeaponAreaActor()
+{
+	PrimaryActorTick.bCanEverTick = false;
+	SetActorEnableCollision(false);
+	SetActorHiddenInGame(true);
+
+	AreaFx = CreateDefaultSubobject<UNiagaraComponent>(TEXT("AreaFx"));
+	AreaFx->SetAutoActivate(false);
+	SetRootComponent(AreaFx);
+}
+
+void AWeaponAreaActor::ActivateActor_Implementation()
+{
+	if (++ActivationGeneration == 0)
+	{
+		++ActivationGeneration;
+	}
+	SetActorHiddenInGame(false);
+}
+
+bool AWeaponAreaActor::InitializeArea(FGuid AreaId, const FVector& Center, const UAreaWeaponEffectDataAsset& Area,
+	const FCombatAttackSpec& Snapshot, TSharedPtr<const FWeaponEffectAssetLease> InAssetLease)
+{
+	// 풀 획득과 장착 준비 상태 확인
+	UWorld* World = GetWorld();
+	UNiagaraSystem* Niagara = Area.AreaNiagara.Get();
+	const double Damage = static_cast<double>(Snapshot.DamageBeforeTargetModifiers) * Area.DamageMultiplier;
+	if (!World || World->bIsTearingDown || IsHidden() || AreaInstanceId.IsValid() || !AreaId.IsValid()
+		|| !Area.HasValidParameters() || Center.ContainsNaN() || !InAssetLease
+		|| (!Area.AreaNiagara.IsNull() && !IsValid(Niagara)) || !FMath::IsFinite(Damage)
+		|| Damage > MAX_flt || static_cast<float>(Damage) <= 0.f || !SetActorLocation(Center))
+	{
+		return false;
+	}
+
+	// 스냅샷·Lease·게임 시간 초기화
+	AreaInstanceId = AreaId;
+	AreaDefinition = &Area;
+	AttackSnapshot = Snapshot;
+	AttackSnapshot.DamageBeforeTargetModifiers = static_cast<float>(Damage);
+	AttackSnapshot.DamageContext.Origin = ECombatAttackOrigin::AreaTick;
+	AttackSnapshot.EffectOwnerId = FSoftObjectPath(&Area);
+	AttackSnapshot.OnHitEffects = Area.OnHitEffects;
+	AttackSnapshot.BeforeDamageEffects.Reset();
+	AttackSnapshot.EffectDepth = 1;
+	AssetLease = MoveTemp(InAssetLease);
+	SpawnWorldTime = World->GetTimeSeconds();
+	ExpireAt = SpawnWorldTime + Area.DurationSeconds;
+	MaxTicks = FMath::RoundToInt32(static_cast<double>(Area.DurationSeconds) / Area.TickIntervalSeconds);
+
+	// 연출 및 첫 공격 예약
+	const uint32 Generation = ActivationGeneration;
+	if (Niagara)
+	{
+		AreaFx->SetAsset(Niagara);
+		AreaFx->Activate(true);
+	}
+	if (AreaInstanceId != AreaId || ActivationGeneration != Generation)
+	{
+		return false;
+	}
+	World->GetTimerManager().SetTimer(AttackTimerHandle,
+		FTimerDelegate::CreateUObject(this, &AWeaponAreaActor::ProcessAttackTick, Generation),
+		Area.TickIntervalSeconds, false);
+	return true;
+}
+
+void AWeaponAreaActor::ProcessAttackTick(uint32 ExpectedGeneration)
+{
+	// 풀 재사용 또는 월드 종료로 무효화된 콜백 제외
+	UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || !AreaDefinition || !AreaInstanceId.IsValid()
+		|| ExpectedGeneration != ActivationGeneration)
+	{
+		return;
+	}
+
+	const double Now = World->GetTimeSeconds();
+	const double Interval = AreaDefinition->TickIntervalSeconds;
+	UObjectPoolSubsystem* Pool = World->GetSubsystem<UObjectPoolSubsystem>();
+	if (Now >= ExpireAt + Interval || (Now > ExpireAt && AttackTickIndex < MaxTicks - 1))
+	{
+		UE_LOG(LogTemp, Verbose, TEXT("[AWeaponAreaActor] [P07][M03][B1] 지연으로 장판 종료 ID=%s 틱=%d"),
+			*AreaInstanceId.ToString(), AttackTickIndex);
+		Pool->ReturnPoolActor(this);
+		return;
+	}
+
+	// 지연된 틱은 건너뛰고 현재 시각에 해당하는 공격만 처리
+	const int32 DueTick = static_cast<int32>(FMath::Min<double>(MaxTicks, FMath::FloorToDouble((Now - SpawnWorldTime) / Interval)));
+	if (DueTick > AttackTickIndex)
+	{
+		AttackTickIndex = DueTick;
+		// 피격 콜백에서 이 Actor를 회수하더라도 현재 호출 동안 효과 애셋 유지
+		const TSharedPtr<const FWeaponEffectAssetLease> TickLease = AssetLease;
+		FAreaTickResult Result = FWeaponEffectExecutor::ExecuteAreaTick(*World, *this, GetActorLocation(), *AreaDefinition, AttackSnapshot);
+		if (ExpectedGeneration != ActivationGeneration || !AreaInstanceId.IsValid())
+		{
+			return;
+		}
+		LastTickResult = MoveTemp(Result);
+	}
+
+	if (AttackTickIndex == MaxTicks)
+	{
+		Pool->ReturnPoolActor(this);
+		return;
+	}
+
+	const double NextTickAt = SpawnWorldTime + (static_cast<double>(AttackTickIndex) + 1.0) * Interval;
+	World->GetTimerManager().SetTimer(AttackTimerHandle,
+		FTimerDelegate::CreateUObject(this, &AWeaponAreaActor::ProcessAttackTick, ExpectedGeneration),
+		static_cast<float>(FMath::Max(NextTickAt - Now, static_cast<double>(UE_SMALL_NUMBER))), false);
+}
+
+void AWeaponAreaActor::DeactivateActor_Implementation()
+{
+	ResetArea();
+	SetActorHiddenInGame(true);
+}
+
+void AWeaponAreaActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	ResetArea();
+	Super::EndPlay(EndPlayReason);
+}
+
+void AWeaponAreaActor::ResetArea()
+{
+	// 콜백 무효화 후 타이머와 월드 슬롯 회수
+	const FGuid PreviousAreaId = AreaInstanceId;
+	AreaInstanceId.Invalidate();
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(AttackTimerHandle);
+		if (UWeaponAreaSubsystem* Areas = World->GetSubsystem<UWeaponAreaSubsystem>())
+		{
+			Areas->ReleaseArea(PreviousAreaId, ActivationGeneration);
+		}
+	}
+
+	// 연출 종료 후 스냅샷과 리소스 참조 해제
+	if (AreaFx->GetAsset())
+	{
+		AreaFx->DeactivateImmediate();
+		AreaFx->SetAsset(nullptr);
+	}
+	AreaDefinition = nullptr;
+	AttackSnapshot = FCombatAttackSpec{};
+	AssetLease.Reset();
+	LastTickResult = FAreaTickResult{};
+	AttackTickIndex = 0;
+	MaxTicks = 0;
+	SpawnWorldTime = 0.0;
+	ExpireAt = 0.0;
+}
+
+void AWeaponAreaActor::GetDebugState(FWeaponAreaDebugState& OutState) const
+{
+	OutState.AreaInstanceId = AreaInstanceId;
+	OutState.AttackTickIndex = AttackTickIndex;
+	OutState.RemainingSeconds = FMath::Max(0.0, ExpireAt - GetWorld()->GetTimeSeconds());
+	OutState.LastTickResult = LastTickResult;
+}
