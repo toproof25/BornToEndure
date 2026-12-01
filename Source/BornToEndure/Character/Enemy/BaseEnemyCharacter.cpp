@@ -315,11 +315,8 @@ bool ABaseEnemyCharacter::TryApplyWeaponStatus(const FCombatStatusEffectSpec& Ef
 		return false;
 	}
 
-	// 발동 판정 결과를 기존 상태이상 처리에 전달
-	FCombatStatusApplication Application;
-	Application.EffectSpec = EffectSpec;
-	Application.Chance = 1.f;
-	return StatusEffectComp->TryApplyStatus(Application, Context, MaxHealth);
+	// 발동이 확정된 상태 정의 전달
+	return StatusEffectComp->TryApplyStatus(EffectSpec, Context, MaxHealth);
 }
 
 float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
@@ -356,7 +353,7 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 	const float Applied = FMath::Min(CurrentHealth, Resolved);
 	if (Applied <= 0.f)
 	{
-		if (Context && (!Context->StatusEffects.IsEmpty() || Context->Origin == ECombatAttackOrigin::DamageOverTime))
+		if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
 		{
 			UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P05][TakeDamage] 적용 피해 없음 대상=%s 세대=%u 공격=%s 요청=%.2f 적용=0 HP=%.2f"),
 				*GetName(), ActivationGeneration, *Context->AttackId.ToString(), DamageAmount, CurrentHealth);
@@ -388,11 +385,10 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P03][TakeDamage] 피해 반영 적=%s 세대=%u 공격=%s 속성=%s 원본=%.2f 저항후=%.2f 적용=%.2f HP=%.2f Pet=%s"),
 		*GetName(), DamageGeneration, Context ? *Context->AttackId.ToString() : TEXT("일반"), *Element.ToString(), DamageAmount, Resolved, Applied, CurrentHealth,
 		Context ? *Context->SourcePetInstanceId.ToString() : TEXT("없음"));
-	if (Context && (!Context->StatusEffects.IsEmpty() || Context->Origin == ECombatAttackOrigin::DamageOverTime))
+	if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
 	{
-		UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P05][TakeDamage] 피해 반영 대상=%s 세대=%u 공격=%s 주기피해=%d 효과수=%d 요청=%.2f 적용=%.2f HP=%.2f"),
-			*GetName(), ActivationGeneration, *Context->AttackId.ToString(), Context->Origin == ECombatAttackOrigin::DamageOverTime,
-			Context->StatusEffects.Num(), DamageAmount, Applied, CurrentHealth);
+		UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P05][TakeDamage] 주기 피해 반영 대상=%s 세대=%u 공격=%s 요청=%.2f 적용=%.2f HP=%.2f"),
+			*GetName(), ActivationGeneration, *Context->AttackId.ToString(), DamageAmount, Applied, CurrentHealth);
 	}
 	Super::TakeDamage(Applied, DamageEvent, EventInstigator, DamageCauser);
 	if (ActivationGeneration != DamageGeneration || IsActorBeingDestroyed())
@@ -415,14 +411,6 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 	if (ActivationGeneration == DamageGeneration && bLethal)
 	{
 		HandleDeath(bPetSource, CapturedResult);
-	}
-	else if (Context && ActivationGeneration == DamageGeneration && IsCombatReady() && !IsActorBeingDestroyed())
-	{
-		// 피격 콜백 이후 살아 있는 같은 세대에만 부착
-		for (const FCombatStatusApplication& Application : Context->StatusEffects)
-		{
-			StatusEffectComp->TryApplyStatus(Application, *Context, MaxHealth);
-		}
 	}
 	return Applied;
 }
