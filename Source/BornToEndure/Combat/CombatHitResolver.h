@@ -8,6 +8,7 @@
 #include "Templates/SubclassOf.h"
 
 class UDamageType;
+class FWeaponEffectAssetLease;
 struct FCombatAttackSpec;
 struct FRootAttackRuntimeState;
 
@@ -22,6 +23,9 @@ struct BORNTOENDURE_API FCombatHitRequest
 
 	/** 범위 효과의 중심으로 쓰는 월드 충돌점(cm)입니다. */
 	TOptional<FVector> ImpactPoint;
+
+	/** 지속 효과가 장착 준비 리소스의 수명을 연장할 때 공유하는 참조입니다. */
+	TSharedPtr<const FWeaponEffectAssetLease> AssetLease;
 };
 
 struct BORNTOENDURE_API FCombatHitResolver
