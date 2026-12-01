@@ -247,7 +247,6 @@ void ABaseProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* Othe
 			*AttackSpec.RootAttackId.ToString(), *GetName(), AssetLease.Get());
 	}
 	CurrentAttackInfo.AttackSpec.AttackInstanceId = AttackSpec.AttackInstanceId;
-	const int32 StatusEffectCount = AttackSpec.DamageContext.StatusEffects.Num();
 	FCombatHitResult Result;
 
 	// 충돌 대상의 활성화 세대와 발사 시점 문맥 전달
@@ -255,6 +254,7 @@ void ABaseProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* Othe
 	{
 		const FCombatTargetRef& AimedTarget = AttackSpec.DamageContext.Target;
 		FCombatHitRequest Request;
+		Request.AssetLease = AssetLease;
 		Request.Target = AimedTarget.Actor.Get() == Enemy ? AimedTarget : FCombatTargetRef::Capture(Enemy);
 		Request.AttackId = FGuid::NewGuid();
 		Request.DamageTypeClass = DamageType.Get();
@@ -274,11 +274,6 @@ void ABaseProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* Othe
 	UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P07][M01] 탄 명중 결과 탄=%s 탄세대=%u 루트=%s 공격인스턴스=%s 타격=%s 대상=%s 대상세대=%u 유효명중=%d 적용=%.2f 처치=%d"),
 		*GetName(), ImpactGeneration, *AttackSpec.RootAttackId.ToString(), *AttackSpec.AttackInstanceId.ToString(),
 		*Result.AttackId.ToString(), *GetNameSafe(OtherActor), Result.Target.ActivationGeneration, Result.bAcceptedHit, Result.AppliedDamage, Result.bKilled);
-	if (StatusEffectCount > 0)
-	{
-		UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P07][M01] 기존 명중 효과가 설정된 탄 탄=%s 타격=%s 대상=%s 효과수=%d 적용=%.2f"),
-			*GetName(), *Result.AttackId.ToString(), *GetNameSafe(OtherActor), StatusEffectCount, Result.AppliedDamage);
-	}
 	if (IsActorBeingDestroyed() || !bProjectileActive || ActivationGeneration != ImpactGeneration)
 	{
 		return;
