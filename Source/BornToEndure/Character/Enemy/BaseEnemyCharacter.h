@@ -26,6 +26,7 @@ class UPrimitiveComponent;
 class UElementCombatComponent;
 class UEnemyDataAsset;
 struct FWaveDifficultyValues;
+struct FCombatStatusEffectSpec;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogBaseEnemyCharacter, Log, All);
 
