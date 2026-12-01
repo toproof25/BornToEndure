@@ -5,7 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
-#include "Tests/LegacyFireWeaponFixture.h"
+#include "Tests/WeaponEquipTestFixture.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -41,7 +41,7 @@ struct FPetHealthFixture
 	UWorld* World = nullptr;
 	UPetManagerComponent* Manager = nullptr;
 	UPetBaseDataAsset* Data = nullptr;
-	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyFireWeapon;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> FireWeaponFixture;
 
 	bool Initialize()
 	{
@@ -66,8 +66,8 @@ struct FPetHealthFixture
 			return false;
 		}
 		UDataTable* TestWeaponTable = DuplicateObject<UDataTable>(Weapons, GI);
-		LegacyFireWeapon = InstallLegacyFireWeaponFixture(*TestWeaponTable);
-		if (!LegacyFireWeapon)
+		FireWeaponFixture = InstallEffectlessWeaponFixture(*TestWeaponTable, TEXT("Weapon_Fire_01"));
+		if (!FireWeaponFixture)
 		{
 			return false;
 		}
