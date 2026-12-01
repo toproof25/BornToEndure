@@ -1,6 +1,6 @@
 ﻿/**
  * @file WeaponEffectDataAsset.h
- * @brief 무기 효과의 하위 타격 목록과 피해 보정·상태이상·폭발 페이로드를 정의합니다.
+ * @brief 무기 효과의 하위 타격 목록과 피해 보정·상태이상·범위 피해 설정을 정의합니다.
  */
 #pragma once
 
@@ -105,5 +105,38 @@ public:
 	virtual void AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
 
 	/** 반경과 배율은 유한한 양수, 넉백 속도는 유한한 0 이상이어야 합니다. */
+	bool HasValidParameters() const;
+};
+
+UCLASS(BlueprintType)
+class BORNTOENDURE_API UAreaWeaponEffectDataAsset : public UWeaponEffectDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	/** 피해 조회 구체의 반경(cm)입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect")
+	float RadiusCm = 0.f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect")
+	float DamageMultiplier = 1.f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect")
+	float DurationSeconds = 30.f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect")
+	float TickIntervalSeconds = 1.f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect")
+	int32 MaxActivePerSourceAndEffect = 3;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Presentation")
+	TSoftObjectPtr<UNiagaraSystem> AreaNiagara;
+
+	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const override;
+	virtual bool CanCreateHit() const override;
+	virtual void AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
+
+	/** 피해·반경·수명·주기·상한을 검증하고 수명이 정수 개의 주기로 나뉘는지 확인합니다. */
 	bool HasValidParameters() const;
 };
