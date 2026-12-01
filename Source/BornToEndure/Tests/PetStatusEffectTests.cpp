@@ -5,23 +5,24 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
-#include "Tests/LegacyFireWeaponFixture.h"
+#include "Tests/WeaponEquipTestFixture.h"
 
 #include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Character/Pet/PetCompanionCharacter.h"
+#include "Combat/CombatHitResolver.h"
+#include "Combat/RootAttackRuntimeState.h"
 #include "Component/CombatStatusEffectComponent.h"
 #include "Component/PetStatComponent.h"
 #include "Component/PlayerExperienceComponent.h"
 #include "Core/BornToEndureGameModeBase.h"
 #include "Data/CombatStatusEffectDataAsset.h"
 #include "Data/PetBaseDataAsset.h"
-#include "Data/PetWeaponItemDataAsset.h"
+#include "Data/WeaponEffectDataAsset.h"
 #include "Engine/DataTable.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
-#include "Item/Weapon/FireWeapon.h"
 #include "Misc/ScopeExit.h"
 #include "Subsystem/ItemPoolSubsystem.h"
 
@@ -30,7 +31,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetStatusEffectTest, "BornToEndure.Pet.StatusE
 
 bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 {
-	TStrongObjectPtr<UPetFireWeaponItemDataAsset> LegacyFireWeapon;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> FireWeaponFixture;
 
 	// 실제 타이머와 월드 시간이 함께 진행되는 격리 월드
 	UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
@@ -68,40 +69,21 @@ bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 	const FGameplayTag Normal = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Normal"));
 	const FName SourceRow(TEXT("Pet_P05"));
 	UCombatStatusEffectDataAsset* Definition = NewObject<UCombatStatusEffectDataAsset>(GameInstance);
-	FCombatStatusEffectSpec& Spec = Definition->EffectSpec;
-	Spec.StatusTag = Plague;
-	Spec.DurationSeconds = 30.f;
-	Spec.PeriodicDamage.bEnabled = true;
-	Spec.PeriodicDamage.Mode = ECombatPeriodicDamageMode::FractionOfMaxHealth;
-	Spec.PeriodicDamage.Magnitude = 0.01f;
-	Spec.PeriodicDamage.MaxExecutions = 30;
-	Spec.MoveSpeed.bEnabled = true;
-	Spec.MoveSpeed.Mode = ECombatMoveSpeedReductionMode::Fraction;
-	Spec.MoveSpeed.Reduction = 0.1f;
+	FCombatStatusEffectSpec& Guaranteed = Definition->EffectSpec;
+	Guaranteed.StatusTag = Plague;
+	Guaranteed.DurationSeconds = 30.f;
+	Guaranteed.PeriodicDamage.bEnabled = true;
+	Guaranteed.PeriodicDamage.Mode = ECombatPeriodicDamageMode::FractionOfMaxHealth;
+	Guaranteed.PeriodicDamage.Magnitude = 0.01f;
+	Guaranteed.PeriodicDamage.MaxExecutions = 30;
+	Guaranteed.MoveSpeed.bEnabled = true;
+	Guaranteed.MoveSpeed.Mode = ECombatMoveSpeedReductionMode::Fraction;
+	Guaranteed.MoveSpeed.Reduction = 0.1f;
 	TestTrue(TEXT("공용 역병 정의 유효"), Definition->IsEffectSpecValid());
 
-	UPetWeaponItemDataAsset* WeaponData = NewObject<UPetWeaponItemDataAsset>(GameInstance);
-	WeaponData->AttackElement = Normal;
-	FWeaponStatusApplication& Slot = WeaponData->OnDamageStatusEffects.AddDefaulted_GetRef();
-	Slot.Effect = Definition;
-	Slot.Chance = 1.f;
-	UPetWeaponItemDataAsset* DisabledWeaponData = DuplicateObject<UPetWeaponItemDataAsset>(WeaponData, GameInstance);
-	DisabledWeaponData->OnDamageStatusEffects[0].Chance = 0.f;
-	AFireWeapon* GuaranteedWeapon = World->SpawnActor<AFireWeapon>();
-	AFireWeapon* DisabledWeapon = World->SpawnActor<AFireWeapon>();
-	if (!TestNotNull(TEXT("적용 무기"), GuaranteedWeapon) || !TestNotNull(TEXT("미적용 무기"), DisabledWeapon))
-	{
-		return false;
-	}
-	GuaranteedWeapon->InitializeWeapon(*WeaponData);
-	DisabledWeapon->InitializeWeapon(*DisabledWeaponData);
-	if (!TestEqual(TEXT("적용 무기 효과 설정"), GuaranteedWeapon->GetOnDamageStatusEffects().Num(), 1)
-		|| !TestEqual(TEXT("미적용 무기 효과 설정"), DisabledWeapon->GetOnDamageStatusEffects().Num(), 1))
-	{
-		return false;
-	}
-	const FCombatStatusApplication Guaranteed = GuaranteedWeapon->GetOnDamageStatusEffects()[0];
-	const FCombatStatusApplication Disabled = DisabledWeapon->GetOnDamageStatusEffects()[0];
+	const TStrongObjectPtr<UCombatStatusEffectDataAsset> HitDefinition(NewObject<UCombatStatusEffectDataAsset>(GameInstance));
+	const TStrongObjectPtr<UStatusWeaponEffectDataAsset> HitEffect(NewObject<UStatusWeaponEffectDataAsset>(GameInstance));
+	HitEffect->StatusDefinition = HitDefinition.Get();
 
 	ABaseEnemyCharacter* Enemy = World->SpawnActor<ABaseEnemyCharacter>();
 	UCombatStatusEffectComponent* Status = Enemy->FindComponentByClass<UCombatStatusEffectComponent>();
@@ -119,16 +101,33 @@ bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 		IPoolable::Execute_ActivateActor(Enemy);
 		return Enemy->TryInitializeEnemy(Row, FWaveDifficultyValues()) && Enemy->MarkEnemyCombatReady();
 	};
-	const auto Hit = [Normal](AActor* Target, const FCombatStatusApplication& Application, float Amount, FName Source)
+	const auto Hit = [Normal, &HitDefinition, &HitEffect](ABaseEnemyCharacter* Target,
+		const FCombatStatusEffectSpec& EffectSpec, float Amount, FName Source, float Chance = 1.f)
 	{
-		FCombatDamageContext Context;
-		Context.AttackId = FGuid::NewGuid();
-		Context.SourcePetRowName = Source;
-		Context.SourcePetInstanceId = Source.IsNone() ? FGuid() : FGuid::NewGuid();
-		Context.Target = FCombatTargetRef::Capture(Target);
-		Context.Element = Normal;
-		Context.StatusEffects.Add(Application);
-		return Target->TakeDamage(Amount, FCombatDamageEvent(Context), nullptr, nullptr);
+		// 실제 적중 경로에서 피해 확정 후 상태이상 발동 평가
+		HitDefinition->EffectSpec = EffectSpec;
+		FCombatAttackSpec Attack;
+		Attack.DamageBeforeTargetModifiers = Amount;
+		Attack.RootAttackId = FGuid::NewGuid();
+		Attack.AttackInstanceId = Attack.RootAttackId;
+		Attack.ProcAttackScopeId = Attack.RootAttackId;
+		Attack.CascadeId = Attack.RootAttackId;
+		Attack.EffectOwnerId = FSoftObjectPath(HitEffect.Get());
+		Attack.DamageContext.Element = Normal;
+		Attack.DamageContext.SourcePetRowName = Source;
+		Attack.DamageContext.SourcePetInstanceId = Source.IsNone() ? FGuid() : FGuid::NewGuid();
+
+		FWeaponEffectBinding& Binding = Attack.OnHitEffects.AddDefaulted_GetRef();
+		Binding.EffectId = TEXT("StatusEffectTest");
+		Binding.BindingId = Binding.EffectId;
+		Binding.Chance = Chance;
+		Binding.EffectDefinition = HitEffect.Get();
+
+		FCombatHitRequest Request;
+		Request.Target = FCombatTargetRef::Capture(Target);
+		Request.AttackId = FGuid::NewGuid();
+		FRootAttackRuntimeState Runtime(Attack.CascadeId, 42, FCombatCascadeLimits());
+		return FCombatHitResolver::ResolveHit(Request, Attack, &Runtime).AppliedDamage;
 	};
 	const auto ExpectDamage = [this, Enemy, SourceRow](const TCHAR* Label, float Expected)
 	{
@@ -140,7 +139,7 @@ bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	Hit(Enemy, Disabled, 1.f, NAME_None);
+	Hit(Enemy, Guaranteed, 1.f, NAME_None, 0.f);
 	TestFalse(TEXT("0% 확률 부착 없음"), Status->HasStatus(Plague));
 	Hit(Enemy, Guaranteed, 1.f, SourceRow);
 	TestTrue(TEXT("역병 부착"), Status->HasStatus(Plague));
@@ -151,27 +150,27 @@ bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("만료 후 속도 복원"), Enemy->GetCharacterMovement()->MaxWalkSpeed, 300.f);
 
 	TestTrue(TEXT("즉시 피해 검증 준비"), PrepareEnemy());
-	FCombatStatusApplication Immediate = Guaranteed;
-	Immediate.EffectSpec.PeriodicDamage.bExecuteOnApply = true;
+	FCombatStatusEffectSpec Immediate = Guaranteed;
+	Immediate.PeriodicDamage.bExecuteOnApply = true;
 	Hit(Enemy, Immediate, 1.f, SourceRow);
 	TickWorld(242);
 	ExpectDamage(TEXT("즉시 피해 포함 30회: 1 + 30 × 10"), 301.f);
 
 	// 고정 수치와 스택 충돌, 프레임 지연 시 따라잡기 제한
 	TestTrue(TEXT("고정 수치 검증 준비"), PrepareEnemy());
-	FCombatStatusApplication Fixed = Guaranteed;
-	Fixed.EffectSpec.DurationSeconds = 2.f;
-	Fixed.EffectSpec.MaxStacks = 2;
-	Fixed.EffectSpec.StackPolicy = ECombatStatusStackPolicy::AddUpToCap;
-	Fixed.EffectSpec.PeriodicDamage.Mode = ECombatPeriodicDamageMode::Fixed;
-	Fixed.EffectSpec.PeriodicDamage.Magnitude = 4.f;
-	Fixed.EffectSpec.PeriodicDamage.IntervalSeconds = 0.015625f;
-	Fixed.EffectSpec.MoveSpeed.Mode = ECombatMoveSpeedReductionMode::Fixed;
-	Fixed.EffectSpec.MoveSpeed.Reduction = 50.f;
+	FCombatStatusEffectSpec Fixed = Guaranteed;
+	Fixed.DurationSeconds = 2.f;
+	Fixed.MaxStacks = 2;
+	Fixed.StackPolicy = ECombatStatusStackPolicy::AddUpToCap;
+	Fixed.PeriodicDamage.Mode = ECombatPeriodicDamageMode::Fixed;
+	Fixed.PeriodicDamage.Magnitude = 4.f;
+	Fixed.PeriodicDamage.IntervalSeconds = 0.015625f;
+	Fixed.MoveSpeed.Mode = ECombatMoveSpeedReductionMode::Fixed;
+	Fixed.MoveSpeed.Reduction = 50.f;
 	Hit(Enemy, Fixed, 1.f, SourceRow);
 	Hit(Enemy, Fixed, 1.f, SourceRow);
-	FCombatStatusApplication Conflict = Fixed;
-	Conflict.EffectSpec.MoveSpeed.Reduction = 70.f;
+	FCombatStatusEffectSpec Conflict = Fixed;
+	Conflict.MoveSpeed.Reduction = 70.f;
 	Hit(Enemy, Conflict, 1.f, SourceRow);
 	TestEqual(TEXT("고정 둔화 2스택 및 정의 충돌 거부"), Enemy->GetCharacterMovement()->MaxWalkSpeed, 200.f);
 	TickWorld(2);
@@ -208,17 +207,17 @@ bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 
 	// 표식 갱신과 비주기 효과의 만료
 	TestTrue(TEXT("표식 검증 준비"), PrepareEnemy());
-	FCombatStatusApplication Wet;
-	Wet.EffectSpec.StatusTag = FGameplayTag::RequestGameplayTag(TEXT("Combat.Status.Wet"));
-	Wet.EffectSpec.DurationSeconds = 0.5f;
-	Wet.EffectSpec.StackPolicy = ECombatStatusStackPolicy::Refresh;
+	FCombatStatusEffectSpec Wet;
+	Wet.StatusTag = FGameplayTag::RequestGameplayTag(TEXT("Combat.Status.Wet"));
+	Wet.DurationSeconds = 0.5f;
+	Wet.StackPolicy = ECombatStatusStackPolicy::Refresh;
 	Hit(Enemy, Wet, 1.f, SourceRow);
 	TickWorld(2);
 	Hit(Enemy, Wet, 1.f, SourceRow);
 	TickWorld(2);
-	TestTrue(TEXT("Wet 갱신 후 최초 만료 시점에도 유지"), Status->HasStatus(Wet.EffectSpec.StatusTag));
+	TestTrue(TEXT("Wet 갱신 후 최초 만료 시점에도 유지"), Status->HasStatus(Wet.StatusTag));
 	TickWorld(4);
-	TestFalse(TEXT("갱신한 Wet도 만료"), Status->HasStatus(Wet.EffectSpec.StatusTag));
+	TestFalse(TEXT("갱신한 Wet도 만료"), Status->HasStatus(Wet.StatusTag));
 	ExpectDamage(TEXT("표식에 의한 추가 피해 없음"), 2.f);
 
 	// 다수 대상의 동시 예약과 분산 예약에서 프레임당 DoT 횟수 비교
@@ -226,10 +225,10 @@ bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 	const auto CountPeakDamage = [&](bool bStaggered)
 	{
 		TArray<ABaseEnemyCharacter*, TInlineAllocator<NumTargets>> Targets;
-		FCombatStatusApplication Timed = Guaranteed;
-		Timed.EffectSpec.PeriodicDamage.Mode = ECombatPeriodicDamageMode::Fixed;
-		Timed.EffectSpec.PeriodicDamage.Magnitude = 1.f;
-		Timed.EffectSpec.PeriodicDamage.MaxExecutions = 1;
+		FCombatStatusEffectSpec Timed = Guaranteed;
+		Timed.PeriodicDamage.Mode = ECombatPeriodicDamageMode::Fixed;
+		Timed.PeriodicDamage.Magnitude = 1.f;
+		Timed.PeriodicDamage.MaxExecutions = 1;
 		for (int32 Index = 0; Index < NumTargets; ++Index)
 		{
 			ABaseEnemyCharacter* Target = World->SpawnActor<ABaseEnemyCharacter>(
@@ -281,8 +280,8 @@ bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	UDataTable* TestWeaponTable = DuplicateObject<UDataTable>(Weapons, GameInstance);
-	LegacyFireWeapon = InstallLegacyFireWeaponFixture(*TestWeaponTable);
-	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), LegacyFireWeapon.Get()))
+	FireWeaponFixture = InstallEffectlessWeaponFixture(*TestWeaponTable, TEXT("Weapon_Fire_01"));
+	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), FireWeaponFixture.Get()))
 	{
 		return false;
 	}
@@ -297,10 +296,17 @@ bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 	UCombatStatusEffectComponent* PetStatus = Pet->FindComponentByClass<UCombatStatusEffectComponent>();
 	UPetStatComponent* PetStats = Pet->FindComponentByClass<UPetStatComponent>();
 	const float BaseSpeed = PetStats->GetFinalStat(EPetStatType::MoveSpeed);
-	Hit(Pet, Guaranteed, 20.f, NAME_None);
-	TestTrue(TEXT("Pet 피격 상태 부착"), PetStatus->HasStatus(Plague));
+	// Pet의 둔화와 상태 정리를 격리된 상태 주입으로 검증
+	FCombatDamageContext PetContext;
+	PetContext.AttackId = FGuid::NewGuid();
+	PetContext.Target = FCombatTargetRef::Capture(Pet);
+	PetContext.Element = Normal;
+	TestTrue(TEXT("Pet 피격 피해 적용"), Pet->TakeDamage(20.f, FCombatDamageEvent(PetContext), nullptr, nullptr) > 0.f);
+	TestTrue(TEXT("Pet 역병 부착"), PetStatus->TryApplyStatus(Guaranteed, PetContext, PetStats->GetFinalStat(EPetStatType::MaxHealth)));
+	TestTrue(TEXT("Pet 역병 활성"), PetStatus->HasStatus(Plague));
 	TestTrue(TEXT("Pet 스탯 둔화"), FMath::IsNearlyEqual(PetStats->GetFinalStat(EPetStatType::MoveSpeed), BaseSpeed * 0.9f));
-	Hit(Pet, Guaranteed, 1000000.f, NAME_None);
+	PetContext.AttackId = FGuid::NewGuid();
+	Pet->TakeDamage(1000000.f, FCombatDamageEvent(PetContext), nullptr, nullptr);
 	TestFalse(TEXT("Pet Downed"), Pet->IsPetAlive());
 	TestFalse(TEXT("Downed 역병 제거"), PetStatus->HasStatus(Plague));
 	TestEqual(TEXT("Downed 상태 Source만 제거"), PetStats->GetFinalStat(EPetStatType::MoveSpeed), BaseSpeed);
