@@ -5,7 +5,6 @@
 #include "Data/WeaponEffectDataAsset.h"
 
 #include "Data/CombatStatusEffectDataAsset.h"
-#include "Data/PetWeaponItemDataAsset.h"
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
@@ -70,6 +69,37 @@ bool UExplosionWeaponEffectDataAsset::HasValidParameters() const
 		&& FMath::IsFinite(KnockbackSpeedCmPerSecond) && KnockbackSpeedCmPerSecond >= 0.f;
 }
 
+bool UAreaWeaponEffectDataAsset::SupportsTrigger(EWeaponEffectTrigger Trigger) const
+{
+	return Trigger == EWeaponEffectTrigger::OnDamageApplied;
+}
+
+bool UAreaWeaponEffectDataAsset::CanCreateHit() const
+{
+	return true;
+}
+
+void UAreaWeaponEffectDataAsset::AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const
+{
+	if (!AreaNiagara.IsNull())
+	{
+		OutPaths.Add(AreaNiagara.ToSoftObjectPath());
+	}
+}
+
+bool UAreaWeaponEffectDataAsset::HasValidParameters() const
+{
+	if (!FMath::IsFinite(RadiusCm) || RadiusCm <= 0.f || !FMath::IsFinite(DamageMultiplier) || DamageMultiplier <= 0.f
+		|| !FMath::IsFinite(DurationSeconds) || DurationSeconds <= 0.f
+		|| !FMath::IsFinite(TickIntervalSeconds) || TickIntervalSeconds <= 0.f || MaxActivePerSourceAndEffect <= 0)
+	{
+		return false;
+	}
+
+	const double TickCount = static_cast<double>(DurationSeconds) / TickIntervalSeconds;
+	return TickCount >= 1.0 && TickCount <= MAX_int32 && FMath::IsNearlyEqual(TickCount, FMath::RoundToDouble(TickCount));
+}
+
 namespace
 {
 struct FEffectGraphVisit
@@ -116,6 +146,13 @@ void ValidateDefinition(const UWeaponEffectDataAsset& Asset, TArray<FString>& Er
 		if (!Explosion->HasValidParameters())
 		{
 			Errors.Add(FString::Printf(TEXT("폭발 반경, 피해 배율 또는 넉백 속도 설정 오류: %s"), *Asset.GetPathName()));
+		}
+	}
+	else if (const UAreaWeaponEffectDataAsset* Area = Cast<UAreaWeaponEffectDataAsset>(&Asset))
+	{
+		if (!Area->HasValidParameters())
+		{
+			Errors.Add(FString::Printf(TEXT("장판 반경, 피해, 틱 또는 슬롯 설정 오류: %s"), *Asset.GetPathName()));
 		}
 	}
 	else if (const UStatusWeaponEffectDataAsset* StatusEffect = Cast<UStatusWeaponEffectDataAsset>(&Asset))
@@ -186,6 +223,10 @@ void ValidateList(
 		{
 			Errors.Add(FString::Printf(TEXT("폭발 바인딩은 PerAttack이어야 함: %s"), *Label));
 		}
+		if (Definition->IsA<UAreaWeaponEffectDataAsset>() && Binding.ProcScope != EWeaponProcScope::PerAttack)
+		{
+			Errors.Add(FString::Printf(TEXT("장판 바인딩은 PerAttack이어야 함: %s"), *Label));
+		}
 		Stack.Add({ Definition.Get(), false });
 	}
 }
@@ -234,23 +275,6 @@ bool ValidateEffectGraph(const UObject& Owner, TConstArrayView<FWeaponEffectBind
 		ValidateDefinition(*Visit.Asset, Errors, bAllowEditorLoad);
 		TSet<FName> NestedBindingIds;
 		ValidateList(*Visit.Asset, Visit.Asset->OnHitEffects, false, Errors, bAllowEditorLoad, NestedBindingIds, Stack, LoadedDefinitions);
-	}
-	// 같은 무기의 기존 및 신규 상태이상 중복 방지
-	if (const UPetWeaponItemDataAsset* Weapon = Cast<UPetWeaponItemDataAsset>(&Owner))
-	{
-		for (const FWeaponEffectBinding& Binding : OnHitEffects)
-		{
-			const TStrongObjectPtr<UWeaponEffectDataAsset>* Definition = LoadedDefinitions.Find(Binding.EffectDefinition.ToSoftObjectPath());
-			const UStatusWeaponEffectDataAsset* StatusEffect = Definition ? Cast<UStatusWeaponEffectDataAsset>(Definition->Get()) : nullptr;
-			const UCombatStatusEffectDataAsset* Status = StatusEffect ? StatusEffect->StatusDefinition.Get() : nullptr;
-			if (Status && Weapon->OnDamageStatusEffects.ContainsByPredicate([Status](const FWeaponStatusApplication& Application)
-			{
-				return IsValid(Application.Effect) && Application.Effect->EffectSpec.StatusTag == Status->EffectSpec.StatusTag;
-			}))
-			{
-				Errors.Add(FString::Printf(TEXT("기존 상태와 효과 바인딩 중복: %s [%s]"), *Owner.GetPathName(), *Binding.BindingId.ToString()));
-			}
-		}
 	}
 	return Errors.Num() == InitialErrors;
 }
