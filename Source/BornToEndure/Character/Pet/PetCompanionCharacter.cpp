@@ -251,7 +251,7 @@ float APetCompanionCharacter::TakeDamage(float DamageAmount, const FDamageEvent&
 		|| IsFriendlyDamage(Context, EventInstigator, DamageCauser))
 	{
 		UE_LOG(LogTemp, Verbose, TEXT("[APetCompanionCharacter] [P04][TakeDamage] 피해 거부 Pet=%s"), *GetName());
-		if (Context && (!Context->StatusEffects.IsEmpty() || Context->Origin == ECombatAttackOrigin::DamageOverTime))
+		if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
 		{
 			UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 피해 거부 Pet=%s 공격=%s 사유=%s"),
 				*GetName(), *Context->AttackId.ToString(),
@@ -271,7 +271,7 @@ float APetCompanionCharacter::TakeDamage(float DamageAmount, const FDamageEvent&
 	const float Applied = PetStatComp->ApplyHealthDamage(ResolvedDamage);
 	if (Applied <= 0.f)
 	{
-		if (Context && (!Context->StatusEffects.IsEmpty() || Context->Origin == ECombatAttackOrigin::DamageOverTime))
+		if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
 		{
 			UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 적용 피해 없음 대상=%s GUID=%s 공격=%s 요청=%.2f 적용=0 HP=%.2f"),
 				*GetName(), *PetInstanceId.ToString(), *Context->AttackId.ToString(), DamageAmount, PetStatComp->GetCurrentHealth());
@@ -287,11 +287,10 @@ float APetCompanionCharacter::TakeDamage(float DamageAmount, const FDamageEvent&
 	}
 	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P04][TakeDamage] 피해 반영 Pet=%s GUID=%s 원본=%.2f 적용=%.2f HP=%.2f"),
 		*GetName(), *PetInstanceId.ToString(), DamageAmount, Applied, Health);
-	if (Context && (!Context->StatusEffects.IsEmpty() || Context->Origin == ECombatAttackOrigin::DamageOverTime))
+	if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
 	{
-		UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 피해 반영 대상=%s GUID=%s 공격=%s 주기피해=%d 효과수=%d 요청=%.2f 적용=%.2f HP=%.2f"),
-			*GetName(), *PetInstanceId.ToString(), *Context->AttackId.ToString(), Context->Origin == ECombatAttackOrigin::DamageOverTime,
-			Context->StatusEffects.Num(), DamageAmount, Applied, Health);
+		UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 주기 피해 반영 대상=%s GUID=%s 공격=%s 요청=%.2f 적용=%.2f HP=%.2f"),
+			*GetName(), *PetInstanceId.ToString(), *Context->AttackId.ToString(), DamageAmount, Applied, Health);
 	}
 	if (!IsActorBeingDestroyed())
 	{
@@ -300,14 +299,6 @@ float APetCompanionCharacter::TakeDamage(float DamageAmount, const FDamageEvent&
 	if (!IsActorBeingDestroyed())
 	{
 		Super::TakeDamage(Applied, DamageEvent, EventInstigator, DamageCauser);
-	}
-	// 피해 통지 이후 살아 있는 Pet에만 부착
-	if (Context && IsPetReady() && IsPetAlive())
-	{
-		for (const FCombatStatusApplication& Application : Context->StatusEffects)
-		{
-			StatusEffectComp->TryApplyStatus(Application, *Context, PetStatComp->GetFinalStat(EPetStatType::MaxHealth));
-		}
 	}
 	return Applied;
 }
