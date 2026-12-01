@@ -79,6 +79,7 @@ private:
 
 	// 월드 및 서브시스템 전용 디버그 렌더링 함수
 	void DrawSystemAndMemoryInfo();
+	void DrawWeaponAreaInfo();
 	void DrawObjectPoolInfo();
 
 	// 펫 시스템 전용 디버그 렌더링 함수
