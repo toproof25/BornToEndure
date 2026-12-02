@@ -265,6 +265,39 @@ bool UCombatStatusEffectComponent::GetActiveStatusTiming(FGameplayTag StatusTag,
 	return true;
 }
 
+#if !UE_BUILD_SHIPPING
+void UCombatStatusEffectComponent::GetActiveStatusDebugInfo(TArray<FActiveStatusDebugInfo>& OutStatuses) const
+{
+	OutStatuses.Reset();
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// 현재 세대의 미만료 상태 선별
+	const double Now = World->GetTimeSeconds();
+	for (const TPair<FGameplayTag, FActiveStatusEffect>& Pair : ActiveEffects)
+	{
+		const FActiveStatusEffect& Record = Pair.Value;
+		if (Record.ExpiresAt <= Now || !IsStatusTargetCurrent(Record.Source.Target))
+		{
+			continue;
+		}
+
+		// 남은 지속 시간과 유효한 주기 피해 예약 복사
+		FActiveStatusDebugInfo& Info = OutStatuses.AddDefaulted_GetRef();
+		Info.StatusTag = Pair.Key;
+		Info.Stacks = Record.Stacks;
+		Info.RemainingSeconds = Record.ExpiresAt - Now;
+		if (Record.NextDamageAt != NoDamageScheduled && Record.NextDamageAt < Record.ExpiresAt)
+		{
+			Info.NextDamageInSeconds = FMath::Max(0.0, Record.NextDamageAt - Now);
+		}
+	}
+}
+#endif
+
 bool UCombatStatusEffectComponent::HasStatus(FGameplayTag StatusTag) const
 {
 	const FActiveStatusEffect* Record = ActiveEffects.Find(StatusTag);

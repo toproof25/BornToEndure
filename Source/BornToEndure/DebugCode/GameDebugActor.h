@@ -1,6 +1,6 @@
 ﻿/**
 * @file GameDebugActor.h
-* @brief 게임 진행과 플레이어·Pet 상태를 확인하고 조작하는 디버그 액터입니다.
+* @brief 게임 진행과 플레이어·Pet 상태를 조작하고 Enemy 상태이상을 표시하는 디버그 액터입니다.
 */
 #pragma once
 
@@ -10,6 +10,7 @@
 #include "GameDebugActor.generated.h"
 
 class ABornToEndureGameModeBase;
+class APlayerController;
 class UPetDebugComponent;
 
 UCLASS()
@@ -41,6 +42,7 @@ private:
 	};
 
 	void DrawDebugWindow();
+	void DrawEnemyStatusOverlays(APlayerController* PlayerController) const;
 	EGameDebugAction DrawGameFlowTab(ABornToEndureGameModeBase* GameMode);
 	EGameDebugAction DrawPlayerTab();
 	void DrawGameStatus(ABornToEndureGameModeBase* GameMode);
@@ -49,6 +51,7 @@ private:
 	FDelegateHandle ImGuiDelegateHandle;
 	FString WindowTitle;
 	FString LastActionMessage;
+	bool bShowEnemyStatusOverlays = false;
 #endif
 
 };

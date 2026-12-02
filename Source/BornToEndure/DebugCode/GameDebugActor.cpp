@@ -2,19 +2,24 @@
 
 /**
  * @file GameDebugActor.cpp
- * @brief 게임 진행과 플레이어·Pet 상태를 확인하고 조작하는 ImGui 디버그 액터입니다.
+ * @brief 게임 진행과 플레이어·Pet 상태를 조작하고 Enemy 상태이상을 표시하는 ImGui 디버그 액터입니다.
  */
 
 #include "DebugCode/GameDebugActor.h"
 
 #if !UE_BUILD_SHIPPING
+#include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Character/Player/PlayerCharacter.h"
+#include "Component/CombatStatusEffectComponent.h"
 #include "Component/PlayerHealthComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Core/BornToEndureGameModeBase.h"
 #include "DebugCode/PetDebugComponent.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "ImGuiModule.h"
+#include "Misc/Crc.h"
 #include "TimerManager.h"
 #include "imgui.h"
 #endif
@@ -60,6 +65,30 @@ void AGameDebugActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 }
 
 #if !UE_BUILD_SHIPPING
+namespace
+{
+ImU32 GetEnemyStatusColor(FGameplayTag StatusTag)
+{
+	static const TMap<FName, ImU32> Colors = {
+		{TEXT("Combat.Status.Burning"), IM_COL32(255, 166, 71, 255)},
+		{TEXT("Combat.Status.Wet"), IM_COL32(112, 155, 255, 255)},
+		{TEXT("Combat.Status.Frostbite"), IM_COL32(125, 226, 255, 255)},
+		{TEXT("Combat.Status.Poisoned"), IM_COL32(173, 231, 97, 255)},
+		{TEXT("Combat.Status.Bleeding"), IM_COL32(255, 107, 118, 255)},
+		{TEXT("Combat.Status.Plague"), IM_COL32(207, 147, 255, 255)}
+	};
+	if (const ImU32* Color = Colors.Find(StatusTag.GetTagName()))
+	{
+		return *Color;
+	}
+
+	const uint32 Hash = FCrc::StrCrc32(*StatusTag.ToString());
+	float Red, Green, Blue;
+	ImGui::ColorConvertHSVtoRGB(static_cast<float>(Hash % 360) / 360.0f, 0.45f, 1.0f, Red, Green, Blue);
+	return ImGui::ColorConvertFloat4ToU32(ImVec4(Red, Green, Blue, 1.0f));
+}
+}
+
 void AGameDebugActor::DrawDebugWindow()
 {
 	UWorld* World = GetWorld();
@@ -91,10 +120,19 @@ void AGameDebugActor::DrawDebugWindow()
 				PetDebugComponent->DrawManagementTab();
 				ImGui::EndTabItem();
 			}
+			if (ImGui::BeginTabItem("Enemy"))
+			{
+				ImGui::Checkbox("Enemy 상태이상 표시", &bShowEnemyStatusOverlays);
+				ImGui::EndTabItem();
+			}
 			ImGui::EndTabBar();
 		}
 	}
 	ImGui::End();
+	if (bShowEnemyStatusOverlays)
+	{
+		DrawEnemyStatusOverlays(PlayerController);
+	}
 	PetDebugComponent->DrawPetOverlays(PlayerController);
 	PetDebugComponent->DrawPetDebugShapes();
 	PetDebugComponent->ApplyPendingAction();
@@ -104,6 +142,87 @@ void AGameDebugActor::DrawDebugWindow()
 	{
 		ExecuteGameAction(RequestedAction);
 	}
+}
+
+void AGameDebugActor::DrawEnemyStatusOverlays(APlayerController* PlayerController) const
+{
+	if (!IsValid(PlayerController) || !PlayerController->IsLocalController() || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	// 기본 ImGui 캔버스에서 게임 뷰포트 영역으로 클리핑
+	int32 ViewWidth = 0;
+	int32 ViewHeight = 0;
+	PlayerController->GetViewportSize(ViewWidth, ViewHeight);
+	if (ViewWidth <= 0 || ViewHeight <= 0)
+	{
+		return;
+	}
+
+	const ImVec2 Origin = ImGui::GetMainViewport()->Pos;
+	const ImVec2 ViewEnd(Origin.x + ViewWidth, Origin.y + ViewHeight);
+	constexpr double HeadOffsetCm = 20.0;
+	constexpr float Padding = 3.0f;
+	const float LineHeight = ImGui::GetTextLineHeightWithSpacing();
+	ImDrawList* DrawList = ImGui::GetForegroundDrawList();
+	DrawList->PushClipRect(Origin, ViewEnd, true);
+
+	// 화면에 들어온 활성 Enemy의 상태만 조회
+	TArray<UCombatStatusEffectComponent::FActiveStatusDebugInfo> Statuses;
+	for (TActorIterator<ABaseEnemyCharacter> It(GetWorld()); It; ++It)
+	{
+		const ABaseEnemyCharacter* Enemy = *It;
+		if (Enemy->IsActorBeingDestroyed() || Enemy->IsHidden() || !Enemy->IsCombatReady())
+		{
+			continue;
+		}
+
+		const UCapsuleComponent* Capsule = Enemy->GetCapsuleComponent();
+		const FVector Head = Capsule->GetComponentLocation()
+			+ FVector(0.0, 0.0, Capsule->GetScaledCapsuleHalfHeight() + HeadOffsetCm);
+		FVector2D Screen;
+		if (!PlayerController->ProjectWorldLocationToScreen(Head, Screen, false) || Screen.ContainsNaN()
+			|| Screen.X < 0.0 || Screen.Y < 0.0 || Screen.X >= ViewWidth || Screen.Y >= ViewHeight)
+		{
+			continue;
+		}
+
+		const UCombatStatusEffectComponent* StatusComponent = Enemy->FindComponentByClass<UCombatStatusEffectComponent>();
+		if (!IsValid(StatusComponent))
+		{
+			continue;
+		}
+		StatusComponent->GetActiveStatusDebugInfo(Statuses);
+		Statuses.Sort([](const auto& Left, const auto& Right)
+		{
+			return Left.StatusTag.GetTagName().LexicalLess(Right.StatusTag.GetTagName());
+		});
+
+		// 태그별 텍스트를 머리 위에 중앙 정렬
+		const float CenterX = Origin.x + static_cast<float>(Screen.X);
+		float TextY = Origin.y + static_cast<float>(Screen.Y) - Padding - LineHeight * Statuses.Num();
+		for (const UCombatStatusEffectComponent::FActiveStatusDebugInfo& Status : Statuses)
+		{
+			const FString Tag = Status.StatusTag.ToString();
+			const FString Name = Tag.StartsWith(TEXT("Combat.Status."), ESearchCase::CaseSensitive)
+				? Tag.RightChop(UE_ARRAY_COUNT(TEXT("Combat.Status.")) - 1) : Tag;
+			FString Label = FString::Printf(TEXT("%s ×%d · %.1fs"), *Name, Status.Stacks, Status.RemainingSeconds);
+			if (Status.NextDamageInSeconds.IsSet())
+			{
+				Label += FString::Printf(TEXT(" · 다음 피해 %.1fs"), Status.NextDamageInSeconds.GetValue());
+			}
+
+			const FTCHARToUTF8 Text(*Label);
+			const ImVec2 TextSize = ImGui::CalcTextSize(Text.Get());
+			const ImVec2 TextPos(CenterX - TextSize.x * 0.5f, TextY);
+			DrawList->AddRectFilled(ImVec2(TextPos.x - Padding, TextPos.y),
+				ImVec2(TextPos.x + TextSize.x + Padding, TextPos.y + LineHeight), IM_COL32(16, 18, 23, 205));
+			DrawList->AddText(TextPos, GetEnemyStatusColor(Status.StatusTag), Text.Get());
+			TextY += LineHeight;
+		}
+	}
+	DrawList->PopClipRect();
 }
 
 AGameDebugActor::EGameDebugAction AGameDebugActor::DrawGameFlowTab(ABornToEndureGameModeBase* GameMode)

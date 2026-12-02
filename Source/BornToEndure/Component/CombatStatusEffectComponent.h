@@ -36,6 +36,19 @@ public:
 	/** 현재 활성 상태의 만료 및 다음 주기 피해 게임 시각(초)을 읽습니다. */
 	bool GetActiveStatusTiming(FGameplayTag StatusTag, double& OutExpiresAt, double& OutNextDamageAt) const;
 
+#if !UE_BUILD_SHIPPING
+	struct FActiveStatusDebugInfo
+	{
+		FGameplayTag StatusTag;
+		int32 Stacks = 0;
+		double RemainingSeconds = 0.0;
+		TOptional<double> NextDamageInSeconds;
+	};
+
+	/** 출력 배열을 비우고 현재 대상 세대의 활성 상태와 게임 시간 기준 남은 초를 채웁니다. */
+	void GetActiveStatusDebugInfo(TArray<FActiveStatusDebugInfo>& OutStatuses) const;
+#endif
+
 	/** 활성 이동 효과의 고정 감소량(cm/s)과 합성 배율을 반환합니다. */
 	void GetMoveSpeedAdjustment(float& OutFlatReduction, float& OutMultiplier) const;
 
