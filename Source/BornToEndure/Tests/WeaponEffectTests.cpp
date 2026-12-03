@@ -950,7 +950,7 @@ bool FFireBurningMigrationTest::RunTest(const FString& Parameters)
 			UE_LOG(LogTemp, Display, TEXT("[FFireBurningMigrationTest] [P07][M02][M02-3] 사례=%s 시드=%d 확률=%.2f 시각=%.3f 타격=%s 적세대=%u Pet=%s 실피해=%.2f 처치=%d 추첨=%d 상태수=%d 만료=%.3f 다음피해=%.3f 화상출처=%s"),
 				Case, Seed, Chance, World->GetTimeSeconds(), *Request.AttackId.ToString(), Request.Target.ActivationGeneration,
 				*Spec.DamageContext.SourcePetInstanceId.ToString(), Result.AppliedDamage, Result.bKilled, State.GetRngDrawCount(),
-				Status->ActiveEffects.Num(), Record.ExpiresAt, Record.Revision != 0 ? Record.NextDamageAt : 0.0,
+				Status->ActiveEffects.Num(), Record.ExpiresAt, Record.Revision != 0 ? Record.GetNextDamageAt() : 0.0,
 				*Record.Source.SourcePetInstanceId.ToString());
 			return TPair<FCombatHitResult, int32>(Result, State.GetRngDrawCount());
 		};
@@ -985,7 +985,7 @@ bool FFireBurningMigrationTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("100% 화상 1레코드, 만료 5초, 첫 틱 1초"),
 			Status->ActiveEffects.Num() == 1 && Initial.Stacks == 1
 			&& FMath::IsNearlyEqual(Initial.ExpiresAt, StartedAt + 5.0, 0.001)
-			&& FMath::IsNearlyEqual(Initial.NextDamageAt, StartedAt + 1.0, 0.001));
+			&& FMath::IsNearlyEqual(Initial.GetNextDamageAt(), StartedAt + 1.0, 0.001));
 		TestEqual(TEXT("적용 즉시 지속 피해 없음"), DamageBy(PetA), 4.f);
 		for (int32 Tick = 1; Tick <= 4; ++Tick)
 		{
@@ -1054,11 +1054,11 @@ bool FFireBurningMigrationTest::RunTest(const FString& Parameters)
 				const auto Refreshed = ReadBurning();
 				TestTrue(TEXT("같은 프레임 B 갱신이 다음 피해 예약을 유지"),
 					Refresh.Value == 1 && Status->ActiveEffects.Num() == 1 && Refreshed.Stacks == 1
-					&& Refreshed.Revision != AtRefresh.Revision && Refreshed.NextDamageAt == AtRefresh.NextDamageAt
+					&& Refreshed.Revision != AtRefresh.Revision && Refreshed.GetNextDamageAt() == AtRefresh.GetNextDamageAt()
 					&& FMath::IsNearlyEqual(Refreshed.ExpiresAt, World->GetTimeSeconds() + 5.0, 0.001)
 					&& Refreshed.Source.SourcePetInstanceId == PetB->GetPetInstanceId());
-				TestEqual(TEXT("갱신 직전 피해 순서"), AtRefresh.NextDamageAt,
-					Before.NextDamageAt + (bRefreshFirst ? 0.0 : 1.0));
+				TestEqual(TEXT("갱신 직전 피해 순서"), AtRefresh.GetNextDamageAt(),
+					Before.GetNextDamageAt() + (bRefreshFirst ? 0.0 : 1.0));
 			};
 			if (bRefreshFirst)
 			{
@@ -1108,7 +1108,7 @@ bool FFireBurningMigrationTest::RunTest(const FString& Parameters)
 			const APetCompanionCharacter* ExpectedPet = bRefreshSuccess ? PetB : PetA;
 			TestTrue(TEXT("재적용 한 번 추첨, 한 상태, 예약과 출처 확인"),
 				Second.Value == 1 && Status->ActiveEffects.Num() == 1 && After.Stacks == 1 && Before.Revision != 0
-				&& After.NextDamageAt == Before.NextDamageAt
+				&& After.GetNextDamageAt() == Before.GetNextDamageAt()
 				&& After.Source.SourcePetInstanceId == ExpectedPet->GetPetInstanceId()
 				&& After.Source.SourcePetRowName == ExpectedPet->GetPetRowName()
 				&& After.Source.AttackId == (bRefreshSuccess ? RefreshHit.AttackId : FirstHit.AttackId));

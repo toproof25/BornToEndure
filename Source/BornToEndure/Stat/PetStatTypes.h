@@ -1,8 +1,6 @@
 ﻿/**
  * @file PetStatTypes.h
  * @brief Pet의 모든 Stat 관련된 타입을 정의하는 헤더 파일
- * @author toproof (kmnlmn123@gmail.com)
- * @date 2026-04-20
  * @details
  * - 여러 곳에 분산되지 않고 하나의 파일에서 Stat 데이터를 정의하여 관리하기 위한 목적
  */

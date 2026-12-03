@@ -1,11 +1,12 @@
 ﻿/**
  * @file CombatStatusEffectTypes.h
- * @brief 공용 상태이상 정의와 주기 피해·이동 보정의 값 계약을 정의합니다.
+ * @brief 상태이상의 수명과 주기 피해·스탯 보정 항목의 데이터 계약을 정의합니다.
  */
 #pragma once
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
+#include "StructUtils/InstancedStruct.h"
 #include "CombatStatusEffectTypes.generated.h"
 
 UENUM(BlueprintType)
@@ -74,6 +75,53 @@ struct FCombatMoveSpeedEffectSpec
 	float Reduction = 0.f;
 };
 
+UENUM(BlueprintType)
+enum class ECombatStatusStat : uint8
+{
+	MoveSpeed,
+	AttackPower,
+	Defense,
+	AttackSpeed
+};
+
+UENUM(BlueprintType)
+enum class ECombatStatModifierMode : uint8
+{
+	Fixed,
+	Fraction
+};
+
+USTRUCT()
+struct FCombatStatusEffectEntry
+{
+	GENERATED_BODY()
+};
+
+USTRUCT(meta = (DisplayName = "Periodic Damage"))
+struct FCombatPeriodicDamageEntry : public FCombatStatusEffectEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditDefaultsOnly)
+	FCombatPeriodicDamageSpec Damage{};
+};
+
+USTRUCT(meta = (DisplayName = "Stat Modifier"))
+struct FCombatStatModifierEntry : public FCombatStatusEffectEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditDefaultsOnly)
+	ECombatStatusStat Stat = ECombatStatusStat::MoveSpeed;
+
+	UPROPERTY(EditDefaultsOnly)
+	ECombatStatModifierMode Mode = ECombatStatModifierMode::Fixed;
+
+	/** 음수는 감소, 양수는 증가입니다. 비율 모드에서 0.2는 20%입니다. */
+	UPROPERTY(EditDefaultsOnly)
+	float Magnitude = 0.f;
+};
+
 USTRUCT(BlueprintType)
 struct FCombatStatusEffectSpec
 {
@@ -91,9 +139,67 @@ struct FCombatStatusEffectSpec
 	UPROPERTY(EditDefaultsOnly)
 	ECombatStatusStackPolicy StackPolicy = ECombatStatusStackPolicy::Ignore;
 
-	UPROPERTY(EditDefaultsOnly)
+	/** 기존 에셋의 주기 피해와 이동 보정은 Effects가 비어 있을 때 사용합니다. */
+	UPROPERTY()
 	FCombatPeriodicDamageSpec PeriodicDamage;
 
-	UPROPERTY(EditDefaultsOnly)
+	UPROPERTY()
 	FCombatMoveSpeedEffectSpec MoveSpeed;
+
+	/** 모든 항목은 이 상태의 만료와 중첩 정책을 공유합니다. */
+	UPROPERTY(EditDefaultsOnly, meta = (BaseStruct = "/Script/BornToEndure.CombatStatusEffectEntry", ExcludeBaseStruct))
+	TArray<FInstancedStruct> Effects{};
+
+	/** 저장된 정의의 공통 수명과 적용할 항목을 검증합니다. */
+	bool IsValid() const
+	{
+		const FGameplayTag StatusRoot = FGameplayTag::RequestGameplayTag(TEXT("Combat.Status"));
+		const FGameplayTag ElementRoot = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element"));
+		if (!StatusTag.MatchesTag(StatusRoot) || StatusTag == StatusRoot
+			|| !FMath::IsFinite(DurationSeconds) || DurationSeconds <= 0.f
+			|| MaxStacks <= 0 || StackPolicy > ECombatStatusStackPolicy::AddUpToCap)
+		{
+			return false;
+		}
+
+		// 주기 피해 항목의 공통 수치와 속성 검증
+		const auto IsDamageValid = [ElementRoot](const FCombatPeriodicDamageSpec& Damage)
+		{
+			return !Damage.bEnabled || (Damage.Mode <= ECombatPeriodicDamageMode::FractionOfMaxHealth
+				&& FMath::IsFinite(Damage.Magnitude) && Damage.Magnitude > 0.f
+				&& (Damage.Mode == ECombatPeriodicDamageMode::Fixed || Damage.Magnitude <= 1.f)
+				&& FMath::IsFinite(Damage.IntervalSeconds) && Damage.IntervalSeconds >= 0.001f
+				&& Damage.MaxExecutions >= 0
+				&& (!Damage.Element.IsValid() || (Damage.Element.MatchesTag(ElementRoot) && Damage.Element != ElementRoot)));
+		};
+
+		if (Effects.IsEmpty())
+		{
+			return IsDamageValid(PeriodicDamage)
+				&& (!MoveSpeed.bEnabled || (MoveSpeed.Mode <= ECombatMoveSpeedReductionMode::Fraction
+					&& FMath::IsFinite(MoveSpeed.Reduction) && MoveSpeed.Reduction > 0.f
+					&& (MoveSpeed.Mode == ECombatMoveSpeedReductionMode::Fixed || MoveSpeed.Reduction <= 1.f)));
+		}
+
+		// 사용자가 선택한 배열 항목의 타입과 값 검증
+		for (const FInstancedStruct& Entry : Effects)
+		{
+			if (const FCombatPeriodicDamageEntry* DamageEntry = Entry.GetPtr<FCombatPeriodicDamageEntry>())
+			{
+				if (!IsDamageValid(DamageEntry->Damage))
+				{
+					return false;
+				}
+				continue;
+			}
+
+			const FCombatStatModifierEntry* StatEntry = Entry.GetPtr<FCombatStatModifierEntry>();
+			if (!StatEntry || StatEntry->Stat > ECombatStatusStat::AttackSpeed
+				|| StatEntry->Mode > ECombatStatModifierMode::Fraction || !FMath::IsFinite(StatEntry->Magnitude))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
 };

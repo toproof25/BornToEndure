@@ -75,8 +75,11 @@ public:
 	/** 현재 세대에서 중복 또는 재진입 없이 새 공격 ID를 수신할 수 있는지 확인합니다. */
 	bool CanAcceptCombatHit(const FCombatTargetRef& Target, const FGuid& AttackId) const;
 
-	/** 발동이 확정된 상태를 살아 있는 같은 세대에 적용합니다. */
+	/** 무기에서 발동이 확정된 상태 정의를 전달합니다. */
 	bool TryApplyWeaponStatus(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context);
+
+	/** Data Asset의 상태 정의를 현재 활성 세대에 적용합니다. */
+	bool TryApplyStatusEffects(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context);
 
     void SetOwningSpawner(AActor* Spawner) { OwningSpawner = Spawner; }
 
@@ -140,6 +143,9 @@ protected:
 private:
 	UPROPERTY()
 	TObjectPtr<class UCombatStatusEffectComponent> StatusEffectComp = nullptr;
+
+	/** 피해 공식과 별도로 상태이상 방어력 계산을 기록할 때 사용하는 값입니다. */
+	float BaseDefenseForStatusLog = 0.f;
 
 	void HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount);
 

@@ -80,6 +80,7 @@ bool ABaseEnemyCharacter::TryInitializeEnemy(const FEnemyDataRow& EnemyData, con
 	MaxHealth = EnemyData.Health * DifficultyValues.HealthMultiplier;
 	CurrentHealth = MaxHealth;
 
+	BaseDefenseForStatusLog = FMath::IsFinite(EnemyData.DefensePower) ? FMath::Max(0.f, EnemyData.DefensePower) : 0.f;
 	MoveSpeed = EnemyData.MovementSpeed;
 	GetCharacterMovement()->MaxWalkSpeed = MoveSpeed;
 
@@ -310,6 +311,11 @@ bool ABaseEnemyCharacter::CanAcceptCombatHit(const FCombatTargetRef& Target, con
 
 bool ABaseEnemyCharacter::TryApplyWeaponStatus(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context)
 {
+	return TryApplyStatusEffects(EffectSpec, Context);
+}
+
+bool ABaseEnemyCharacter::TryApplyStatusEffects(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context)
+{
 	if (Context.Target.Actor.Get() != this || !Context.Target.IsCurrent() || !IsValid(StatusEffectComp))
 	{
 		return false;
@@ -417,12 +423,38 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 
 void ABaseEnemyCharacter::HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount)
 {
-	float FlatReduction;
-	float Multiplier;
-	StatusEffectComp->GetMoveSpeedAdjustment(FlatReduction, Multiplier);
-	GetCharacterMovement()->MaxWalkSpeed = FMath::Max(0.f, MoveSpeed - FlatReduction) * Multiplier;
-	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P05][HandleStatusChanged] 상태 반영 대상=%s 상태=%s 스택=%d 이동속도=%.2f"),
+	const auto CalculateStat = [](float BaseValue, float FlatDelta, float Multiplier)
+	{
+		const double Adjusted = FMath::Max(0.0, static_cast<double>(BaseValue) + FlatDelta) * Multiplier;
+		return static_cast<float>(FMath::Min(Adjusted, static_cast<double>(MAX_flt)));
+	};
+
+	// 실제 이동속도 반영
+	float FlatDelta = 0.f;
+	float Multiplier = 1.f;
+	StatusEffectComp->GetStatAdjustment(ECombatStatusStat::MoveSpeed, FlatDelta, Multiplier);
+	GetCharacterMovement()->MaxWalkSpeed = CalculateStat(MoveSpeed, FlatDelta, Multiplier);
+	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] 상태 반영 대상=%s 상태=%s 스택=%d 이동속도=%.2f"),
 		*GetName(), *StatusTag.ToString(), StackCount, GetCharacterMovement()->MaxWalkSpeed);
+
+	// 공격·방어 스탯의 보정 계산 기록
+	const auto LogAdjustedStat = [this, &StatusTag, &CalculateStat, StackCount](
+		ECombatStatusStat Stat, const TCHAR* StatName, float BaseValue)
+	{
+		float StatFlatDelta = 0.f;
+		float StatMultiplier = 1.f;
+		if (StatusEffectComp->GetStatAdjustment(Stat, StatFlatDelta, StatMultiplier))
+		{
+			const float Adjusted = CalculateStat(BaseValue, StatFlatDelta, StatMultiplier);
+			UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] 상태이상 %s 대상=%s 상태=%s 스택=%d 기준=%.2f 증감=%+.2f 계산값=%.2f"),
+				StatName, *GetName(), *StatusTag.ToString(), StackCount, BaseValue, Adjusted - BaseValue, Adjusted);
+		}
+	};
+	const float AttackSpeed = FMath::IsFinite(AttackCooldown) && AttackCooldown > 0.f
+		? static_cast<float>(FMath::Min(1.0 / AttackCooldown, static_cast<double>(MAX_flt))) : 0.f;
+	LogAdjustedStat(ECombatStatusStat::AttackPower, TEXT("공격력"), 10.f);
+	LogAdjustedStat(ECombatStatusStat::Defense, TEXT("방어력"), BaseDefenseForStatusLog);
+	LogAdjustedStat(ECombatStatusStat::AttackSpeed, TEXT("공격속도(회/초)"), AttackSpeed);
 }
 
 void ABaseEnemyCharacter::OnAttackBeginOverlap(

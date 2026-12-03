@@ -220,6 +220,80 @@ bool FPetStatusEffectTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("갱신한 Wet도 만료"), Status->HasStatus(Wet.StatusTag));
 	ExpectDamage(TEXT("표식에 의한 추가 피해 없음"), 2.f);
 
+	// 배열 항목의 독립 주기, 스탯 합성과 갱신 후 만료
+	TestTrue(TEXT("복합 상태 검증 준비"), PrepareEnemy());
+	FCombatStatusEffectSpec Combined = Guaranteed;
+	Combined.DurationSeconds = 1.f;
+	Combined.StackPolicy = ECombatStatusStackPolicy::Refresh;
+	FCombatPeriodicDamageEntry FastDamage;
+	FastDamage.Damage.bEnabled = true;
+	FastDamage.Damage.Magnitude = 2.f;
+	FastDamage.Damage.IntervalSeconds = 0.25f;
+	FastDamage.Damage.MaxExecutions = 2;
+	Combined.Effects.Add(FInstancedStruct::Make(FastDamage));
+	FCombatPeriodicDamageEntry SlowDamage;
+	SlowDamage.Damage.bEnabled = true;
+	SlowDamage.Damage.Mode = ECombatPeriodicDamageMode::FractionOfMaxHealth;
+	SlowDamage.Damage.Magnitude = 0.01f;
+	SlowDamage.Damage.IntervalSeconds = 0.5f;
+	Combined.Effects.Add(FInstancedStruct::Make(SlowDamage));
+
+	FCombatStatModifierEntry FlatSpeed;
+	FlatSpeed.Magnitude = 50.f;
+	Combined.Effects.Add(FInstancedStruct::Make(FlatSpeed));
+	FCombatStatModifierEntry FractionSpeed;
+	FractionSpeed.Mode = ECombatStatModifierMode::Fraction;
+	FractionSpeed.Magnitude = -0.2f;
+	Combined.Effects.Add(FInstancedStruct::Make(FractionSpeed));
+	FCombatStatModifierEntry AttackPower;
+	AttackPower.Stat = ECombatStatusStat::AttackPower;
+	AttackPower.Magnitude = -3.f;
+	Combined.Effects.Add(FInstancedStruct::Make(AttackPower));
+
+	Hit(Enemy, Combined, 1.f, SourceRow);
+	TestTrue(TEXT("고정 증가 후 비율 감소 적용"), FMath::IsNearlyEqual(Enemy->GetCharacterMovement()->MaxWalkSpeed, 280.f));
+	float FlatDelta = 0.f;
+	float Multiplier = 0.f;
+	TestTrue(TEXT("공격력 보정 항목 확인"), Status->GetStatAdjustment(ECombatStatusStat::AttackPower, FlatDelta, Multiplier));
+	TestEqual(TEXT("공격력 고정 감소 계산"), FlatDelta, -3.f);
+	TestEqual(TEXT("공격력 비율 보정 없음"), Multiplier, 1.f);
+	// 타이머 실행 경계 사이에서 실제 피해와 갱신 전후 예약 시각 확인
+	constexpr float CombinedTick = 0.03125f;
+	TickWorld(12, CombinedTick);
+	ExpectDamage(TEXT("0.375초에 빠른 피해만 1회"), 3.f);
+	double ExpiresBefore = 0.0;
+	double NextDamageBefore = 0.0;
+	TestTrue(TEXT("갱신 전 피해 예약 조회"), Status->GetActiveStatusTiming(Plague, ExpiresBefore, NextDamageBefore));
+	Hit(Enemy, Combined, 1.f, SourceRow);
+	double ExpiresAfter = 0.0;
+	double NextDamageAfter = 0.0;
+	TestTrue(TEXT("갱신 후 피해 예약 조회"), Status->GetActiveStatusTiming(Plague, ExpiresAfter, NextDamageAfter));
+	TestTrue(TEXT("갱신 시 만료만 연장하고 다음 피해 예약 유지"),
+		ExpiresAfter > ExpiresBefore && NextDamageAfter == NextDamageBefore);
+	TickWorld(8, CombinedTick);
+	ExpectDamage(TEXT("갱신 후 기존 0.5초 예약의 두 항목 처리"), 16.f);
+	TickWorld(16, CombinedTick);
+	ExpectDamage(TEXT("빠른 항목 실행 상한 유지, 느린 항목 2회"), 26.f);
+	TickWorld(12, CombinedTick);
+	TestFalse(TEXT("공통 만료 후 복합 상태 없음"), Status->HasStatus(Plague));
+	TestEqual(TEXT("복합 상태 만료 후 이동속도 복원"), Enemy->GetCharacterMovement()->MaxWalkSpeed, 300.f);
+
+	// 무효 배열의 부분 적용 방지와 풀 재사용 검증
+	FCombatDamageContext ApplyContext;
+	ApplyContext.Target = FCombatTargetRef::Capture(Enemy);
+	ApplyContext.AttackId = FGuid::NewGuid();
+	FCombatStatusEffectSpec Invalid = Combined;
+	Invalid.Effects.AddDefaulted();
+	TestFalse(TEXT("잘못된 배열 항목으로 상태 적용 거부"), Enemy->TryApplyStatusEffects(Invalid, ApplyContext));
+	TestFalse(TEXT("잘못된 정의의 효과가 부분 적용되지 않음"), Status->HasStatus(Plague));
+	TestEqual(TEXT("실패 후 속도 유지"), Enemy->GetCharacterMovement()->MaxWalkSpeed, 300.f);
+	Hit(Enemy, Combined, 1.f, SourceRow);
+	TestTrue(TEXT("복합 상태 도중 풀 재사용"), PrepareEnemy());
+	TickWorld(10);
+	TestFalse(TEXT("풀 재사용 후 복합 상태 없음"), Status->HasStatus(Plague));
+	TestEqual(TEXT("풀 재사용 후 이동속도 복원"), Enemy->GetCharacterMovement()->MaxWalkSpeed, 300.f);
+	ExpectDamage(TEXT("풀 재사용 후 이전 세대 피해 없음"), 0.f);
+
 	// 다수 대상의 동시 예약과 분산 예약에서 프레임당 DoT 횟수 비교
 	constexpr int32 NumTargets = 8;
 	const auto CountPeakDamage = [&](bool bStaggered)

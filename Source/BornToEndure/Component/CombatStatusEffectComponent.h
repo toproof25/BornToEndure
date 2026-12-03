@@ -21,7 +21,7 @@ class BORNTOENDURE_API UCombatStatusEffectComponent : public UActorComponent
 public:
 	/**
 	 * 발동이 확정된 상태를 현재 대상에 부착하거나 갱신합니다.
-	 * @param Spec 호출자가 검증한 상태 정의입니다.
+	 * @param Spec 공통 수명과 적용할 효과 항목을 담은 상태 정의입니다.
 	 * @param Context 공격 출처와 대상의 활성화 세대입니다.
 	 * @param TargetMaxHealth 적용 시점의 대상 최대 체력입니다.
 	 * @return 부착 또는 갱신되면 true입니다.
@@ -49,6 +49,9 @@ public:
 	void GetActiveStatusDebugInfo(TArray<FActiveStatusDebugInfo>& OutStatuses) const;
 #endif
 
+	/** 활성 효과의 스탯별 고정 증감과 비율 배율을 합성합니다. */
+	bool GetStatAdjustment(ECombatStatusStat Stat, float& OutFlatDelta, float& OutMultiplier) const;
+
 	/** 활성 이동 효과의 고정 감소량(cm/s)과 합성 배율을 반환합니다. */
 	void GetMoveSpeedAdjustment(float& OutFlatReduction, float& OutMultiplier) const;
 
@@ -60,16 +63,25 @@ protected:
 private:
 	friend class FFireBurningMigrationTest;
 
+	struct FActivePeriodicDamage
+	{
+		FCombatPeriodicDamageSpec Spec{};
+		double NextDamageAt = TNumericLimits<double>::Max();
+		double DamagePerStack = 0.0;
+		int32 Executions = 0;
+	};
+
 	struct FActiveStatusEffect
 	{
 		FCombatStatusEffectSpec Spec;
 		FCombatDamageContext Source;
+		TArray<FActivePeriodicDamage> PeriodicEffects{};
+		TArray<FCombatStatModifierEntry> StatModifiers{};
 		double ExpiresAt = 0.0;
-		double NextDamageAt = TNumericLimits<double>::Max();
-		double DamagePerStack = 0.0;
 		uint64 Revision = 0;
 		int32 Stacks = 1;
-		int32 Executions = 0;
+
+		double GetNextDamageAt() const;
 	};
 
 	void ScheduleNextEvent();

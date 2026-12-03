@@ -31,28 +31,13 @@ bool UCombatStatusEffectComponent::TryApplyStatus(const FCombatStatusEffectSpec&
 	const UWorld* World = GetWorld();
 	if (!World || !GetOwner()->HasAuthority() || Context.Target.Actor.Get() != GetOwner()
 		|| !IsStatusTargetCurrent(Context.Target) || Context.Origin == ECombatAttackOrigin::DamageOverTime
-		|| !Spec.StatusTag.IsValid() || !FMath::IsFinite(Spec.DurationSeconds) || Spec.DurationSeconds <= 0.f)
+		|| !Spec.IsValid())
 	{
 		UE_LOG(LogTemp, Verbose, TEXT("[UCombatStatusEffectComponent] [P05][TryApplyStatus] 적용 조건 미충족 대상=%s 상태=%s 공격=%s"),
 			*GetNameSafe(GetOwner()), *Spec.StatusTag.ToString(), *Context.AttackId.ToString());
 		return false;
 	}
 
-	// 주기 피해량과 실행 간격 검증
-	const FCombatPeriodicDamageSpec& Damage = Spec.PeriodicDamage;
-	double DamagePerStack = 0.0;
-	if (Damage.bEnabled)
-	{
-		DamagePerStack = Damage.Mode == ECombatPeriodicDamageMode::FractionOfMaxHealth
-			? static_cast<double>(TargetMaxHealth) * Damage.Magnitude : Damage.Magnitude;
-		if (!FMath::IsFinite(DamagePerStack) || DamagePerStack <= 0.0
-			|| !FMath::IsFinite(Damage.IntervalSeconds) || Damage.IntervalSeconds < 0.001f)
-		{
-			UE_LOG(LogTemp, Warning, TEXT("[UCombatStatusEffectComponent] [P05][TryApplyStatus] 주기 피해 설정 거부 대상=%s 상태=%s 공격=%s"),
-				*GetNameSafe(GetOwner()), *Spec.StatusTag.ToString(), *Context.AttackId.ToString());
-			return false;
-		}
-	}
 	const double Now = World->GetTimeSeconds();
 	const FActiveStatusEffect* Existing = ActiveEffects.Find(Spec.StatusTag);
 	const bool bRefresh = Existing && Existing->ExpiresAt > Now && IsStatusTargetCurrent(Existing->Source.Target);
@@ -65,23 +50,72 @@ bool UCombatStatusEffectComponent::TryApplyStatus(const FCombatStatusEffectSpec&
 		return false;
 	}
 
-	// 레코드 반영 후 예약과 변경 통지
-	FActiveStatusEffect& Record = ActiveEffects.FindOrAdd(Spec.StatusTag);
-	if (!bRefresh)
+	// 활성 상태를 건드리기 전에 항목 구성과 실제 피해량 검증
+	FActiveStatusEffect Updated;
+	if (bRefresh)
 	{
-		Record = FActiveStatusEffect();
-		Record.Spec = Spec;
-		if (Damage.bEnabled)
+		Updated = *Existing;
+		if (Spec.StackPolicy == ECombatStatusStackPolicy::AddUpToCap && Updated.Stacks < Spec.MaxStacks)
 		{
-			Record.NextDamageAt = Damage.bExecuteOnApply ? Now : Now + Damage.IntervalSeconds;
+			++Updated.Stacks;
 		}
 	}
-	else if (Spec.StackPolicy == ECombatStatusStackPolicy::AddUpToCap && Record.Stacks < Spec.MaxStacks)
+	else
 	{
-		++Record.Stacks;
+		Updated.Spec = Spec;
+		const auto AddPeriodicDamage = [&Updated, Now](const FCombatPeriodicDamageSpec& Damage)
+		{
+			if (Damage.bEnabled)
+			{
+				FActivePeriodicDamage& Periodic = Updated.PeriodicEffects.AddDefaulted_GetRef();
+				Periodic.Spec = Damage;
+				Periodic.NextDamageAt = Damage.bExecuteOnApply ? Now : Now + Damage.IntervalSeconds;
+			}
+		};
+
+		if (Spec.Effects.IsEmpty())
+		{
+			AddPeriodicDamage(Spec.PeriodicDamage);
+			if (Spec.MoveSpeed.bEnabled)
+			{
+				FCombatStatModifierEntry& Modifier = Updated.StatModifiers.AddDefaulted_GetRef();
+				Modifier.Mode = Spec.MoveSpeed.Mode == ECombatMoveSpeedReductionMode::Fixed
+					? ECombatStatModifierMode::Fixed : ECombatStatModifierMode::Fraction;
+				Modifier.Magnitude = -Spec.MoveSpeed.Reduction;
+			}
+		}
+		else
+		{
+			for (const FInstancedStruct& Entry : Spec.Effects)
+			{
+				if (const FCombatPeriodicDamageEntry* Damage = Entry.GetPtr<FCombatPeriodicDamageEntry>())
+				{
+					AddPeriodicDamage(Damage->Damage);
+				}
+				else if (const FCombatStatModifierEntry* Modifier = Entry.GetPtr<FCombatStatModifierEntry>())
+				{
+					Updated.StatModifiers.Add(*Modifier);
+				}
+			}
+		}
 	}
+
+	for (FActivePeriodicDamage& Periodic : Updated.PeriodicEffects)
+	{
+		const FCombatPeriodicDamageSpec& Damage = Periodic.Spec;
+		Periodic.DamagePerStack = Damage.Mode == ECombatPeriodicDamageMode::FractionOfMaxHealth
+			? static_cast<double>(TargetMaxHealth) * Damage.Magnitude : Damage.Magnitude;
+		if (!FMath::IsFinite(Periodic.DamagePerStack) || Periodic.DamagePerStack <= 0.0)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[UCombatStatusEffectComponent] [P05][TryApplyStatus] 주기 피해량 거부 대상=%s 상태=%s 공격=%s"),
+				*GetNameSafe(GetOwner()), *Spec.StatusTag.ToString(), *Context.AttackId.ToString());
+			return false;
+		}
+	}
+
+	// 레코드 반영 후 예약과 변경 통지
+	FActiveStatusEffect& Record = ActiveEffects.Add(Spec.StatusTag, MoveTemp(Updated));
 	Record.Source = Context;
-	Record.DamagePerStack = DamagePerStack;
 	Record.ExpiresAt = Now + Spec.DurationSeconds;
 	Record.Revision = ++NextRevision;
 	const int32 Stacks = Record.Stacks;
@@ -91,6 +125,16 @@ bool UCombatStatusEffectComponent::TryApplyStatus(const FCombatStatusEffectSpec&
 	ScheduleNextEvent();
 	OnStatusChanged.Broadcast(Spec.StatusTag, Stacks);
 	return true;
+}
+
+double UCombatStatusEffectComponent::FActiveStatusEffect::GetNextDamageAt() const
+{
+	double NextDamageAt = NoDamageScheduled;
+	for (const FActivePeriodicDamage& Periodic : PeriodicEffects)
+	{
+		NextDamageAt = FMath::Min(NextDamageAt, Periodic.NextDamageAt);
+	}
+	return NextDamageAt;
 }
 
 void UCombatStatusEffectComponent::ScheduleNextEvent()
@@ -112,7 +156,7 @@ void UCombatStatusEffectComponent::ScheduleNextEvent()
 	double NextEventAt = NoDamageScheduled;
 	for (const auto& Pair : ActiveEffects)
 	{
-		NextEventAt = FMath::Min(NextEventAt, FMath::Min(Pair.Value.ExpiresAt, Pair.Value.NextDamageAt));
+		NextEventAt = FMath::Min(NextEventAt, FMath::Min(Pair.Value.ExpiresAt, Pair.Value.GetNextDamageAt()));
 	}
 	const double Delay = NextEventAt - World->GetTimeSeconds();
 	if (Delay <= 0.0)
@@ -142,6 +186,7 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 		FGameplayTag Tag;
 		uint64 Revision;
 		double Time;
+		int32 PeriodicIndex;
 		bool bExpires;
 	};
 
@@ -153,11 +198,16 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 		const FActiveStatusEffect& Record = Pair.Value;
 		if (Record.ExpiresAt <= Now || !IsStatusTargetCurrent(Record.Source.Target))
 		{
-			DueEffects.Add({Pair.Key, Record.Revision, Record.ExpiresAt, true});
+			DueEffects.Add({Pair.Key, Record.Revision, Record.ExpiresAt, INDEX_NONE, true});
+			continue;
 		}
-		else if (Record.NextDamageAt <= Now)
+		for (int32 Index = 0; Index < Record.PeriodicEffects.Num(); ++Index)
 		{
-			DueEffects.Add({Pair.Key, Record.Revision, Record.NextDamageAt, false});
+			const double NextDamageAt = Record.PeriodicEffects[Index].NextDamageAt;
+			if (NextDamageAt <= Now)
+			{
+				DueEffects.Add({Pair.Key, Record.Revision, NextDamageAt, Index, false});
+			}
 		}
 	}
 
@@ -167,7 +217,15 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 		{
 			return A.bExpires;
 		}
-		return A.Time != B.Time ? A.Time < B.Time : A.Tag.GetTagName().LexicalLess(B.Tag.GetTagName());
+		if (A.Time != B.Time)
+		{
+			return A.Time < B.Time;
+		}
+		if (A.Tag != B.Tag)
+		{
+			return A.Tag.GetTagName().LexicalLess(B.Tag.GetTagName());
+		}
+		return A.PeriodicIndex < B.PeriodicIndex;
 	});
 
 	int32 DamageExecutions = 0;
@@ -189,13 +247,14 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 		}
 
 		// 누락된 주기는 재생하지 않고 다음 미래 경계로 이동
-		const FCombatPeriodicDamageSpec& Damage = Record->Spec.PeriodicDamage;
+		FActivePeriodicDamage& Periodic = Record->PeriodicEffects[Due.PeriodicIndex];
+		const FCombatPeriodicDamageSpec& Damage = Periodic.Spec;
 		const double Interval = Damage.IntervalSeconds;
-		const double Remainder = FMath::Fmod(Now - Record->NextDamageAt, Interval);
-		Record->NextDamageAt = Now + Interval - Remainder;
-		if (Record->NextDamageAt <= Now)
+		const double Remainder = FMath::Fmod(Now - Periodic.NextDamageAt, Interval);
+		Periodic.NextDamageAt = Now + Interval - Remainder;
+		if (Periodic.NextDamageAt <= Now)
 		{
-			Record->NextDamageAt = Now + Interval;
+			Periodic.NextDamageAt = Now + Interval;
 		}
 		if (DamageExecutions >= MaxDamageExecutionsPerCallback)
 		{
@@ -206,15 +265,15 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 
 		// 재진입 가능 호출 전에 다음 실행 상태와 피해 문맥 확정
 		++DamageExecutions;
-		if (Damage.MaxExecutions > 0 && ++Record->Executions >= Damage.MaxExecutions)
+		if (Damage.MaxExecutions > 0 && ++Periodic.Executions >= Damage.MaxExecutions)
 		{
-			Record->NextDamageAt = NoDamageScheduled;
+			Periodic.NextDamageAt = NoDamageScheduled;
 		}
 		FCombatDamageContext DamageContext = Record->Source;
 		DamageContext.AttackId = FGuid::NewGuid();
 		DamageContext.Origin = ECombatAttackOrigin::DamageOverTime;
 		DamageContext.Element = Damage.Element;
-		const float Amount = static_cast<float>(FMath::Min(Record->DamagePerStack * Record->Stacks, static_cast<double>(MAX_flt)));
+		const float Amount = static_cast<float>(FMath::Min(Periodic.DamagePerStack * Record->Stacks, static_cast<double>(MAX_flt)));
 		AActor* Target = DamageContext.Target.Actor.Get();
 		UE_LOG(LogTemp, Display, TEXT("[UCombatStatusEffectComponent] [P05][ProcessDueEffects] 주기 피해 실행 대상=%s 세대=%u 상태=%s 원본공격=%s 틱공격=%s 원시피해=%.2f"),
 			*GetNameSafe(Target), DamageContext.Target.ActivationGeneration, *Due.Tag.ToString(),
@@ -261,7 +320,7 @@ bool UCombatStatusEffectComponent::GetActiveStatusTiming(FGameplayTag StatusTag,
 	}
 
 	OutExpiresAt = Record->ExpiresAt;
-	OutNextDamageAt = Record->NextDamageAt;
+	OutNextDamageAt = Record->GetNextDamageAt();
 	return true;
 }
 
@@ -290,9 +349,10 @@ void UCombatStatusEffectComponent::GetActiveStatusDebugInfo(TArray<FActiveStatus
 		Info.StatusTag = Pair.Key;
 		Info.Stacks = Record.Stacks;
 		Info.RemainingSeconds = Record.ExpiresAt - Now;
-		if (Record.NextDamageAt != NoDamageScheduled && Record.NextDamageAt < Record.ExpiresAt)
+		const double NextDamageAt = Record.GetNextDamageAt();
+		if (NextDamageAt < Record.ExpiresAt)
 		{
-			Info.NextDamageInSeconds = FMath::Max(0.0, Record.NextDamageAt - Now);
+			Info.NextDamageInSeconds = FMath::Max(0.0, NextDamageAt - Now);
 		}
 	}
 }
@@ -305,28 +365,59 @@ bool UCombatStatusEffectComponent::HasStatus(FGameplayTag StatusTag) const
 		&& IsStatusTargetCurrent(Record->Source.Target);
 }
 
-void UCombatStatusEffectComponent::GetMoveSpeedAdjustment(float& OutFlatReduction, float& OutMultiplier) const
+bool UCombatStatusEffectComponent::GetStatAdjustment(ECombatStatusStat Stat, float& OutFlatDelta, float& OutMultiplier) const
 {
-	double FlatReduction = 0.0;
+	OutFlatDelta = 0.f;
+	OutMultiplier = 1.f;
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+
+	// 현재 세대의 미만료 상태에서 요청 스탯 합성
+	const double Now = World->GetTimeSeconds();
+	double FlatDelta = 0.0;
 	double Multiplier = 1.0;
+	bool bHasAdjustment = false;
 	for (const auto& Pair : ActiveEffects)
 	{
 		const FActiveStatusEffect& Record = Pair.Value;
-		const FCombatMoveSpeedEffectSpec& Move = Record.Spec.MoveSpeed;
-		if (!Move.bEnabled)
+		if (Record.ExpiresAt <= Now || !IsStatusTargetCurrent(Record.Source.Target))
 		{
 			continue;
 		}
-		const double Reduction = static_cast<double>(Move.Reduction) * Record.Stacks;
-		if (Move.Mode == ECombatMoveSpeedReductionMode::Fixed)
+
+		for (const FCombatStatModifierEntry& Modifier : Record.StatModifiers)
 		{
-			FlatReduction += Reduction;
-		}
-		else
-		{
-			Multiplier *= 1.0 - FMath::Clamp(Reduction, 0.0, 1.0);
+			if (Modifier.Stat != Stat)
+			{
+				continue;
+			}
+
+			bHasAdjustment = true;
+			const double Delta = static_cast<double>(Modifier.Magnitude) * Record.Stacks;
+			if (Modifier.Mode == ECombatStatModifierMode::Fixed)
+			{
+				FlatDelta += Delta;
+			}
+			else
+			{
+				const double Factor = FMath::Max(0.0, 1.0 + Delta);
+				Multiplier = Factor == 0.0 ? 0.0 : Multiplier * Factor;
+			}
 		}
 	}
-	OutFlatReduction = static_cast<float>(FMath::Min(FlatReduction, static_cast<double>(MAX_flt)));
-	OutMultiplier = static_cast<float>(Multiplier);
+
+	const double MaxStat = static_cast<double>(MAX_flt);
+	OutFlatDelta = static_cast<float>(FMath::Clamp(FlatDelta, -MaxStat, MaxStat));
+	OutMultiplier = static_cast<float>(FMath::Min(Multiplier, MaxStat));
+	return bHasAdjustment;
+}
+
+void UCombatStatusEffectComponent::GetMoveSpeedAdjustment(float& OutFlatReduction, float& OutMultiplier) const
+{
+	float FlatDelta = 0.f;
+	GetStatAdjustment(ECombatStatusStat::MoveSpeed, FlatDelta, OutMultiplier);
+	OutFlatReduction = -FlatDelta;
 }
