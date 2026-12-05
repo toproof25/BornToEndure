@@ -12,6 +12,8 @@
 #include "PetSynergyDataAsset.generated.h"
 
 
+class UPetActiveSkillDataAsset;
+
 /**
  * @brief 시너지 하나를 정의하는 DataAsset
  * - 시너지 이름, 발동 조건(태그 + 개수), 효과(스탯 증감, 공격 변화) 등을 포함
@@ -60,6 +62,18 @@ public:
      */
     //UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Effect")
     //FWeaponModifierData WeaponBonus;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Active Skill")
+	FName RequiredPetRowName = NAME_None;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Active Skill")
+	FName RequiredDefaultSkillId = NAME_None;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Active Skill")
+	TSoftObjectPtr<UPetActiveSkillDataAsset> ActiveSkillOverride;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Active Skill")
+	int32 ActiveSkillPriority = 0;
 
     virtual FPrimaryAssetId GetPrimaryAssetId() const override
     {

@@ -25,6 +25,32 @@
 
 namespace
 {
+	static void DrawActiveSkillInfo(const FPetActiveSkillDebugInfo& Info)
+	{
+		const TCHAR* State = Info.bLoading ? TEXT("준비 중") : Info.bLoadFailed ? TEXT("로드 실패")
+			: Info.SkillId.IsNone() ? TEXT("미지정") : TEXT("준비");
+		ImGui::Text("스킬 %s · %s", TCHAR_TO_UTF8(*Info.SkillId.ToString()), TCHAR_TO_UTF8(State));
+		ImGui::Text("사거리 %.0f cm · 반경 %.0f cm · 쿨다운 %.1f / %.1f초",
+			Info.RangeCm, Info.RadiusCm, Info.CooldownRemaining, Info.CooldownSeconds);
+		if (!Info.CastingSkillId.IsNone())
+		{
+			ImGui::Text("시전 중 %s · %.1f초", TCHAR_TO_UTF8(*Info.CastingSkillId.ToString()), Info.CastRemaining);
+		}
+		ImGui::Text("기본 %s · 교체 출처 %s", TCHAR_TO_UTF8(*Info.DefaultSkillId.ToString()), TCHAR_TO_UTF8(*Info.SourceId.ToString()));
+		if (Info.bHealingAreaActive)
+		{
+			ImGui::TextUnformatted("회복 장판 활성");
+		}
+		for (const auto& Effect : Info.TimedEffects)
+		{
+			ImGui::Text("버프 %s · %.1f초", TCHAR_TO_UTF8(*Effect.Key.ToString()), Effect.Value);
+		}
+		if (Info.bGuaranteesHitEffects)
+		{
+			ImGui::TextUnformatted("적중 효과 확률 보정 활성");
+		}
+	}
+
 	const ImVec4 LabelColor(0.76f, 0.79f, 0.83f, 1.f);
 	const ImVec4 HealthColor(0.48f, 0.86f, 0.57f, 1.f);
 	const ImVec4 DownedColor(1.f, 0.43f, 0.43f, 1.f);
@@ -381,6 +407,25 @@ void UPetDebugComponent::DrawPetOverlays(APlayerController* PlayerController)
 	}
 }
 
+void UPetDebugComponent::DrawActiveSkillsTab()
+{
+	const UWorld* World = GetWorld();
+	const UPetManagerComponent* Manager = World ? GetLocalPetManager(World->GetFirstPlayerController()) : nullptr;
+	if (!Manager)
+	{
+		return;
+	}
+	for (const APetCompanionCharacter* Pet : Manager->GetPetList())
+	{
+		const UPetCombatComponent* Combat = IsManagedPetValid(Pet) ? Pet->GetCombatComponent() : nullptr;
+		if (Combat)
+		{
+			ImGui::SeparatorText(TCHAR_TO_UTF8(*Pet->GetName()));
+			DrawActiveSkillInfo(Combat->GetActiveSkillDebugInfo());
+		}
+	}
+}
+
 void UPetDebugComponent::DrawPetDetails(const APetCompanionCharacter& Pet) const
 {
 	const AAIController* AI = Cast<AAIController>(Pet.GetController());
@@ -406,6 +451,11 @@ void UPetDebugComponent::DrawPetDetails(const APetCompanionCharacter& Pet) const
 	DrawDetail("타깃", GetNameSafe(Target));
 	DrawDetail("공격 범위", FString::Printf(TEXT("%.1f cm"), Pet.GetAttackRange()));
 	DrawPetStats(Pet.GetFinalStats());
+	if (Combat)
+	{
+		ImGui::SeparatorText("액티브 스킬");
+		DrawActiveSkillInfo(Combat->GetActiveSkillDebugInfo());
+	}
 
 	ImGui::Spacing();
 	ImGui::SeparatorText("무기 및 시너지");

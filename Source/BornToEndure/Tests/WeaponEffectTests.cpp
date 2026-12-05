@@ -219,6 +219,30 @@ bool FWeaponEffectDispatchTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("피해 0에도 명중 트리거로 상태 적용"), TargetStatus->HasStatus(WetTag));
 	TestEqual(TEXT("동일 공격 범위의 발동 결과 재사용"), State.GetRngDrawCount(), 1);
 
+	// 확률 보정이 추첨을 생략하더라도 비활성 바인딩은 유지
+	const TStrongObjectPtr<UCombatStatusEffectDataAsset> Poisoned(NewObject<UCombatStatusEffectDataAsset>());
+	const TStrongObjectPtr<UStatusWeaponEffectDataAsset> PoisonEffect(NewObject<UStatusWeaponEffectDataAsset>());
+	const FGameplayTag PoisonTag = FGameplayTag::RequestGameplayTag(TEXT("Combat.Status.Poisoned"));
+	Poisoned->EffectSpec.StatusTag = PoisonTag;
+	Poisoned->EffectSpec.DurationSeconds = 5.f;
+	PoisonEffect->StatusDefinition = Poisoned.Get();
+
+	FCombatAttackSpec GuaranteedSpec = Spec;
+	GuaranteedSpec.bGuaranteeEligibleHitEffects = true;
+	GuaranteedSpec.OnHitEffects.Reset();
+	auto& PoisonBinding = GuaranteedSpec.OnHitEffects.Add_GetRef(
+		MakeBinding(TEXT("P08_Poison"), EWeaponEffectTrigger::OnHitConfirmed, PoisonEffect.Get()));
+	PoisonBinding.Chance = 0.f;
+	FRootAttackRuntimeState GuaranteedState(GuaranteedSpec.CascadeId, Seed, FCombatCascadeLimits{});
+	Request.AttackId = FGuid::NewGuid();
+	TestTrue(TEXT("확률 0인 바인딩의 타격은 접수"), FCombatHitResolver::ResolveHit(Request, GuaranteedSpec, &GuaranteedState).bAcceptedHit);
+	TestFalse(TEXT("확률 보정도 비활성 바인딩은 미발동"), TargetStatus->HasStatus(PoisonTag));
+	PoisonBinding.Chance = 0.01f;
+	Request.AttackId = FGuid::NewGuid();
+	TestTrue(TEXT("확률 보정의 타격은 접수"), FCombatHitResolver::ResolveHit(Request, GuaranteedSpec, &GuaranteedState).bAcceptedHit);
+	TestTrue(TEXT("지원 상태이상 확률 보정 적용"), TargetStatus->HasStatus(PoisonTag));
+	TestEqual(TEXT("보정과 확률 0은 추첨 생략"), GuaranteedState.GetRngDrawCount(), 0);
+
 	Spec.DamageContext.Element = FGameplayTag();
 	Spec.DamageBeforeTargetModifiers = 1000.f;
 	Request.AttackId = FGuid::NewGuid();

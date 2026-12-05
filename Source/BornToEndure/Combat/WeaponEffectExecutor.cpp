@@ -31,15 +31,18 @@ TAutoConsoleVariable<int32> DebugWeaponEffectQueries(TEXT("p.BornToEndure.DebugW
 	TEXT("Draw the collision shapes and traces used by weapon effects."), ECVF_Default);
 #endif
 
-bool RollBinding(const FCombatAttackSpec& AttackSpec, const FWeaponEffectBinding& Binding, FRootAttackRuntimeState& State)
+bool RollBinding(const FCombatAttackSpec& AttackSpec, const FWeaponEffectBinding& Binding, FRootAttackRuntimeState& State,
+	bool bEligibleHitEffect = false)
 {
 	const FWeaponProcKey Key{AttackSpec.ProcAttackScopeId, AttackSpec.EffectOwnerId, Binding.BindingId};
 	const int32 PreviousDrawCount = State.GetRngDrawCount();
-	const bool bTriggered = State.TryRoll(Key, Binding.ProcScope, Binding.Chance, Binding.CooldownSeconds);
-	UE_LOG(LogTemp, Verbose, TEXT("[WeaponEffectExecutor::RollBinding] [P07][M01] 발동 판정 루트=%s 공격범위=%s 연쇄=%s 소유자=%s 효과=%s 바인딩=%s 범위=%d 확률=%.3f 추첨=%d 발동=%d"),
+	const float Chance = bEligibleHitEffect && AttackSpec.bGuaranteeEligibleHitEffects && Binding.Chance > 0.f && Binding.Chance < 1.f
+		? 1.f : Binding.Chance;
+	const bool bTriggered = State.TryRoll(Key, Binding.ProcScope, Chance, Binding.CooldownSeconds);
+	UE_LOG(LogTemp, Verbose, TEXT("[WeaponEffectExecutor::RollBinding] [P07][M01] 발동 판정 루트=%s 공격범위=%s 연쇄=%s 소유자=%s 효과=%s 바인딩=%s 범위=%d 원본확률=%.3f 적용확률=%.3f 추첨=%d 발동=%d"),
 		*AttackSpec.RootAttackId.ToString(), *Key.ProcAttackScopeId.ToString(), *AttackSpec.CascadeId.ToString(),
 		*Key.EffectOwnerId.ToString(), *Binding.EffectId.ToString(), *Key.BindingId.ToString(),
-		static_cast<int32>(Binding.ProcScope), Binding.Chance, State.GetRngDrawCount() - PreviousDrawCount, bTriggered);
+		static_cast<int32>(Binding.ProcScope), Binding.Chance, Chance, State.GetRngDrawCount() - PreviousDrawCount, bTriggered);
 	return bTriggered;
 }
 
@@ -169,7 +172,7 @@ void FWeaponEffectExecutor::HandleResolvedHit(UWorld& World, const FCombatHitReq
 			const FWeaponProcKey Key{AttackSpec.ProcAttackScopeId, AttackSpec.EffectOwnerId, Binding.BindingId};
 			if (Explosion->SupportsTrigger(Binding.Trigger) && Binding.ProcScope == EWeaponProcScope::PerAttack
 				&& Explosion->HasValidParameters() && Request.ImpactPoint.IsSet() && !Request.ImpactPoint->ContainsNaN()
-				&& RollBinding(AttackSpec, Binding, State) && State.TryMarkEffectExecuted(Key))
+				&& RollBinding(AttackSpec, Binding, State, true) && State.TryMarkEffectExecuted(Key))
 			{
 				ExecuteExplosion(World, Request, AttackSpec, Context, *Explosion, State);
 			}
@@ -181,7 +184,8 @@ void FWeaponEffectExecutor::HandleResolvedHit(UWorld& World, const FCombatHitReq
 		{
 			const double AreaDamage = static_cast<double>(AttackSpec.DamageBeforeTargetModifiers) * Area->DamageMultiplier;
 			UWeaponAreaSubsystem* Areas = World.GetSubsystem<UWeaponAreaSubsystem>();
-			if (World.bIsTearingDown || !Areas || !Context.SourcePetInstanceId.IsValid() || !Request.AssetLease
+			if (World.bIsTearingDown || !Areas || !Context.SourcePetInstanceId.IsValid()
+				|| (!Request.AssetLease && !AttackSpec.ActiveSkillAssetLease)
 				|| !Area->SupportsTrigger(Binding.Trigger) || Binding.ProcScope != EWeaponProcScope::PerAttack
 				|| !Area->HasValidParameters() || !Request.ImpactPoint.IsSet() || Request.ImpactPoint->ContainsNaN()
 				|| !FMath::IsFinite(AreaDamage) || AreaDamage > MAX_flt || static_cast<float>(AreaDamage) <= 0.f)
@@ -216,7 +220,7 @@ void FWeaponEffectExecutor::HandleResolvedHit(UWorld& World, const FCombatHitReq
 				continue;
 			}
 			const FWeaponProcKey Key{AttackSpec.ProcAttackScopeId, AttackSpec.EffectOwnerId, Binding.BindingId};
-			if (RollBinding(AttackSpec, Binding, State) && State.TryMarkEffectExecuted(Key))
+			if (RollBinding(AttackSpec, Binding, State, true) && State.TryMarkEffectExecuted(Key))
 			{
 				Areas->TryActivateArea(FloorHit.ImpactPoint, *Area, AttackSpec, Request.AssetLease);
 			}
@@ -246,7 +250,7 @@ void FWeaponEffectExecutor::HandleResolvedHit(UWorld& World, const FCombatHitReq
 			continue;
 		}
 
-		if (RollBinding(AttackSpec, Binding, State))
+		if (RollBinding(AttackSpec, Binding, State, true))
 		{
 			const bool bApplied = Enemy->TryApplyWeaponStatus(Status->EffectSpec, Context);
 			UE_LOG(LogTemp, Verbose, TEXT("[FWeaponEffectExecutor] [P07][M01] 피격 후 상태 처리 타격=%s 대상세대=%u 상태=%s 적용=%d"),
@@ -311,6 +315,8 @@ void FWeaponEffectExecutor::ExecuteExplosion(UWorld& World, const FCombatHitRequ
 	ExplosionSpec.EffectOwnerId = FSoftObjectPath(&Explosion);
 	ExplosionSpec.OnHitEffects = Explosion.OnHitEffects;
 	ExplosionSpec.EffectDepth = AttackSpec.EffectDepth + 1;
+	ExplosionSpec.bGuaranteeEligibleHitEffects = AttackSpec.bGuaranteeEligibleHitEffects;
+	ExplosionSpec.ActiveSkillAssetLease = AttackSpec.ActiveSkillAssetLease;
 
 	const int32 MaxTargets = State.CascadeBudget.GetMaxTargetsPerAreaQuery();
 	int32 AcceptedTargets = 0;
@@ -374,6 +380,48 @@ void FWeaponEffectExecutor::ExecuteExplosion(UWorld& World, const FCombatHitRequ
 	UE_LOG(LogTemp, Display, TEXT("[FWeaponEffectExecutor] [P07][M03][A1] 폭발 범위 조회 연쇄=%s 타격=%s 중심=%s 반경=%.1f 겹침=%d 차단검사=%d 유효명중=%d"),
 		*AttackSpec.CascadeId.ToString(), *Request.AttackId.ToString(), *Center.ToCompactString(), Sphere.GetSphereRadius(),
 		OverlapCount, ObstructionTraceCount, AcceptedTargets);
+}
+
+FAreaTickResult FWeaponEffectExecutor::ExecuteSkillAreaHit(UWorld& World, AActor& DamageCauser,
+	const FVector& Center, float RadiusCm, const FCombatAttackSpec& AttackSpec)
+{
+	FAreaTickResult Result;
+	if (World.bIsTearingDown || Center.ContainsNaN() || !FMath::IsFinite(RadiusCm) || RadiusCm <= 0.f
+		|| !AttackSpec.CascadeId.IsValid())
+	{
+		return Result;
+	}
+
+	// 대상 세대와 범위 공격의 공통 연쇄 예산 확정
+	int32 OverlapCount = 0;
+	const TArray<FAreaTarget> Targets = CollectAreaTargets(
+		World, Center, FCollisionShape::MakeSphere(RadiusCm), OverlapCount);
+	Result.CandidateCount = Targets.Num();
+	FRootAttackRuntimeState State(AttackSpec.CascadeId, static_cast<int32>(GetTypeHash(AttackSpec.CascadeId)),
+		FCombatCascadeLimits{});
+
+	// 유효 대상마다 독립 타격을 요청하고 적용 결과 집계
+	for (const FAreaTarget& Candidate : Targets)
+	{
+		if (Result.AcceptedCount >= State.CascadeBudget.GetMaxTargetsPerAreaQuery()
+			|| World.bIsTearingDown || DamageCauser.IsActorBeingDestroyed())
+		{
+			break;
+		}
+		FCombatHitRequest Request;
+		Request.Target = Candidate.Target;
+		Request.AttackId = FGuid::NewGuid();
+		Request.DamageCauser = &DamageCauser;
+		Request.ImpactPoint = Candidate.Target.Actor.IsValid()
+			? Candidate.Target.Actor->GetActorLocation() : Center;
+		if (FCombatHitResolver::ResolveHit(Request, AttackSpec, &State).bAcceptedHit)
+		{
+			++Result.AcceptedCount;
+			Result.HitTargets.Add(Candidate.Target);
+		}
+	}
+	Result.RngDrawCount = State.GetRngDrawCount();
+	return Result;
 }
 
 FAreaTickResult FWeaponEffectExecutor::ExecuteAreaTick(UWorld& World, AActor& DamageCauser, const FVector& Center,

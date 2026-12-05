@@ -16,6 +16,7 @@
 
 struct FRootAttackRuntimeState;
 class FWeaponEffectAssetLease;
+class FPetActiveSkillAssetLease;
 
 /** 발사 시점의 피해 문맥과 공격 계보를 보존합니다. 대상별 AttackId는 피격 요청에서 발급합니다. */
 struct BORNTOENDURE_API FCombatAttackSpec
@@ -34,6 +35,10 @@ struct BORNTOENDURE_API FCombatAttackSpec
 	TArray<FWeaponEffectBinding> OnHitEffects;
 	TArray<FWeaponEffectBinding> BeforeDamageEffects;
 	int32 EffectDepth = 0;
+
+	/** 공격 확정 시점의 적중 확률 보정과 스킬 에셋 참조입니다. */
+	bool bGuaranteeEligibleHitEffects = false;
+	TSharedPtr<const FPetActiveSkillAssetLease> ActiveSkillAssetLease;
 };
 
  /**

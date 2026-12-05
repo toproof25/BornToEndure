@@ -8,6 +8,8 @@
 #include "Component/PetStatComponent.h"
 #include "Data/PetItemDataAsset.h"
 #include "Data/PetSynergyDataAsset.h"
+#include "Data/PetActiveSkillDataAsset.h"
+#include "Data/PetWeaponActiveSkillEffectDataAsset.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Engine/AssetManager.h"
 
@@ -23,6 +25,32 @@
 #include "UObject/StrongObjectPtr.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogPetSynergy, Log, All);
+
+namespace
+{
+TArray<const UPetWeaponActiveSkillEffectDataAsset*> GetActiveSkillEquipEffects(
+	const UWorld* World, const FPetItemInstance* Weapon)
+{
+	TArray<const UPetWeaponActiveSkillEffectDataAsset*> Effects;
+	UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+	UItemPoolSubsystem* ItemPool = GI ? GI->GetSubsystem<UItemPoolSubsystem>() : nullptr;
+	const FWeaponItemDataRow* Row = Weapon && ItemPool
+		? ItemPool->GetWeaponItemDataRowByID(Weapon->ItemDataHandle.ItemRowName) : nullptr;
+	const UPetWeaponItemDataAsset* Data = Row ? Row->WeaponItemDataAsset.Get() : nullptr;
+	if (Data)
+	{
+		for (const FWeaponEffectBinding& Binding : Data->EventEffects)
+		{
+			const auto* Effect = Cast<UPetWeaponActiveSkillEffectDataAsset>(Binding.EffectDefinition.Get());
+			if (Binding.Trigger == EWeaponEffectTrigger::OnEquip && Effect && Binding.Chance == 1.f)
+			{
+				Effects.AddUnique(Effect);
+			}
+		}
+	}
+	return Effects;
+}
+}
 
 
 
@@ -562,6 +590,29 @@ bool UPetItemComponent::RebuildSynergyState(FName Trigger, TConstArrayView<FPetI
 
 	// 현재 Source와 필요 Source의 차이 계산
 	TArray<FPetStatSourceUpdate> Updates(ItemSourceUpdates);
+	const FPetItemInstance* PreviousWeapon = EquippedWeaponItem.IsSet() ? &EquippedWeaponItem.GetValue() : nullptr;
+	if (PreviousWeapon && (!WeaponItem || PreviousWeapon->InstanceId != WeaponItem->InstanceId)
+		&& !GetActiveSkillEquipEffects(GetWorld(), PreviousWeapon).IsEmpty())
+	{
+		Updates.Add({PreviousWeapon->InstanceId, {}});
+	}
+	if (WeaponItem && (!PreviousWeapon || PreviousWeapon->InstanceId != WeaponItem->InstanceId))
+	{
+		TArray<FStatModifier> Modifiers;
+		for (const auto* Effect : GetActiveSkillEquipEffects(GetWorld(), WeaponItem))
+		{
+			if (FMath::IsFinite(Effect->FireDamageBonus) && Effect->FireDamageBonus != 0.f)
+			{
+				FStatModifier& Modifier = Modifiers.AddDefaulted_GetRef();
+				Modifier.StatType = EPetStatType::FireDamageBonus;
+				Modifier.Value = Effect->FireDamageBonus;
+			}
+		}
+		if (!Modifiers.IsEmpty())
+		{
+			Updates.Add({WeaponItem->InstanceId, MoveTemp(Modifiers)});
+		}
+	}
 	TMap<FPrimaryAssetId, FGuid> NextSources;
 	TArray<TObjectPtr<UPetSynergyDataAsset>> NextActive;
 	TArray<TStrongObjectPtr<UPetSynergyDataAsset>> Removed;
@@ -623,6 +674,7 @@ bool UPetItemComponent::RebuildSynergyState(FName Trigger, TConstArrayView<FPetI
 	ActiveSynergySources = MoveTemp(NextSources);
 	ActiveSynergies = MoveTemp(NextActive);
 	CommitInventory();
+	RefreshActiveSkillOverride();
 
 	const auto CanNotify = [&]()
 	{
@@ -655,6 +707,56 @@ bool UPetItemComponent::RebuildSynergyState(FName Trigger, TConstArrayView<FPetI
 		*GetNameSafe(Pet), *PetGuid, *Trigger.ToString(), Revision, ActiveSynergies.Num(),
 		Desired.Num() - Added.Num(), Added.Num(), Removed.Num(), ChangedStats.Num(), Notifications);
 	return true;
+}
+
+void UPetItemComponent::RefreshActiveSkillOverride()
+{
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	UPetCombatComponent* Combat = IsValid(Pet) && !Pet->IsActorBeingDestroyed() ? Pet->GetCombatComponent() : nullptr;
+	if (!Combat || !Pet->HasAuthority())
+	{
+		return;
+	}
+
+	// 장착과 시너지 후보가 공유하는 우선순위와 동률 순서
+	TSoftObjectPtr<UPetActiveSkillDataAsset> Winner;
+	FString WinnerKey;
+	int32 BestPriority = MIN_int32;
+	const auto Consider = [&Winner, &WinnerKey, &BestPriority](
+		const TSoftObjectPtr<UPetActiveSkillDataAsset>& Skill, int32 Priority, const FString& Key)
+	{
+		if (!Skill.IsNull() && (Winner.IsNull() || Priority > BestPriority
+			|| (Priority == BestPriority && Key.Compare(WinnerKey, ESearchCase::CaseSensitive) < 0)))
+		{
+			Winner = Skill;
+			BestPriority = Priority;
+			WinnerKey = Key;
+		}
+	};
+
+	const FName DefaultId = Combat->GetDefaultActiveSkillId();
+	for (const UPetSynergyDataAsset* Synergy : ActiveSynergies)
+	{
+		if (Synergy && (Synergy->RequiredPetRowName.IsNone() || Synergy->RequiredPetRowName == Pet->GetPetRowName())
+			&& (Synergy->RequiredDefaultSkillId.IsNone() || Synergy->RequiredDefaultSkillId == DefaultId))
+		{
+			Consider(Synergy->ActiveSkillOverride, Synergy->ActiveSkillPriority, Synergy->GetPathName());
+		}
+	}
+
+	// E 무기 자체는 요구 태그 집계에서 제외
+	const TMap<FGameplayTag, int32> StatCounts = BuildSynergyTagCounts(OwnedStatItems, nullptr, false);
+	const FPetItemInstance* Weapon = EquippedWeaponItem.IsSet() ? &EquippedWeaponItem.GetValue() : nullptr;
+	for (const auto* Effect : GetActiveSkillEquipEffects(GetWorld(), Weapon))
+	{
+		if (Effect->RequiredTag.IsValid() && Effect->RequiredCount > 0 && Effect->RequiredSpecialty.IsValid()
+			&& StatCounts.FindRef(Effect->RequiredTag) >= Effect->RequiredCount
+			&& Effect->RequiredSpecialty == Pet->GetSpecialtyElementTag())
+		{
+			Consider(Effect->ActiveSkillOverride, Effect->ActiveSkillPriority, Effect->GetPathName());
+		}
+	}
+	Combat->SetActiveSkillOverride(Winner, Winner.IsNull() ? NAME_None : FName(*WinnerKey));
 }
 
 void UPetItemComponent::LoadSynergyDataAsync()
@@ -855,6 +957,10 @@ void UPetItemComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		Updates.Add({Source, {}});
 		UE_LOG(LogPetSynergy, Verbose, TEXT("[UPetItemComponent] [P06][EndPlay] 종료 Source 회수 Pet=%s 정의=%s Source=%s"),
 			*GetNameSafe(GetOwner()), *AssetId.ToString(), *Source.ToString());
+	}
+	if (EquippedWeaponItem.IsSet() && !GetActiveSkillEquipEffects(GetWorld(), &EquippedWeaponItem.GetValue()).IsEmpty())
+	{
+		Updates.Add({EquippedWeaponItem->InstanceId, {}});
 	}
 	bool bRemovedSources = Updates.IsEmpty();
 	if (!Updates.IsEmpty())

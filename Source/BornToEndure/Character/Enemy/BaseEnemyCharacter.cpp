@@ -168,6 +168,7 @@ void ABaseEnemyCharacter::BeginPlay()
 void ABaseEnemyCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bEnemyActive = false;
+	bStunned = false;
 	bCombatDataReady = false;
 	++ActivationGeneration;
     if (UWorld* World = GetWorld())
@@ -196,6 +197,7 @@ void ABaseEnemyCharacter::ActivateActor_Implementation()
 		++ActivationGeneration;
 	}
 	bEnemyActive = true;
+	bStunned = false;
 	bCombatDataReady = false;
 	bEnemyDataInitialized = false;
 	bDeathHandled = false;
@@ -257,6 +259,7 @@ bool ABaseEnemyCharacter::MarkEnemyCombatReady()
 void ABaseEnemyCharacter::DeactivateActor_Implementation()
 {
 	bEnemyActive = false;
+	bStunned = false;
 	bCombatDataReady = false;
 	bEnemyDataInitialized = false;
 	bCanAttack = false;
@@ -421,8 +424,61 @@ float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& Da
 	return Applied;
 }
 
+void ABaseEnemyCharacter::UpdateStunState()
+{
+	static const FGameplayTag StunTag = FGameplayTag::RequestGameplayTag(FName(TEXT("Combat.Status.Stunned")), false);
+	const bool bShouldStun = IsCombatReady() && StunTag.IsValid() && StatusEffectComp->HasStatus(StunTag);
+	if (bStunned == bShouldStun)
+	{
+		return;
+	}
+	bStunned = bShouldStun;
+	if (!IsCombatReady())
+	{
+		return;
+	}
+
+	// 행동 정지와 기존 공격 쿨다운 일시 정지
+	AAIController* AI = Cast<AAIController>(GetController());
+	UBrainComponent* Brain = AI ? AI->GetBrainComponent() : nullptr;
+	if (bStunned)
+	{
+		if (Brain)
+		{
+			Brain->PauseLogic(TEXT("스턴"));
+		}
+		if (AI)
+		{
+			AI->StopMovement();
+		}
+		GetCharacterMovement()->StopMovementImmediately();
+		GetWorldTimerManager().PauseTimer(AttackTimerHandle);
+		return;
+	}
+
+	// 같은 활성 상태에서 행동과 공격 쿨다운 복원
+	const uint32 Generation = ActivationGeneration;
+	if (Brain)
+	{
+		Brain->ResumeLogic(TEXT("스턴 해제"));
+	}
+	if (!IsCombatReady() || ActivationGeneration != Generation || bStunned)
+	{
+		return;
+	}
+	if (GetWorldTimerManager().IsTimerPaused(AttackTimerHandle))
+	{
+		GetWorldTimerManager().UnPauseTimer(AttackTimerHandle);
+	}
+	else if (bCanAttack)
+	{
+		AttackTimerHandle = GetWorldTimerManager().SetTimerForNextTick(this, &ABaseEnemyCharacter::ResetAttack);
+	}
+}
+
 void ABaseEnemyCharacter::HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount)
 {
+	UpdateStunState();
 	const auto CalculateStat = [](float BaseValue, float FlatDelta, float Multiplier)
 	{
 		const double Adjusted = FMath::Max(0.0, static_cast<double>(BaseValue) + FlatDelta) * Multiplier;
@@ -433,7 +489,7 @@ void ABaseEnemyCharacter::HandleStatusChanged(FGameplayTag StatusTag, int32 Stac
 	float FlatDelta = 0.f;
 	float Multiplier = 1.f;
 	StatusEffectComp->GetStatAdjustment(ECombatStatusStat::MoveSpeed, FlatDelta, Multiplier);
-	GetCharacterMovement()->MaxWalkSpeed = CalculateStat(MoveSpeed, FlatDelta, Multiplier);
+	GetCharacterMovement()->MaxWalkSpeed = bStunned ? 0.f : CalculateStat(MoveSpeed, FlatDelta, Multiplier);
 	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] 상태 반영 대상=%s 상태=%s 스택=%d 이동속도=%.2f"),
 		*GetName(), *StatusTag.ToString(), StackCount, GetCharacterMovement()->MaxWalkSpeed);
 
@@ -465,7 +521,7 @@ void ABaseEnemyCharacter::OnAttackBeginOverlap(
 	bool bFromSweep, 
 	const FHitResult& SweepResult)
 {
-	if (HasAuthority() && IsCombatReady() && bCanAttack && !GetWorldTimerManager().TimerExists(AttackTimerHandle))
+	if (HasAuthority() && IsCombatReady() && !bStunned && bCanAttack && !GetWorldTimerManager().TimerExists(AttackTimerHandle))
 	{
 		// 같은 틱의 겹침 목록 갱신 후 첫 대상 선택
 		AttackTimerHandle = GetWorldTimerManager().SetTimerForNextTick(this, &ABaseEnemyCharacter::ResetAttack);
@@ -569,7 +625,7 @@ AActor* ABaseEnemyCharacter::FindNearestAttackTarget() const
 
 void ABaseEnemyCharacter::TryAttackNearestTarget()
 {
-	if (!HasAuthority() || !IsCombatReady() || !bCanAttack)
+	if (!HasAuthority() || !IsCombatReady() || bStunned || !bCanAttack)
 	{
 		return;
 	}
@@ -590,7 +646,7 @@ void ABaseEnemyCharacter::TryAttackNearestTarget()
 
 void ABaseEnemyCharacter::ResetAttack()
 {
-	if (!IsCombatReady())
+	if (!IsCombatReady() || bStunned)
 	{
 		return;
 	}

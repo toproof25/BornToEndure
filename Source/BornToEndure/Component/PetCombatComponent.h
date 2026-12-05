@@ -1,6 +1,6 @@
 ﻿/**
  * @file PetCombatComponent.h
- * @brief Pet의 무기 준비 결과와 공격 및 종료 수명 계약을 정의합니다.
+ * @brief 펫의 무기 및 액티브 스킬 준비와 전투 수명을 정의합니다.
  */
 #pragma once
 
@@ -20,6 +20,30 @@ class UArrowComponent;
 class ABaseProjectile; 
 class IPetStatProviderInterface;
 class IPetItemProviderInterface;
+
+class UPetActiveSkillDataAsset;
+class APetSkillHealingAreaActor;
+class FPetActiveSkillAssetPreloader;
+
+struct FPetActiveSkillDebugInfo
+{
+	FName DefaultSkillId = NAME_None;
+	FName SkillId = NAME_None;
+	FName SourceId = NAME_None;
+	FName CastingSkillId = NAME_None;
+	FText DisplayName;
+	float RangeCm = 0.f;
+	float RadiusCm = 0.f;
+	float CooldownSeconds = 0.f;
+	float CooldownRemaining = 0.f;
+	float CastRemaining = 0.f;
+	bool bLoading = false;
+	bool bLoadFailed = false;
+	bool bHealingAreaActive = false;
+	bool bGuaranteesHitEffects = false;
+	TArray<TPair<FName, float>> TimedEffects;
+};
+
 
 /**
  * @brief Pet의 전투(공격)를 담당하는 컴포넌트
@@ -95,6 +119,18 @@ public:
 					  TScriptInterface<IPetItemProviderInterface> InItemProvider);
 
 
+
+	/** 스킬 자원은 비동기로 준비하며 전투 종료 시 요청을 취소합니다. */
+	void InitializeActiveSkill(TSoftObjectPtr<UPetActiveSkillDataAsset> Skill);
+	void SetActiveSkillOverride(TSoftObjectPtr<UPetActiveSkillDataAsset> Skill, FName SourceId);
+	bool CanUseActiveSkill(const FCombatTargetRef& Target) const;
+	bool TryUseActiveSkill(const FCombatTargetRef& Target);
+	void CancelActiveSkill();
+	void ClearActiveSkillEffects();
+	float GetActiveSkillCooldownRemaining() const;
+	FName GetDefaultActiveSkillId() const;
+	FPetActiveSkillDebugInfo GetActiveSkillDebugInfo() const;
+
 	void StartAttack();
 	void StopAttack();
 	void OnAttack(const FVector& TargetVector);
@@ -108,6 +144,48 @@ public:
 	void OnStatChanged(EPetStatType StatType, float NewValue);
 
 private:
+
+	void CompleteActiveSkillCast(uint32 ExpectedGeneration);
+	void RefreshActiveSkillLoad();
+	void ExpireTimedSkillEffect(FName SkillId, FGuid SourceId);
+	bool HasGuaranteedHitEffects() const;
+	bool IsActiveSkillTargetEligible(const UPetActiveSkillDataAsset& Skill, const FCombatTargetRef& Target) const;
+
+	struct FActiveSkillCast
+	{
+		TSharedPtr<const FPetActiveSkillAssetLease> AssetLease;
+		TWeakObjectPtr<UPetActiveSkillDataAsset> Skill;
+		FCombatTargetRef Target;
+		FCombatAttackSpec AttackSpec;
+	};
+
+	struct FTimedSkillEffect
+	{
+		FName SkillId;
+		FGuid SourceId;
+		double ExpiresAt = 0.0;
+		bool bGuaranteesHitEffects = false;
+		FTimerHandle Timer;
+	};
+
+	double ActiveSkillReadyAt = 0.0;
+	FTimerHandle ActiveSkillCastTimer;
+	uint32 ActiveSkillCastGeneration = 0;
+	TOptional<FActiveSkillCast> ActiveSkillCast;
+	TSoftObjectPtr<UPetActiveSkillDataAsset> DefaultActiveSkill;
+	FName DefaultActiveSkillId = NAME_None;
+	TSoftObjectPtr<UPetActiveSkillDataAsset> ActiveSkillOverride;
+	FName ActiveSkillOverrideSource = NAME_None;
+	FName EffectiveActiveSkillSource = NAME_None;
+	TSharedPtr<const FPetActiveSkillAssetLease> EffectiveActiveSkillLease;
+	uint32 ActiveSkillLoadGeneration = 0;
+	TSharedPtr<FPetActiveSkillAssetPreloader> ActiveSkillLoadRequest;
+	bool bActiveSkillLoadFailed = false;
+	TWeakObjectPtr<APetSkillHealingAreaActor> ActiveHealingArea;
+	TArray<FTimedSkillEffect> ActiveTimedSkillEffects;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UPetActiveSkillDataAsset> EffectiveActiveSkill = nullptr;
 
 	//void OnAttackSound(const FVector& SpawnLocation) const;
 	//void OnAttackNiagara(const FVector& SpawnLocation) const;

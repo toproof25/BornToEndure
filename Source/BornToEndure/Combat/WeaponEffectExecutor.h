@@ -40,6 +40,10 @@ struct BORNTOENDURE_API FWeaponEffectExecutor
 	static FAreaTickResult ExecuteAreaTick(UWorld& World, AActor& DamageCauser, const FVector& Center,
 		const UAreaWeaponEffectDataAsset& Area, const FCombatAttackSpec& Snapshot);
 
+	/** 액티브 스킬의 단발 범위 피해를 대상별로 한 번 처리합니다. */
+	static FAreaTickResult ExecuteSkillAreaHit(UWorld& World, AActor& DamageCauser, const FVector& Center,
+		float RadiusCm, const FCombatAttackSpec& AttackSpec);
+
 private:
 	/** 한 번의 구체 조회로 폭발 대상을 모으고 공통 Resolver로 파생 피해를 적용합니다. */
 	static void ExecuteExplosion(UWorld& World, const FCombatHitRequest& Request, const FCombatAttackSpec& AttackSpec,

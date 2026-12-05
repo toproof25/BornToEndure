@@ -156,6 +156,7 @@ public:
 
 	// 디버그 윈도우에서 Pet 이름 표시용 Getter
 	FName GetPetRowName() const;
+	FGameplayTag GetSpecialtyElementTag() const;
 	FText GetPetName() const;
 	TSoftObjectPtr<UTexture2D> GetIcon() const;
 

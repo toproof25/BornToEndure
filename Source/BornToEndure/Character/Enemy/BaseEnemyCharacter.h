@@ -148,6 +148,7 @@ private:
 	float BaseDefenseForStatusLog = 0.f;
 
 	void HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount);
+	void UpdateStunState();
 
 
 	float ResolveDamage(float DamageAmount, const FGameplayTag& ElementTag);
@@ -175,6 +176,7 @@ private:
 
     FTimerHandle AttackTimerHandle;
 	bool bCanAttack = true;
+	bool bStunned = false;
 	float AttackCooldown = 3.0f; 
 
 
