@@ -330,7 +330,7 @@ void UPetDebugComponent::SyncPets(APlayerController* PlayerController)
 void UPetDebugComponent::SetAllOverlayOptions(FPetDisplayOptions& Options, bool bEnabled)
 {
 	Options.bShowOverlay = bEnabled;
-	Options.bShowDetails = bEnabled;
+	//Options.bShowDetails = bEnabled; /// 상세창은 사용자가 직접 켜고 끄도록 함
 	Options.bShowTargetLine = bEnabled;
 	Options.bShowAttackRange = bEnabled;
 	Options.bShowSkillRange = bEnabled;

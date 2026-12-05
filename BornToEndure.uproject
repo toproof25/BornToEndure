@@ -38,6 +38,10 @@
 		{
 			"Name": "UE_MCP_Bridge",
 			"Enabled": true
+		},
+		{
+			"Name": "GameplayStateTree",
+			"Enabled": true
 		}
 	]
 }
