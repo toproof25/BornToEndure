@@ -40,7 +40,7 @@ bool AWeaponAreaActor::InitializeArea(FGuid AreaId, const FVector& Center, const
 	UNiagaraSystem* Niagara = Area.AreaNiagara.Get();
 	const double Damage = static_cast<double>(Snapshot.DamageBeforeTargetModifiers) * Area.DamageMultiplier;
 	if (!World || World->bIsTearingDown || IsHidden() || AreaInstanceId.IsValid() || !AreaId.IsValid()
-		|| !Area.HasValidParameters() || Center.ContainsNaN() || !InAssetLease
+		|| !Area.HasValidParameters() || Center.ContainsNaN() || (!InAssetLease && !Snapshot.ActiveSkillAssetLease)
 		|| (!Area.AreaNiagara.IsNull() && !IsValid(Niagara)) || !FMath::IsFinite(Damage)
 		|| Damage > MAX_flt || static_cast<float>(Damage) <= 0.f || !SetActorLocation(Center))
 	{

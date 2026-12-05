@@ -48,6 +48,9 @@ public:
 	/** * @brief PetManagerComponent가 스폰 직후 오너를 설정할 때 호출 */
 	void SetFollowOwner(APawn* PlayerPawn);
 
+	/** 현재 추적하는 Pawn을 반환합니다. 대상이 유효하지 않으면 nullptr를 반환합니다. */
+	const APawn* GetFollowPawn() const { return FollowPawn.Get(); }
+
 	/**
 	* @brief PetBaseData를 읽어 각 컴포넌트를 초기화한다
 	* - StatComponent로 PetBaseData의 Stat을 전달하여 초기화
@@ -156,6 +159,7 @@ public:
 
 	// 디버그 윈도우에서 Pet 이름 표시용 Getter
 	FName GetPetRowName() const;
+	FGameplayTag GetSpecialtyElementTag() const;
 	FText GetPetName() const;
 	TSoftObjectPtr<UTexture2D> GetIcon() const;
 

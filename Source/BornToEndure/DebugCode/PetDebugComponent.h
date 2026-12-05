@@ -21,6 +21,7 @@ public:
 	/** 현재 플레이어의 Pet 목록에 맞춰 표시 설정을 갱신합니다. */
 	void SyncPets(APlayerController* PlayerController);
 	void DrawManagementTab();
+	void DrawActiveSkillsTab();
 	void DrawPetOverlays(APlayerController* PlayerController);
 	void DrawPetDebugShapes();
 

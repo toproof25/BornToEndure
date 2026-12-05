@@ -18,6 +18,7 @@ class USkeletalMesh;
 class UTexture2D;
 class UBehaviorTree;
 class UPetProjectileItemDataAsset;
+class UPetActiveSkillDataAsset;
 
 
 /**
@@ -46,6 +47,13 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Combat")
 	FName StartWeaponID;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Active Skill")
+	TSoftObjectPtr<UPetActiveSkillDataAsset> DefaultActiveSkill;
+
+	/** 아이템에서 계산한 주 속성과 별개인 펫의 고정 특화 속성입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Active Skill")
+	FGameplayTag SpecialtyElementTag;
 
     virtual FPrimaryAssetId GetPrimaryAssetId() const override
     {

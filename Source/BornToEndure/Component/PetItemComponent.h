@@ -189,6 +189,11 @@ private:
 	 * @param CommitInventory 스탯 배치 성공 후 보유 목록과 장착 상태를 확정하는 동기 작업입니다.
 	 * @return 스탯 배치와 인벤토리 확정에 성공했는지 여부입니다.
 	 */
+public:
+	/** 장착과 활성 시너지에서 현재 스킬 교체 후보를 다시 선택합니다. */
+	void RefreshActiveSkillOverride();
+
+private:
 	bool RebuildSynergyState(FName Trigger, TConstArrayView<FPetItemInstance> StatItems,
 		const FPetItemInstance* WeaponItem, TConstArrayView<FPetStatSourceUpdate> ItemSourceUpdates,
 		TFunctionRef<void()> CommitInventory);

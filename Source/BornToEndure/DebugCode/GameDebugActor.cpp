@@ -120,6 +120,11 @@ void AGameDebugActor::DrawDebugWindow()
 				PetDebugComponent->DrawManagementTab();
 				ImGui::EndTabItem();
 			}
+			if (ImGui::BeginTabItem("Pet 액티브 스킬"))
+			{
+				PetDebugComponent->DrawActiveSkillsTab();
+				ImGui::EndTabItem();
+			}
 			if (ImGui::BeginTabItem("Enemy"))
 			{
 				ImGui::Checkbox("Enemy 상태이상 표시", &bShowEnemyStatusOverlays);

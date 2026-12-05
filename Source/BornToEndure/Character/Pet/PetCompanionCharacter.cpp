@@ -137,6 +137,7 @@ bool APetCompanionCharacter::TryInitializePet(FName RowName, UPetBaseDataAsset* 
 	FollowPawn = InFollowPawn;
 	bPetReady = true;
 	PetStatComp->InitializeHealthFromBase();
+	PetCombatComp->InitializeActiveSkill(Data->DefaultActiveSkill);
 	if (PetStatComp->GetCurrentHealth() <= 0.f)
 	{
 		EnterDowned();
@@ -362,6 +363,8 @@ void APetCompanionCharacter::EnterDowned()
 	StatusEffectComp->ClearAllEffects();
 	if (PetCombatComp)
 	{
+		PetCombatComp->CancelActiveSkill();
+		PetCombatComp->ClearActiveSkillEffects();
 		PetCombatComp->ClearAttackTarget();
 	}
 	if (APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController()))
@@ -443,6 +446,11 @@ UBehaviorTree* APetCompanionCharacter::GetBehaviorTree() const
 		return PetBaseData->BehaviorTree.LoadSynchronous();
 	}
 	return nullptr;
+}
+
+FGameplayTag APetCompanionCharacter::GetSpecialtyElementTag() const
+{
+	return PetBaseData ? PetBaseData->SpecialtyElementTag : FGameplayTag();
 }
 
 FName APetCompanionCharacter::GetPetRowName() const
