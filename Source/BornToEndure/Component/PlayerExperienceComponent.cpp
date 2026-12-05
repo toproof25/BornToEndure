@@ -45,18 +45,16 @@ void UPlayerExperienceComponent::OnEnemyKilledHandler(const FEnemyRewardPayload&
 	OnChangeExpDelegate.Broadcast(CurrentEXP, MaxExpForLevelUp);
 
 	CurrentGold += Payload.GoldReward;
-	OnGoldChanged.Broadcast(CurrentGold);
-
-	if (CurrentEXP >= MaxExpForLevelUp)
+	if (bGoldPurchaseInProgress)
 	{
-		Level++;
-		CurrentEXP -= MaxExpForLevelUp; /// 레벨업 시 경험치 초기화
-		if (CurrentEXP < 0.f) CurrentEXP = 0.f; // 음수 방지
-
-		OnLevelUpDelegate.Broadcast(Level);
-		OnChangeExpDelegate.Broadcast(CurrentEXP, MaxExpForLevelUp); /// 레벨업 후 경험치 변화도 UI에 반영
+		bGoldNotificationPending = true;
+	}
+	else
+	{
+		OnGoldChanged.Broadcast(CurrentGold);
 	}
 
+	ApplyLevelUpIfEligible();
 
 	UE_LOG(LogPlayerExperienceComponent, Log, TEXT("Enemy killed! Gained %f XP and %d Gold. Total XP: %f, Total Gold: %d"),
 		Payload.ExpReward, Payload.GoldReward, CurrentEXP, CurrentGold);
@@ -69,9 +67,73 @@ void UPlayerExperienceComponent::OnEnemyKilledHandler(const FEnemyRewardPayload&
 
 }
 
+void UPlayerExperienceComponent::ApplyLevelUpIfEligible()
+{
+	if (CurrentEXP >= MaxExpForLevelUp && Level < MAX_int32)
+	{
+		// 레벨과 잔여 경험치 확정
+		++Level;
+		CurrentEXP = FMath::Max(0.f, CurrentEXP - MaxExpForLevelUp);
+
+		// 레벨업 보상과 경험치 UI 갱신
+		OnLevelUpDelegate.Broadcast(Level);
+		OnChangeExpDelegate.Broadcast(CurrentEXP, MaxExpForLevelUp);
+	}
+}
+
+#if !UE_BUILD_SHIPPING
+bool UPlayerExperienceComponent::TryAddDebugExperience(float Amount)
+{
+	if (bDebugGrantInProgress || !IsValid(GetOwner()) || !GetOwner()->HasAuthority() || !HasBegunPlay()
+		|| !FMath::IsFinite(Amount) || Amount <= 0.f || Amount > MaxExpForLevelUp || Level >= MAX_int32
+		|| !FMath::IsFinite(CurrentEXP + Amount))
+	{
+		return false;
+	}
+
+	// 지급 후 기존 진행도 및 레벨업 알림 전달
+	TGuardValue<bool> GrantGuard(bDebugGrantInProgress, true);
+	CurrentEXP += Amount;
+	OnChangeExpDelegate.Broadcast(CurrentEXP, MaxExpForLevelUp);
+	ApplyLevelUpIfEligible();
+	return true;
+}
+
+bool UPlayerExperienceComponent::TryGrantDebugLevel()
+{
+	if (bDebugGrantInProgress || !IsValid(GetOwner()) || !GetOwner()->HasAuthority() || !HasBegunPlay()
+		|| !FMath::IsFinite(CurrentEXP) || !FMath::IsFinite(MaxExpForLevelUp) || MaxExpForLevelUp <= 0.f
+		|| Level >= MAX_int32)
+	{
+		return false;
+	}
+
+	// 다음 레벨 기준까지 경험치 충족
+	TGuardValue<bool> GrantGuard(bDebugGrantInProgress, true);
+	CurrentEXP = FMath::Max(CurrentEXP, MaxExpForLevelUp);
+	ApplyLevelUpIfEligible();
+	return true;
+}
+
+bool UPlayerExperienceComponent::TryAddDebugGold(int32 Amount)
+{
+	if (bDebugGrantInProgress || bGoldPurchaseInProgress || !IsValid(GetOwner())
+		|| !GetOwner()->HasAuthority() || !HasBegunPlay() || Amount <= 0 || CurrentGold > MAX_int32 - Amount)
+	{
+		return false;
+	}
+
+	// 지급 확정 후 상점 잔액 갱신
+	TGuardValue<bool> GrantGuard(bDebugGrantInProgress, true);
+	CurrentGold += Amount;
+	OnGoldChanged.Broadcast(CurrentGold);
+	return true;
+}
+#endif
+
 bool UPlayerExperienceComponent::TrySpendGold(int32 Amount)
 {
-	if (Amount < 0 || CurrentGold < Amount)
+	if (bGoldPurchaseInProgress || Amount < 0 || CurrentGold < Amount)
 	{
 		return false;
 	}
@@ -81,4 +143,35 @@ bool UPlayerExperienceComponent::TrySpendGold(int32 Amount)
 	OnGoldChanged.Broadcast(CurrentGold);
 
 	return true;
+}
+
+bool UPlayerExperienceComponent::TrySpendGoldForPurchase(int32 Amount, TFunctionRef<bool()> CommitPurchase)
+{
+	if (bGoldPurchaseInProgress || Amount < 0 || CurrentGold < Amount)
+	{
+		UE_LOG(LogPlayerExperienceComponent, Display, TEXT("[UPlayerExperienceComponent] [P02][TrySpendGoldForPurchase] 구매 거부 비용=%d 잔액=%d 중복=%d"),
+			Amount, CurrentGold, bGoldPurchaseInProgress);
+		return false;
+	}
+
+	bool bCommitted = false;
+	bool bNotify = false;
+	{
+		TGuardValue<bool> PurchaseGuard(bGoldPurchaseInProgress, true);
+		CurrentGold -= Amount;
+		bCommitted = CommitPurchase();
+		if (!bCommitted)
+		{
+			CurrentGold += Amount;
+		}
+		bNotify = bCommitted || bGoldNotificationPending;
+		bGoldNotificationPending = false;
+	}
+	UE_LOG(LogPlayerExperienceComponent, Display, TEXT("[UPlayerExperienceComponent] [P02][TrySpendGoldForPurchase] 구매 결과 성공=%d 비용=%d 잔액=%d"),
+		bCommitted, Amount, CurrentGold);
+	if (bNotify)
+	{
+		OnGoldChanged.Broadcast(CurrentGold);
+	}
+	return bCommitted;
 }

@@ -1,4 +1,8 @@
-﻿#pragma once
+﻿/**
+ * @file LevelUpRewardWidget.h
+ * @brief 레벨업 보상 선택과 지급 결과에 따른 화면 수명을 정의합니다.
+ */
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
@@ -48,6 +52,7 @@ public:
 public:
 
 	virtual void NativeOnInitialized() override;
+	virtual void NativeDestruct() override;
 
 	void InitializeWithLevelUpData(const FLevelUpDataBundle& InLevelUpData);
 
@@ -72,6 +77,14 @@ public:
 	void OnSelectedItemWidget(UItemEntryWidget* InSelectedItemWidget);
 
 private:
+	bool bRewardClaimed = false;
+	bool bRewardInProgress = false;
+
+	FGuid PendingRewardRequest;
+	TWeakObjectPtr<APetCompanionCharacter> PendingRewardPet;
+	FItemDataHandle PendingRewardItem;
+	void CompleteRewardClaim(FGuid RequestId, bool bPrepared);
+	void CancelPendingReward();
 
 	UPROPERTY()
 	APetCompanionCharacter* SelectedPet;

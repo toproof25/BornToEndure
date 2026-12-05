@@ -1,4 +1,8 @@
-﻿#include "Item/EnemySpawner.h"
+﻿/**
+ * @file EnemySpawner.cpp
+ * @brief 풀에서 받은 적의 데이터와 위치 및 보상 등록을 마친 뒤 전투를 허용합니다.
+ */
+#include "Item/EnemySpawner.h"
 #include "Subsystem/ObjectPoolSubsystem.h"
 #include "NavigationSystem.h"
 #include "Character/Enemy/BaseEnemyCharacter.h"
@@ -62,46 +66,46 @@ void AEnemySpawner::SpawnEnemy()
     FVector SpawnLocation;
     if (!GetRandomSpawnLocation(SpawnLocation)) return;
 
-    AActor* Enemy = Pool->RequestPoolActor(EnemyClass);
-    if (!Enemy) return;
-
-	// BaseEnemy에 스포너 참조 전달 및 보상 세팅 (테스트용으로 고정값)
-    if (ABaseEnemyCharacter* BaseEnemy = Cast<ABaseEnemyCharacter>(Enemy))
-    {
-        BaseEnemy->SetOwningSpawner(this);
-
-        // 적을 스폰할 때 마다 플레이어를 찾은 후 Delegate 연결하기 (일단 테스트)
-        // 적마다 개별적인 Delegate를 직접 PlayerState와 연결
-        APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0); if (!PC) return;
-        ACombatPlayerState* PS = PC->GetPlayerState<ACombatPlayerState>(); if (!PS) return;
-        UPlayerExperienceComponent* PlayerXP = PS->FindComponentByClass<UPlayerExperienceComponent>();
-        if (PlayerXP) PlayerXP->RegisterEnemyPayload(BaseEnemy);
-
-		// DataTable에서 가져온 적에 대한 보상, 스탯 설정을 BaseEnemyCharacter로 전달하여 초기화하는 로직도 추가 예정
-		BaseEnemy->InitializeEnemy(*CachedEnemyDataRow, CurrentDifficulty);
-
-		/*
-        const FEnemyDataRow* EnemyData = CachedEnemyDataMap.Find(FName("Test_1"));
-        if (EnemyData)
-        {
-			BaseEnemy->InitializeEnemy(*CachedEnemyDataRow);
-			UE_LOG(LogTemp, Log, TEXT("Spawn Enemy: Initializing enemy %s with data from DataTable"), *BaseEnemy->GetName());
-        }
-        else
-        {
-			UE_LOG(LogTemp, Warning, TEXT("Spawn Enemy: No data found for enemy %s in CachedEnemyDataMap"), *BaseEnemy->GetName());
-        }
-		*/
-    }
-
-    // 위치 회전 초기화
-    Enemy->SetActorLocationAndRotation(
-        SpawnLocation,
-        FRotator::ZeroRotator,
-        false, nullptr,
-        ETeleportType::TeleportPhysics
-    );
-
+	if (!CachedEnemyDataRow)
+	{
+		return;
+	}
+	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
+	ACombatPlayerState* PS = PC ? PC->GetPlayerState<ACombatPlayerState>() : nullptr;
+	UPlayerExperienceComponent* XP = PS ? PS->FindComponentByClass<UPlayerExperienceComponent>() : nullptr;
+	if (!XP)
+	{
+		return;
+	}
+	AActor* Actor = Pool->RequestPoolActor(EnemyClass);
+	if (!Actor)
+	{
+		return;
+	}
+	ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(Actor);
+	if (!Enemy || !Enemy->TryInitializeEnemy(*CachedEnemyDataRow, CurrentDifficulty))
+	{
+		Pool->ReturnPoolActor(Actor);
+		UE_LOG(LogTemp, Warning, TEXT("[AEnemySpawner] [P03][SpawnEnemy] 초기화 실패 후보 회수"));
+		return;
+	}
+	const uint32 SpawnGeneration = Enemy->GetActivationGeneration();
+	Enemy->SetOwningSpawner(this);
+	if (!Enemy->SetActorLocationAndRotation(SpawnLocation, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics))
+	{
+		Pool->ReturnPoolActor(Enemy);
+		return;
+	}
+	XP->RegisterEnemyPayload(Enemy);
+	if (!Enemy->MarkEnemyCombatReady())
+	{
+		if (Enemy->GetActivationGeneration() == SpawnGeneration)
+		{
+			Pool->ReturnPoolActor(Enemy);
+		}
+		return;
+	}
+	UE_LOG(LogTemp, Display, TEXT("[AEnemySpawner] [P03][SpawnEnemy] 스폰 준비 완료 적=%s 세대=%u"), *Enemy->GetName(), SpawnGeneration);
 
 }
 

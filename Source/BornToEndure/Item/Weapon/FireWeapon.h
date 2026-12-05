@@ -21,6 +21,8 @@ class BORNTOENDURE_API AFireWeapon : public ABaseWeapon
 	GENERATED_BODY()
 	
 public:
+	virtual bool TryInitializeWeapon(const UPetWeaponItemDataAsset& ItemData) override;
+
 	virtual void OnAttack(const FPetAttackInfo& AtkInfo, const FVector& TargetLocation) override;
 
 protected:
@@ -53,5 +55,11 @@ protected:
 private:
 
 	// 오브젝트 풀링 초기화 함수
-	void InitializeProjectilePool();
+
+	bool InitializeProjectilePool();
+	void ReleaseProjectilePool();
+
+	/** 이 무기가 실제 획득한 풀 등록입니다. 중복 등록 및 이중 해제를 방지합니다. */
+	UPROPERTY(Transient)
+	TSubclassOf<ABaseProjectile> RegisteredProjectileClass;
 };

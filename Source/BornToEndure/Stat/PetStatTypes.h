@@ -1,8 +1,6 @@
 ﻿/**
  * @file PetStatTypes.h
  * @brief Pet의 모든 Stat 관련된 타입을 정의하는 헤더 파일
- * @author toproof (kmnlmn123@gmail.com)
- * @date 2026-04-20
  * @details
  * - 여러 곳에 분산되지 않고 하나의 파일에서 Stat 데이터를 정의하여 관리하기 위한 목적
  */
@@ -43,6 +41,14 @@ enum class EPetStatType : uint8
     WindDamageBonus     UMETA(DisplayName = "바람 데미지 보너스"),
     PoisonDamageBonus   UMETA(DisplayName = "독 데미지 보너스"),
     BleedDamageBonus    UMETA(DisplayName = "출혈 데미지 보너스"),
+	WaterDamageBonus    UMETA(DisplayName = "물 데미지 보너스"),
+};
+
+/** Pet의 행동 가능 상태입니다. Downed는 제거와 별개입니다. */
+enum class EPetLifeState : uint8
+{
+	Alive,
+	Downed
 };
 
 /**
@@ -75,7 +81,7 @@ struct BORNTOENDURE_API FStatModifier
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
     float Value = 0.f;
 
-    // 아이템 인스턴스의 고유 ID (각 부분에서 추적하기 위해 사용)
+    // 아이템·시너지 등 효과 출처의 고유 ID. 같은 Source의 수정자는 함께 제거합니다.
     FGuid SourceId;
 };
 

@@ -1,7 +1,7 @@
 ﻿/**
 * @file WeaponItemDataRow.h
 * @date 2026-08-26
-* @brief Weapon Item 데이터 테이블 행 구조체를 정의하는 헤더 파일
+* @brief 무기의 공용 아이템 정보, 공격 정의 참조와 디버그 전용 구분을 제공하는 데이터 테이블 행입니다.
 */
 #pragma once
 
@@ -33,4 +33,8 @@ struct FWeaponItemDataRow : public FItemDataRow
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data")
 	EWeaponType WeaponType;
+
+	/** 테스트용 직접 지급에서 사용할 수 있지만 상점과 레벨업 무기 추첨에는 포함하지 않습니다. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data")
+	bool bDebugOnly = false;
 };

@@ -2,7 +2,7 @@
 
 /**
  * @file DebugImGuiComponent.h
- * @brief 플레이어와 연관 시스템의 상태를 ImGui로 표시하는 디버그 컴포넌트입니다.
+ * @brief Pet 피해 기록과 월드·메모리 진단을 ImGui로 제공하는 디버그 컴포넌트입니다.
  */
 
 #pragma once
@@ -26,8 +26,6 @@ class UCharacterMovementComponent;
 class USpringArmComponent;
 class UCameraComponent;
 class UPetManagerComponent;
-class UEnemyDetectorComponent;
-class UPlayerExperienceComponent;
 
 UCLASS( ClassGroup=(Custom), meta=(BlueprintSpawnableComponent) )
 class BORNTOENDURE_API UDebugImGuiComponent : public UActorComponent
@@ -56,8 +54,6 @@ private:
 	UStatComponent* PlayerStatComponent;
 	UCharacterMovementComponent* PlayerMovementComponent;
 	UPetManagerComponent* PetManagerComponent;
-	UEnemyDetectorComponent* EnemyDetectorComponent;
-	UPlayerExperienceComponent* PlayerExperienceComponent;
 
 	// Draw Debug ImGui Window
 	void DebugDrawPlayerInfo();
@@ -67,8 +63,6 @@ private:
 	void DrawPlayerCharacterInfo();
 	void DrawAnimationBasic();
 	void DrawStatInfo();
-	void DrawEnemyDetectionInfo();
-	void DrawExperienceInfo();
 
 	// Player Character Movement Debug Functions
 	void DrawMovement_Basic();
@@ -79,16 +73,15 @@ private:
 
 	// 월드 및 서브시스템 전용 디버그 렌더링 함수
 	void DrawSystemAndMemoryInfo();
+	void DrawWeaponAreaInfo();
 	void DrawObjectPoolInfo();
 
 	// 펫 시스템 전용 디버그 렌더링 함수
 	void DrawPetInfo();
 	void DrawPetStatus(APetCompanionCharacter* Pet);
-	FGuid DrawPetInventory(APetCompanionCharacter* Pet);
 	void DrawPetCombat(APetCompanionCharacter* Pet);
 	void DrawPetSynergies(UPetItemComponent* ItemComponent);
 
 	TWeakObjectPtr<APetCompanionCharacter> InspectedPet;
-	FString PetActionResult;
 
 };

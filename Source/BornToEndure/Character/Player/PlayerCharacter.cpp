@@ -19,6 +19,7 @@
 #include "Component/InteractionComponent.h"
 #include "Item/Weapon/BaseWeapon.h"
 #include "Component/PetManagerComponent.h"
+#include "Character/Pet/PetCompanionCharacter.h"
 #include "Component/PlayerHealthComponent.h"
 #include "Core/DefaultPlayerController.h"
 
@@ -102,10 +103,14 @@ void APlayerCharacter::TrySpawnStarterPet()
 	}
 
 	UPetManagerComponent* PetManager = GetPetManagerComp();
-	if (!IsValid(PetManager) || !PetManager->SpawnAndAddPet(RowName, Row.PetBaseDataAsset))
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[APlayerCharacter] 스타트 Pet 추가 실패: %s"), *RowName.ToString());
-	}
+	const FGuid RequestId = IsValid(PetManager)
+		? PetManager->RequestSpawnAndAddPet(RowName, Row.PetBaseDataAsset, [RowName](FGuid Id, APetCompanionCharacter* Pet)
+		{
+			UE_CLOG(!IsValid(Pet), LogTemp, Warning, TEXT("[APlayerCharacter] [P07][M01][C2] 시작 Pet 등록 실패 요청=%s 행=%s"),
+				*Id.ToString(), *RowName.ToString());
+		})
+		: FGuid();
+	UE_CLOG(!RequestId.IsValid(), LogTemp, Warning, TEXT("[APlayerCharacter] [P07][M01][C2] 시작 Pet 요청 거부 행=%s"), *RowName.ToString());
 }
 
 void APlayerCharacter::Tick(float DeltaTime)

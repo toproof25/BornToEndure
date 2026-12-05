@@ -1,4 +1,8 @@
-﻿#pragma once
+﻿/**
+ * @file PetCombatComponent.h
+ * @brief 펫의 무기 및 액티브 스킬 준비와 전투 수명을 정의합니다.
+ */
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
@@ -16,6 +20,31 @@ class UArrowComponent;
 class ABaseProjectile; 
 class IPetStatProviderInterface;
 class IPetItemProviderInterface;
+
+class UPetActiveSkillDataAsset;
+class APetSkillHealingAreaActor;
+class FPetActiveSkillAssetPreloader;
+
+struct FPetActiveSkillDebugInfo
+{
+	FName DefaultSkillId = NAME_None;
+	FName SkillId = NAME_None;
+	FName SourceId = NAME_None;
+	FName CastingSkillId = NAME_None;
+	FText DisplayName;
+	float RangeCm = 0.f;
+	float RadiusCm = 0.f;
+	float CooldownSeconds = 0.f;
+	float CooldownRemaining = 0.f;
+	float CastRemaining = 0.f;
+	bool bLoading = false;
+	bool bLoadFailed = false;
+	bool bHealingAreaActive = false;
+	bool bGuaranteesHitEffects = false;
+	bool bCanUseAgainstCurrentTarget = false;
+	TArray<TPair<FName, float>> TimedEffects;
+};
+
 
 /**
  * @brief Pet의 전투(공격)를 담당하는 컴포넌트
@@ -60,7 +89,23 @@ public:
 
 	UPROPERTY()
 	TObjectPtr<ABaseWeapon> DefaultWeaponClassTest;
+
 	void InitializeDefaultWeapon(const FWeaponItemDataRow& WeaponItemDataRow);
+	/** 새 무기를 준비한 뒤 확정하며, 준비 실패 시 기존 장비를 보존합니다. */
+	bool TryInitializeDefaultWeapon(const FWeaponItemDataRow& WeaponItemDataRow);
+	/** 반복 호출할 수 있는 종료 처리입니다. 공격, 무기, Provider를 정리합니다. */
+	void ShutdownCombat();
+	/**
+	 * 기존 무기를 보존한 채 초기화·부착까지 준비합니다.
+	 * @return 확정 전까지 이 컴포넌트가 보관하는 후보 Actor. 실패 시 후보를 회수하고 nullptr입니다.
+	 */
+	ABaseWeapon* PrepareWeapon(const FWeaponItemDataRow& Row,
+		TSharedPtr<const FWeaponEffectAssetLease> Lease = nullptr);
+	/** PrepareWeapon에서 받은 Actor만 확정합니다. 호출 전에 소유 목록을 일관된 상태로 반영해야 합니다. */
+	void CommitPreparedWeapon(ABaseWeapon* PreparedWeaponActor);
+	/** 준비 중인 후보가 일치할 때만 회수하여 현재 무기를 보존합니다. */
+	void DiscardPreparedWeapon(ABaseWeapon* PreparedWeaponActor);
+	void UnequipWeapon();
 
 	/**
 	 * @brief StatProvider와 ItemProvider를 설정하는 함수
@@ -74,6 +119,18 @@ public:
 	void SetProviders(TScriptInterface<IPetStatProviderInterface> InStatProvider,
 					  TScriptInterface<IPetItemProviderInterface> InItemProvider);
 
+
+
+	/** 스킬 자원은 비동기로 준비하며 전투 종료 시 요청을 취소합니다. */
+	void InitializeActiveSkill(TSoftObjectPtr<UPetActiveSkillDataAsset> Skill);
+	void SetActiveSkillOverride(TSoftObjectPtr<UPetActiveSkillDataAsset> Skill, FName SourceId);
+	bool CanUseActiveSkill(const FCombatTargetRef& Target) const;
+	bool TryUseActiveSkill(const FCombatTargetRef& Target);
+	void CancelActiveSkill();
+	void ClearActiveSkillEffects();
+	float GetActiveSkillCooldownRemaining() const;
+	FName GetDefaultActiveSkillId() const;
+	FPetActiveSkillDebugInfo GetActiveSkillDebugInfo() const;
 
 	void StartAttack();
 	void StopAttack();
@@ -89,6 +146,50 @@ public:
 
 private:
 
+	void CompleteActiveSkillCast(uint32 ExpectedGeneration);
+	void RefreshActiveSkillLoad();
+	void ExpireTimedSkillEffect(FName SkillId, FGuid SourceId);
+	bool HasGuaranteedHitEffects() const;
+	bool EvaluateActiveSkillUse(const FCombatTargetRef& Target, bool bLogChecks) const;
+	bool IsActiveSkillTargetEligible(const UPetActiveSkillDataAsset& Skill, const FCombatTargetRef& Target,
+		bool bLogChecks = true) const;
+
+	struct FActiveSkillCast
+	{
+		TSharedPtr<const FPetActiveSkillAssetLease> AssetLease;
+		TWeakObjectPtr<UPetActiveSkillDataAsset> Skill;
+		FCombatTargetRef Target;
+		FCombatAttackSpec AttackSpec;
+	};
+
+	struct FTimedSkillEffect
+	{
+		FName SkillId;
+		FGuid SourceId;
+		double ExpiresAt = 0.0;
+		bool bGuaranteesHitEffects = false;
+		FTimerHandle Timer;
+	};
+
+	double ActiveSkillReadyAt = 0.0;
+	FTimerHandle ActiveSkillCastTimer;
+	uint32 ActiveSkillCastGeneration = 0;
+	TOptional<FActiveSkillCast> ActiveSkillCast;
+	TSoftObjectPtr<UPetActiveSkillDataAsset> DefaultActiveSkill;
+	FName DefaultActiveSkillId = NAME_None;
+	TSoftObjectPtr<UPetActiveSkillDataAsset> ActiveSkillOverride;
+	FName ActiveSkillOverrideSource = NAME_None;
+	FName EffectiveActiveSkillSource = NAME_None;
+	TSharedPtr<const FPetActiveSkillAssetLease> EffectiveActiveSkillLease;
+	uint32 ActiveSkillLoadGeneration = 0;
+	TSharedPtr<FPetActiveSkillAssetPreloader> ActiveSkillLoadRequest;
+	bool bActiveSkillLoadFailed = false;
+	TWeakObjectPtr<APetSkillHealingAreaActor> ActiveHealingArea;
+	TArray<FTimedSkillEffect> ActiveTimedSkillEffects;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UPetActiveSkillDataAsset> EffectiveActiveSkill = nullptr;
+
 	//void OnAttackSound(const FVector& SpawnLocation) const;
 	//void OnAttackNiagara(const FVector& SpawnLocation) const;
 
@@ -103,6 +204,10 @@ private:
 
 	FTimerHandle AttackTimerHandle;
 	bool bIsAttacking = false;
+	bool bShuttingDown = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<ABaseWeapon> PreparedWeapon;
 	FVector CurrentTargetLocation = FVector::ZeroVector;
 
 	/**
@@ -140,6 +245,8 @@ private:
 
 public:
 
+	/** 현재 월드의 준비된 적이며 피해 허용·최종 2D 사거리 안에 있는지 검사합니다. */
+	bool IsValidAttackTarget(AActor* Target) const;
 	void SetAttackTarget(AActor* NewTarget);
 	void ClearAttackTarget();
 	AActor* GetCurrentTarget() const { return CurrentTarget.Get(); }

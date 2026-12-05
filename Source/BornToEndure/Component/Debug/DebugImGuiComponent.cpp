@@ -2,7 +2,7 @@
 
 /**
  * @file DebugImGuiComponent.cpp
- * @brief 플레이어와 연관 시스템의 상태를 ImGui로 표시하는 디버그 컴포넌트입니다.
+ * @brief Pet의 피해 기록·상태와 월드·메모리 진단을 표시합니다.
  */
 
 #include "DebugImGuiComponent.h"
@@ -21,6 +21,9 @@
 #include "Subsystem/ItemPoolSubsystem.h"
 
 #include "Subsystem/ObjectPoolSubsystem.h"
+#include "Subsystem/WeaponAreaSubsystem.h"
+#include "Combat/WeaponAreaActor.h"
+#include "Component/CombatStatusEffectComponent.h"
 #include "Subsystem/EffectSubsystem.h"
 
 #include "GameFramework/Character.h"
@@ -39,11 +42,7 @@
 #include "Data/PetSynergyDataAsset.h"
 #include "Data/PetWeaponItemDataAsset.h"
 #include "Stat/PetStatTypes.h"
-#include "Component/PlayerExperienceComponent.h"
 #include "PlayerState/CombatPlayerState.h"
-
-#include "Component/EnemyDetectorComponent.h" 
-#include "Character/Enemy/BaseEnemyCharacter.h" 
 
 #include "Engine/DataTable.h"
 #include "Data/DataTableRow/ItemDataRow.h"
@@ -121,8 +120,6 @@ void UDebugImGuiComponent::InitializeComponent()
 	PlayerStatComponent = Owner->FindComponentByClass<UStatComponent>();
 	PlayerMovementComponent = Owner->FindComponentByClass<UCharacterMovementComponent>();
 	PetManagerComponent = Owner->FindComponentByClass<UPetManagerComponent>();
-	EnemyDetectorComponent = Owner->FindComponentByClass<UEnemyDetectorComponent>(); 
-	
 }
 
 void UDebugImGuiComponent::BeginPlay()
@@ -134,16 +131,6 @@ void UDebugImGuiComponent::BeginPlay()
 		ImGuiDelegateHandle = FImGuiDelegates::OnWorldDebug(GetWorld()).AddUObject(this, &UDebugImGuiComponent::DebugDrawPlayerInfo);
 		UE_LOG(LogTemp, Log, TEXT("[UDebugImGuiComponent] ImGui 디버그 패널을 등록했습니다."));
 	}
-
-	APawn* OwningPawn = Cast<APawn>(GetOwner());
-	if (OwningPawn)
-	{
-		ACombatPlayerState* PS = OwningPawn->GetPlayerState<ACombatPlayerState>();
-		if (PS)
-		{
-			PlayerExperienceComponent = PS->FindComponentByClass<UPlayerExperienceComponent>();
-		}
-	}
 }
 
 void UDebugImGuiComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -154,7 +141,6 @@ void UDebugImGuiComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 	ImGuiDelegateHandle.Reset();
 	InspectedPet.Reset();
-	PetActionResult.Reset();
 
 	Super::EndPlay(EndPlayReason);
 }
@@ -172,47 +158,6 @@ void UDebugImGuiComponent::DebugDrawPlayerInfo()
 		return;
 	}
 
-	ImGui::Text("게임 내 다양한 시스템과 플레이어 상태를 실시간으로 모니터링합니다.");
-	ImGui::Separator();
-	ImGui::Spacing();
-
-	// ==============================================
-	// [수정됨] 플레이어 영역 (항상 최상단에 위치하며 접기/펴기 가능)
-	// ==============================================
-	ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.2f, 0.4f, 0.4f, 1.0f));
-	bool bPlayerSectionOpen = ImGui::CollapsingHeader("[ 플레이어 전용 ] (Player)", ImGuiTreeNodeFlags_DefaultOpen);
-	ImGui::PopStyleColor();
-
-	if (bPlayerSectionOpen)
-	{
-		ImGui::Indent(10.0f); // 내부 요소들 살짝 들여쓰기
-
-		DrawExperienceInfo(); // 🌟 추가: 최상단에 경험치 및 재화 렌더링
-		//DrawCameraInfo();
-		//DrawPlayerCharacterInfo();
-		//DrawAnimationBasic();
-		//DrawStatInfo();
-		DrawEnemyDetectionInfo();
-
-		//if (PlayerMovementComponent && ImGui::CollapsingHeader("이동 (Movement)"))
-		//{
-		//	DrawMovement_Basic();
-		//	DrawMovement_State();
-		//	DrawMovement_Speed();
-		//	DrawMovement_Input();
-		//	DrawMovement_Physics();
-		//}
-
-		ImGui::Unindent(10.0f);
-	}
-
-	ImGui::Spacing();
-	ImGui::Separator();
-	ImGui::Spacing();
-
-	// ==============================================
-	// 탭 바: 그 외 시스템들 (플레이어 밑에 위치)
-	// ==============================================
 	if (ImGui::BeginTabBar("MainDebugTabBar"))
 	{
 		if (ImGui::BeginTabItem("펫 & 동료 (Pets)"))
@@ -317,100 +262,6 @@ void UDebugImGuiComponent::DrawStatInfo()
 		}
 	}
 }
-
-void UDebugImGuiComponent::DrawEnemyDetectionInfo()
-{
-	if (!EnemyDetectorComponent)
-	{
-		return;
-	}
-
-	if (ImGui::CollapsingHeader("[ 주변 적 감지 ] (Enemy Detection)", ImGuiTreeNodeFlags_DefaultOpen))
-	{
-		const TArray<TWeakObjectPtr<ABaseEnemyCharacter>>& CachedEnemies = EnemyDetectorComponent->GetCachedEnemies();
-
-		if (CachedEnemies.IsEmpty())
-		{
-			ImGui::TextDisabled("  현재 감지된 적이 없습니다.");
-			return;
-		}
-
-		// 1. TMap을 활용하여 클래스별로 적의 수를 카운트합니다.
-		TMap<FString, int32> EnemyClassCountMap;
-		int32 TotalValidEnemies = 0;
-
-		for (const TWeakObjectPtr<ABaseEnemyCharacter>& WeakEnemy : CachedEnemies)
-		{
-			if (ABaseEnemyCharacter* Enemy = WeakEnemy.Get())
-			{
-				// 적의 클래스 이름을 문자열로 추출 (BP_Zombie, BP_Skeleton 등)
-				FString ClassName = Enemy->GetClass()->GetName();
-				EnemyClassCountMap.FindOrAdd(ClassName, 0)++;
-				TotalValidEnemies++;
-			}
-		}
-
-		ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "총 감지된 적: %d 마리", TotalValidEnemies);
-		ImGui::Spacing();
-
-		// 2. 카운트된 정보를 테이블 형태로 깔끔하게 렌더링
-		if (ImGui::BeginTable("EnemyDetectionTable", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
-		{
-			ImGui::TableSetupColumn("적 클래스명 (Enemy Class)", ImGuiTableColumnFlags_WidthStretch, 0.7f);
-			ImGui::TableSetupColumn("개수 (Count)", ImGuiTableColumnFlags_WidthStretch, 0.3f);
-			ImGui::TableHeadersRow();
-
-			for (const auto& Pair : EnemyClassCountMap)
-			{
-				ImGui::TableNextRow();
-
-				// 클래스 명
-				ImGui::TableSetColumnIndex(0);
-				ImGui::Text("%s", TCHAR_TO_UTF8(*Pair.Key));
-
-				// 카운트 수치 (빨간색 강조)
-				ImGui::TableSetColumnIndex(1);
-				ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%d 마리", Pair.Value);
-			}
-			ImGui::EndTable();
-		}
-	}
-}
-
-void UDebugImGuiComponent::DrawExperienceInfo()
-{
-	if (!PlayerExperienceComponent)
-		return;
-
-	// 눈에 잘 띄게 약간의 강조 색상을 사용
-	ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.2f, 1.0f));
-	bool bExpOpen = ImGui::CollapsingHeader("[ 성장 및 재화 ] (Experience & Wealth)", ImGuiTreeNodeFlags_DefaultOpen);
-	ImGui::PopStyleColor();
-
-	if (bExpOpen)
-	{
-		if (ImGui::BeginTable("ExpTable", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp))
-		{			
-			// 현재 Level (스카이블루)
-			ImGui::TableNextRow();
-			ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("현재 레벨 (Current Level)");
-			ImGui::TableSetColumnIndex(1); ImGui::TextColored(ImVec4(0.4f, 0.8f, 0.0f, 1.0f), "%d", PlayerExperienceComponent->GetCurrentLevel());
-
-			// 현재 XP (스카이블루)
-			ImGui::TableNextRow();
-			ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("현재 경험치 (Current EXP)");
-			ImGui::TableSetColumnIndex(1); ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "%.1f", PlayerExperienceComponent->GetCurrentEXP());
-
-			// 현재 골드 (골드)
-			ImGui::TableNextRow();
-			ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("보유 재화 (Gold)");
-			ImGui::TableSetColumnIndex(1); ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "%d G", PlayerExperienceComponent->GetCurrentGold());
-
-			ImGui::EndTable();
-		}
-	}
-}
-
 
 // 이동 관련 디버그 함수들은 PlayerMovementComponent이 유효할 때만 렌더링하도록 DrawPlayerCharacterInfo()에서 호출
 
@@ -567,6 +418,62 @@ void UDebugImGuiComponent::DrawSystemAndMemoryInfo()
 	if (bPoolHeaderOpen)
 	{
 		DrawObjectPoolInfo();
+	}
+
+	DrawWeaponAreaInfo();
+}
+
+void UDebugImGuiComponent::DrawWeaponAreaInfo()
+{
+	const UWorld* World = GetWorld();
+	const UWeaponAreaSubsystem* Areas = World ? World->GetSubsystem<UWeaponAreaSubsystem>() : nullptr;
+	if (!Areas || !ImGui::CollapsingHeader("무기 지속 장판"))
+	{
+		return;
+	}
+
+	// 마지막 틱 결과만 읽어 대상별 중첩 집계
+	TArray<TWeakObjectPtr<AWeaponAreaActor>> ActiveActors;
+	Areas->GetActiveAreas(ActiveActors);
+	ImGui::Text("활성 슬롯: %d", ActiveActors.Num());
+	TMap<TWeakObjectPtr<AActor>, int32> HitAreaCounts;
+	for (const TWeakObjectPtr<AWeaponAreaActor>& Actor : ActiveActors)
+	{
+		if (const AWeaponAreaActor* Area = Actor.Get())
+		{
+			FWeaponAreaDebugState State;
+			Area->GetDebugState(State);
+			ImGui::Text("ID %s | 틱 %d | 남은 %.2f초 | 최근 추첨 %d | 적중 %d/%d",
+				TCHAR_TO_UTF8(*State.AreaInstanceId.ToString()), State.AttackTickIndex, State.RemainingSeconds,
+				State.LastTickResult.RngDrawCount, State.LastTickResult.AcceptedCount, State.LastTickResult.CandidateCount);
+			for (const FCombatTargetRef& Target : State.LastTickResult.HitTargets)
+			{
+				if (Target.IsCurrent())
+				{
+					++HitAreaCounts.FindOrAdd(Target.Actor);
+				}
+			}
+		}
+	}
+
+	// 현재 대상 세대의 화상 시각 표시
+	const FGameplayTag BurningTag = FGameplayTag::RequestGameplayTag(TEXT("Combat.Status.Burning"), false);
+	for (const auto& Entry : HitAreaCounts)
+	{
+		const AActor* Target = Entry.Key.Get();
+		if (!Target)
+		{
+			continue;
+		}
+		const UCombatStatusEffectComponent* Status = Target->FindComponentByClass<UCombatStatusEffectComponent>();
+		double ExpiresAt = 0.0;
+		double NextDamageAt = 0.0;
+		ImGui::Text("%s | 최근 적중 장판 %d", TCHAR_TO_UTF8(*Target->GetName()), Entry.Value);
+		if (Status && Status->GetActiveStatusTiming(BurningTag, ExpiresAt, NextDamageAt))
+		{
+			ImGui::SameLine();
+			ImGui::Text("| 화상 만료 %.2f초 | 다음 DoT %.2f초", ExpiresAt, NextDamageAt);
+		}
 	}
 }
 
@@ -725,7 +632,6 @@ void UDebugImGuiComponent::DrawPetInfo()
 	if (!PetDashboard::IsUsable(InspectedPet.Get()) || !Pets.Contains(InspectedPet.Get()))
 	{
 		InspectedPet.Reset();
-		PetActionResult.Reset();
 		for (const auto& Entry : Pets)
 		{
 			if (PetDashboard::IsUsable(Entry.Get()))
@@ -760,7 +666,6 @@ void UDebugImGuiComponent::DrawPetInfo()
 				ImGuiSelectableFlags_None))
 			{
 				InspectedPet = Pet;
-				PetActionResult.Reset();
 			}
 			if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", TCHAR_TO_UTF8(*Pet->GetPathName()));
 			UPetStatComponent* Stats = Pet->GetStatComponent();
@@ -791,7 +696,6 @@ void UDebugImGuiComponent::DrawPetInfo()
 		&& Manager->GetPetList().Contains(PetToRemove.Get()))
 	{
 		if (InspectedPet == PetToRemove) InspectedPet.Reset();
-		PetActionResult.Reset();
 		Manager->RemovePet(PetToRemove.Get());
 		return;
 	}
@@ -818,19 +722,12 @@ void UDebugImGuiComponent::DrawPetInfo()
 	}
 	ImGui::Separator();
 	ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.f, 1.f), "%s", TCHAR_TO_UTF8(*PetDashboard::GetDisplayName(Pet)));
-	if (!PetActionResult.IsEmpty()) ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*PetActionResult));
-	FGuid RemoveId;
 	ImGui::PushID(Pet);
 	if (ImGui::BeginTabBar("PetDetails"))
 	{
 		if (ImGui::BeginTabItem("상태"))
 		{
 			DrawPetStatus(Pet);
-			ImGui::EndTabItem();
-		}
-		if (ImGui::BeginTabItem("아이템"))
-		{
-			RemoveId = DrawPetInventory(Pet);
 			ImGui::EndTabItem();
 		}
 		if (ImGui::BeginTabItem("공격"))
@@ -846,17 +743,6 @@ void UDebugImGuiComponent::DrawPetInfo()
 		ImGui::EndTabBar();
 	}
 	ImGui::PopID();
-	// No pet/item array is being iterated when production delegates execute.
-	if (RemoveId.IsValid() && IsValid(Manager) && PetDashboard::IsUsable(Pet)
-		&& Manager->GetPetList().Contains(Pet) && IsValid(Pet->GetItemComponent())
-		&& IsValid(Pet->GetStatComponent()))
-	{
-		TWeakObjectPtr<UPetItemComponent> Items = Pet->GetItemComponent();
-		Manager->RemoveItemFromPet(Pet, RemoveId);
-		const bool bRemoved = Items.IsValid() && !Items->GetOwnedItems().ContainsByPredicate(
-			[RemoveId](const FPetItemInstance& Item) { return Item.InstanceId == RemoveId; });
-		PetActionResult = bRemoved ? TEXT("선택한 인스턴스 제거를 확인했습니다.") : TEXT("제거 결과를 확인하지 못했습니다.");
-	}
 }
 
 void UDebugImGuiComponent::DrawPetStatus(APetCompanionCharacter* Pet)
@@ -906,71 +792,6 @@ void UDebugImGuiComponent::DrawPetStatus(APetCompanionCharacter* Pet)
 			ImGui::EndTable();
 		}
 	}
-}
-
-FGuid UDebugImGuiComponent::DrawPetInventory(APetCompanionCharacter* Pet)
-{
-	FGuid RemoveId;
-	UPetItemComponent* Items = Pet->GetItemComponent();
-	if (!IsValid(Items))
-	{
-		ImGui::TextDisabled("아이템 컴포넌트가 없습니다.");
-		return RemoveId;
-	}
-	ImGui::Text("보유 %d개", Items->GetOwnedItems().Num());
-	ImGui::TextDisabled("아이템을 펼치면 태그와 적용 Modifier를 확인할 수 있습니다.");
-	if (ImGui::BeginTable("Inventory", 3, PetDashboard::TableFlags))
-	{
-		ImGui::TableSetupColumn("아이템 / 효과", ImGuiTableColumnFlags_WidthStretch, 3);
-		ImGui::TableSetupColumn("인스턴스", ImGuiTableColumnFlags_WidthStretch, 1);
-		ImGui::TableSetupColumn("액션", ImGuiTableColumnFlags_WidthFixed, 65);
-		ImGui::TableHeadersRow();
-		for (const FPetItemInstance& Item : Items->GetOwnedItems())
-		{
-			const FString Id = Item.InstanceId.ToString();
-			ImGui::PushID(TCHAR_TO_UTF8(*Id));
-			ImGui::TableNextRow();
-			ImGui::TableSetColumnIndex(0);
-			const bool bHasAsset = IsValid(Item.LoadedData.Get());
-			const FString Name = TEXT("이름 미제공 (DataAsset 없음)");//bHasAsset ? Item.LoadedData->ItemName.ToString() : TEXT("이름 미제공 (DataAsset 없음)");
-			const bool bOpen = ImGui::TreeNodeEx("Details", ImGuiTreeNodeFlags_SpanAvailWidth,
-				"%s", TCHAR_TO_UTF8(*Name));
-			if (bOpen)
-			{
-				if (bHasAsset)
-				{
-					ImGui::TextWrapped("태그: %s", TCHAR_TO_UTF8(*Item.LoadedData->SynergyTags.ToStringSimple()));
-				}
-				else ImGui::TextWrapped("현재 스탯 아이템은 원본 이름/행 정보가 저장되지 않습니다.");
-				bool bFound = false;
-				for (const FStatModifier& Modifier : Items->GetStatModifiers())
-				{
-					if (Modifier.SourceId == Item.InstanceId)
-					{
-						PetDashboard::DrawModifier(Modifier);
-						bFound = true;
-					}
-				}
-				if (!bFound) ImGui::TextDisabled("이 인스턴스의 스탯 Modifier 없음");
-				ImGui::TreePop();
-			}
-			ImGui::TableSetColumnIndex(1);
-			ImGui::TextDisabled("%s", TCHAR_TO_UTF8(*Id.Left(8)));
-			if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", TCHAR_TO_UTF8(*Id));
-			ImGui::TableSetColumnIndex(2);
-			// A non-null but invalid asset must not be handed to RemoveItem's raw pointer path.
-			ImGui::BeginDisabled(!Item.InstanceId.IsValid() || !IsValid(Pet->GetStatComponent())
-				|| (Item.LoadedData.Get() != nullptr && !bHasAsset));
-			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.2f, 0.2f, 1.f));
-			if (ImGui::SmallButton("제거")) RemoveId = Item.InstanceId;
-			ImGui::PopStyleColor();
-			ImGui::EndDisabled();
-			ImGui::PopID();
-		}
-		ImGui::EndTable();
-	}
-	if (Items->GetOwnedItems().IsEmpty()) ImGui::TextDisabled("보유 아이템이 없습니다.");
-	return RemoveId;
 }
 
 void UDebugImGuiComponent::DrawPetCombat(APetCompanionCharacter* Pet)

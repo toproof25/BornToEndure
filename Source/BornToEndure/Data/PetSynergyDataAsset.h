@@ -1,4 +1,8 @@
-﻿#pragma once
+﻿/**
+ * @file PetSynergyDataAsset.h
+ * @brief Pet의 보유 태그로 활성화되는 시너지 단계와 보너스를 정의합니다.
+ */
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
@@ -7,6 +11,8 @@
 #include "Data/PetWeaponItemDataAsset.h"
 #include "PetSynergyDataAsset.generated.h"
 
+
+class UPetActiveSkillDataAsset;
 
 /**
  * @brief 시너지 하나를 정의하는 DataAsset
@@ -23,6 +29,19 @@ class BORNTOENDURE_API UPetSynergyDataAsset : public UPrimaryDataAsset
 public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy")
     FText SynergyName;
+
+	/** 같은 그룹은 조건을 충족한 단계 중 하나만 적용합니다. 빈 태그는 독립 정의입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Condition")
+	FGameplayTag SynergyGroup;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Condition")
+	int32 TierThreshold = 0;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Condition")
+	int32 Priority = 0;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Condition")
+	bool bCountEquippedWeapon = false;
 
     /**
      * @brief 시너지 발동 조건에 대한 TMap
@@ -43,6 +62,18 @@ public:
      */
     //UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Effect")
     //FWeaponModifierData WeaponBonus;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Active Skill")
+	FName RequiredPetRowName = NAME_None;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Active Skill")
+	FName RequiredDefaultSkillId = NAME_None;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Active Skill")
+	TSoftObjectPtr<UPetActiveSkillDataAsset> ActiveSkillOverride;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Synergy|Active Skill")
+	int32 ActiveSkillPriority = 0;
 
     virtual FPrimaryAssetId GetPrimaryAssetId() const override
     {

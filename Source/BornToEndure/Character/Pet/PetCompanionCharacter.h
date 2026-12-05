@@ -12,11 +12,14 @@
 
 #include "PetCompanionCharacter.generated.h"
 
+class FWeaponEffectAssetLease;
+
 class USphereComponent;
 class UPetCombatComponent;
 class UPetStatComponent;
 class UPetItemComponent;
 class UPetBaseDataAsset;
+struct FCombatDamageContext;
 
 
 /**
@@ -35,6 +38,7 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 public:
 
@@ -44,13 +48,63 @@ public:
 	/** * @brief PetManagerComponent가 스폰 직후 오너를 설정할 때 호출 */
 	void SetFollowOwner(APawn* PlayerPawn);
 
+	/** 현재 추적하는 Pawn을 반환합니다. 대상이 유효하지 않으면 nullptr를 반환합니다. */
+	const APawn* GetFollowPawn() const { return FollowPawn.Get(); }
+
 	/**
 	* @brief PetBaseData를 읽어 각 컴포넌트를 초기화한다
 	* - StatComponent로 PetBaseData의 Stat을 전달하여 초기화
 	*/
 	void InitializeFromDataAsset(FName RowName, UPetBaseDataAsset* NewPetBaseData);
 
+
+	/**
+	 * 요청 데이터를 준비합니다. 동일 입력의 재호출은 성공을 재사용합니다.
+	 * @param InFollowPawn null이면 데이터만 준비하고 Owner 공급까지 AI 시작을 대기합니다.
+	 * @return 필수 데이터와 시작 무기 준비 성공 여부. 실패 시 Manager가 Actor를 회수합니다.
+	 */
+	bool TryInitializePet(FName RowName, UPetBaseDataAsset* Data, APawn* InFollowPawn, const FGuid& InstanceId,
+		TSharedPtr<const FWeaponEffectAssetLease> Lease = nullptr);
+	bool IsPetReady() const;
+	bool IsPetAlive() const;
+	EPetLifeState GetLifeState() const { return LifeState; }
+
+	/** 서버에서 살아 있는 Pet의 HP를 회복하고 실제 회복량을 반환합니다. */
+	float Heal(float Amount);
+
+	/** 적·환경 피해의 실제 HP 감소량을 반환합니다. Downed 및 아군 피해는 0입니다. */
+	virtual float TakeDamage(float DamageAmount, const FDamageEvent& DamageEvent,
+		AController* EventInstigator, AActor* DamageCauser) override;
+
+	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnPetHealthChanged, APetCompanionCharacter*, float, float);
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnPetLifeStateChanged, APetCompanionCharacter*, EPetLifeState);
+	FOnPetHealthChanged OnPetHealthChanged;
+	FOnPetLifeStateChanged OnPetLifeStateChanged;
+
+	FGuid GetPetInstanceId() const { return PetInstanceId; }
+
 private:
+	UPROPERTY()
+	TObjectPtr<class UCombatStatusEffectComponent> StatusEffectComp = nullptr;
+
+	void HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount);
+	FGuid StatusMoveSpeedSourceId;
+
+	FGuid PetInstanceId;
+	TWeakObjectPtr<APawn> FollowPawn;
+	bool bPetReady = false;
+	bool bInitializing = false;
+	bool bEndingPlay = false;
+
+	FDelegateHandle CombatStatChangedHandle;
+	FDelegateHandle MovementStatChangedHandle;
+	EPetLifeState LifeState = EPetLifeState::Alive;
+	bool bDamageInProgress = false;
+
+	void HandlePetStatChanged(EPetStatType StatType, float NewValue);
+	void EnterDowned();
+	bool IsFriendlyDamage(const FCombatDamageContext* Context,
+		AController* EventInstigator, AActor* DamageCauser) const;
 
 	// 컴포넌트 캐싱
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pet|Components", meta = (AllowPrivateAccess = "true"))
@@ -101,10 +155,11 @@ public:
 	 * @return Pet의 공격 범위
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Combat")
-	float GetAttackRange() const { return 500.0f; }
+	float GetAttackRange() const;
 
 	// 디버그 윈도우에서 Pet 이름 표시용 Getter
 	FName GetPetRowName() const;
+	FGameplayTag GetSpecialtyElementTag() const;
 	FText GetPetName() const;
 	TSoftObjectPtr<UTexture2D> GetIcon() const;
 

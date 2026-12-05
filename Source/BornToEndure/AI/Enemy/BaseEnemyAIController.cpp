@@ -1,4 +1,8 @@
-﻿#include "AI/Enemy/BaseEnemyAIController.h"
+﻿/**
+ * @file BaseEnemyAIController.cpp
+ * @brief 준비된 적의 행동 트리와 플레이어 추적 대상을 연결합니다.
+ */
+#include "AI/Enemy/BaseEnemyAIController.h"
 
 #include "AIController.h"
 #include "Character/Enemy/BaseEnemyCharacter.h"
@@ -9,7 +13,7 @@ void ABaseEnemyAIController::OnPossess(APawn* InPawn)
     Super::OnPossess(InPawn);
 
     ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(InPawn);
-    if (Enemy && Enemy->GetEnemyBehaviorTree())
+    if (Enemy && Enemy->IsCombatReady() && Enemy->GetEnemyBehaviorTree())
     {
         RunBehaviorTree(Enemy->GetEnemyBehaviorTree());
     }

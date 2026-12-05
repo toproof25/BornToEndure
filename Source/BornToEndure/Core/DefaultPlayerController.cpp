@@ -21,6 +21,7 @@
 #include "Component/PlayerExperienceComponent.h"
 #include "Component/PlayerHealthComponent.h"
 #include "Component/PetManagerComponent.h"
+#include "Component/PetItemComponent.h"
 
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Character/Player/PlayerCharacter.h"
@@ -299,6 +300,7 @@ void ADefaultPlayerController::RerollStoreItems()
 		return;
 	}
 
+	CancelPendingStorePurchase();
 	TArray<FItemDataHandle> Offers;
 	TArray<int32> Prices;
 	StoreItemIDs.Empty();
@@ -358,35 +360,118 @@ void ADefaultPlayerController::PurchaseStoreItem(int32 Index)
 		return;
 	}
 
-	// 골드 변경 알림을 동기 방송할 때 구매와 리롤이 재진입하지 않도록 합니다.
-	TGuardValue<bool> PurchaseGuard(bStorePurchaseInProgress, true);
-	const FName PurchasedID = StoreItemIDs[Index];
-	const int32 Cost = Row->ItemCost;
-	const FString PetName = Pet->GetPetName().ToString();
-	const FString PetActorName = Pet->GetName();
-	if (!PlayerExpComp->TrySpendGold(Cost))
+	// 준비 중 재클릭은 한 번만 처리하고 새 상품은 이전 요청을 대체
+	const FName RowName = StoreItemIDs[Index];
+	UPetItemComponent* Item = Pet->GetItemComponent();
+	if (!IsValid(Item) || PlayerExpComp->GetCurrentGold() < Row->ItemCost)
 	{
 		return;
 	}
-	if (StoreSold.IsValidIndex(Index))
+	if (PendingStorePurchase && PendingStorePurchase->Index == Index && PendingStorePurchase->Pet.Get() == Pet
+		&& PendingStorePurchase->RowName == RowName)
+	{
+		return;
+	}
+	CancelPendingStorePurchase();
+	const TWeakObjectPtr<ADefaultPlayerController> WeakThis(this);
+	const FGuid RequestId = Item->RequestWeaponPreparation(RowName, [WeakThis](FGuid Id, bool bPrepared)
+	{
+		if (ADefaultPlayerController* Controller = WeakThis.Get())
+		{
+			Controller->CompleteStorePurchase(Id, bPrepared);
+		}
+	});
+	if (RequestId.IsValid())
+	{
+		FPendingStorePurchase& Pending = PendingStorePurchase.Emplace();
+		Pending.RequestId = RequestId;
+		Pending.RowName = RowName;
+		Pending.Index = Index;
+		Pending.Cost = Row->ItemCost;
+		Pending.Pet = Pet;
+		Pending.Manager = PetManager;
+		Pending.StoreWidget = ItemStoreWidgetInstance.Get();
+		Pending.Currency = PlayerExpComp.Get();
+		UE_LOG(LogTemp, Display, TEXT("[ADefaultPlayerController] [P07][M01][C2] 상점 준비 요청 요청=%s Pet=%s 행=%s 비용=%d"),
+			*RequestId.ToString(), *Pet->GetPetInstanceId().ToString(), *RowName.ToString(), Pending.Cost);
+	}
+}
+
+void ADefaultPlayerController::CompleteStorePurchase(FGuid RequestId, bool bPrepared)
+{
+	if (!PendingStorePurchase || PendingStorePurchase->RequestId != RequestId)
+	{
+		return;
+	}
+	const FPendingStorePurchase Pending = PendingStorePurchase.GetValue();
+	PendingStorePurchase.Reset();
+	APetCompanionCharacter* Pet = Pending.Pet.Get();
+	UPetManagerComponent* Manager = Pending.Manager.Get();
+	UPlayerExperienceComponent* Currency = Pending.Currency.Get();
+	UPetItemComponent* Item = Pet ? Pet->GetItemComponent() : nullptr;
+	UItemPoolSubsystem* Pool = GetGameInstance() ? GetGameInstance()->GetSubsystem<UItemPoolSubsystem>() : nullptr;
+	const FWeaponItemDataRow* Row = Pool ? Pool->GetWeaponItemDataRowByID(Pending.RowName) : nullptr;
+	const int32 Index = Pending.Index;
+	const bool bCurrentOffer = bStoreOpen && Pending.StoreWidget.IsValid() && Pending.StoreWidget.Get() == ItemStoreWidgetInstance.Get()
+		&& StoreItemIDs.IsValidIndex(Index) && StoreSold.IsValidIndex(Index) && StoreItemIDs[Index] == Pending.RowName;
+	if (!bPrepared || bStorePurchaseInProgress || !bCurrentOffer || StoreSold[Index] || !Manager
+		|| !GetPawn() || GetPawn()->FindComponentByClass<UPetManagerComponent>() != Manager
+		|| !Pet || SelectedStorePet.Get() != Pet || !Manager->GetPetList().Contains(Pet)
+		|| !Currency || Currency != PlayerExpComp.Get() || !Row || Row->ItemCost != Pending.Cost
+		|| Currency->GetCurrentGold() < Pending.Cost || !Item || !Item->CanCommitWeaponPreparation(Pending.RowName, RequestId))
+	{
+		if (IsValid(Item))
+		{
+			Item->CancelWeaponPreparation(RequestId);
+		}
+		UE_LOG(LogTemp, Display, TEXT("[ADefaultPlayerController] [P07][M01][C2] 상점 재검증 거부 요청=%s 행=%s 준비=%d"),
+			*RequestId.ToString(), *Pending.RowName.ToString(), bPrepared);
+		return;
+	}
+
+	// 골드와 기존 지급을 하나의 동기 거래로 확정
+	TGuardValue<bool> PurchaseGuard(bStorePurchaseInProgress, true);
+	const bool bPurchased = Currency->TrySpendGoldForPurchase(Pending.Cost, [&]()
 	{
 		StoreSold[Index] = true;
-	}
-	if (ItemStoreWidgetInstance)
+		const bool bGranted = Manager->TryGivePreparedWeaponToPet(Pet, Pending.RowName, RequestId);
+		if (!bGranted && bStoreOpen && Pending.StoreWidget.Get() == ItemStoreWidgetInstance.Get() && StoreSold.IsValidIndex(Index))
+		{
+			StoreSold[Index] = false;
+		}
+		return bGranted;
+	});
+	if (bPurchased && bStoreOpen && Pending.StoreWidget.IsValid() && Pending.StoreWidget.Get() == ItemStoreWidgetInstance.Get()
+		&& StoreSold.IsValidIndex(Index) && StoreItemIDs.IsValidIndex(Index) && StoreItemIDs[Index] == Pending.RowName)
 	{
 		ItemStoreWidgetInstance->MarkSold(Index);
 	}
+	UE_LOG(LogTemp, Display, TEXT("[ADefaultPlayerController] [P07][M01][C2] 상점 커밋 요청=%s 행=%s 비용=%d 성공=%d"),
+		*RequestId.ToString(), *Pending.RowName.ToString(), Pending.Cost, bPurchased);
+}
 
-	PetManager->GiveItemToPet(Pet, FItemDataHandle(EItemType::Weapon, PurchasedID));
-
-	UE_LOG(LogTemp, Log, TEXT("[ADefaultPlayerController] 상점 구매: Pet=%s (%s), 아이템=%s, 비용=%d, 남은 골드=%d"),
-		*PetName, *PetActorName, *PurchasedID.ToString(), Cost, PlayerExpComp->GetCurrentGold());
+void ADefaultPlayerController::CancelPendingStorePurchase()
+{
+	if (!PendingStorePurchase)
+	{
+		return;
+	}
+	const FPendingStorePurchase Pending = PendingStorePurchase.GetValue();
+	PendingStorePurchase.Reset();
+	if (APetCompanionCharacter* Pet = Pending.Pet.Get())
+	{
+		if (UPetItemComponent* Item = Pet->GetItemComponent())
+		{
+			Item->CancelWeaponPreparation(Pending.RequestId);
+		}
+	}
 }
 
 void ADefaultPlayerController::CloseItemStore(bool bRestoreInput)
 {
 	const bool bWasOpen = bStoreOpen;
 	bStoreOpen = false;
+	CancelPendingStorePurchase();
 	SelectedStorePet.Reset();
 	if (ItemStoreWidgetInstance)
 	{
@@ -411,6 +496,10 @@ bool ADefaultPlayerController::SelectStorePet(APetCompanionCharacter* Pet)
 		return false;
 	}
 
+	if (SelectedStorePet.Get() != Pet)
+	{
+		CancelPendingStorePurchase();
+	}
 	SelectedStorePet = Pet;
 	return true;
 }

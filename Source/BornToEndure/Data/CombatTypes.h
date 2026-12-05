@@ -1,6 +1,6 @@
 ﻿/**
  * @file CombatTypes.h
- * @brief 전투 관련된 데이터 타입과 구조체를 정의하는 헤더
+ * @brief Pet의 공격 계보와 효과 설정, 발사체 실행에 필요한 전투 데이터를 정의합니다.
  */
 
 #pragma once
@@ -9,7 +9,37 @@
 #include "GameplayTagContainer.h"
 #include "Data/DataTableRow/ItemDataRow.h"
 #include "Data/PetWeaponItemDataAsset.h"
+#include "Data/CombatDamageEvent.h"
+#include "Data/WeaponEffectTypes.h"
+#include "Templates/SharedPointer.h"
 #include "CombatTypes.generated.h"
+
+struct FRootAttackRuntimeState;
+class FWeaponEffectAssetLease;
+class FPetActiveSkillAssetLease;
+
+/** 발사 시점의 피해 문맥과 공격 계보를 보존합니다. 대상별 AttackId는 피격 요청에서 발급합니다. */
+struct BORNTOENDURE_API FCombatAttackSpec
+{
+	FCombatDamageContext DamageContext;
+	float DamageBeforeTargetModifiers = 0.f;
+	FGuid RootAttackId;
+
+	/** 전달체가 발사를 승인할 때 이 전달체의 식별자를 발급합니다. */
+	FGuid AttackInstanceId;
+	FGuid ProcAttackScopeId;
+	FGuid CascadeId;
+
+	// 발사 시 고정할 효과 소유자와 피격 단계별 바인딩
+	FSoftObjectPath EffectOwnerId;
+	TArray<FWeaponEffectBinding> OnHitEffects;
+	TArray<FWeaponEffectBinding> BeforeDamageEffects;
+	int32 EffectDepth = 0;
+
+	/** 공격 확정 시점의 적중 확률 보정과 스킬 에셋 참조입니다. */
+	bool bGuaranteeEligibleHitEffects = false;
+	TSharedPtr<const FPetActiveSkillAssetLease> ActiveSkillAssetLease;
+};
 
  /**
   * @brief 공격 정보를 담는 구조체
@@ -23,8 +53,11 @@ struct BORNTOENDURE_API FPetAttackInfo
 {
 	GENERATED_BODY()
 
-	// 최종 데미지, 크리티컬 여부, 크리티컬 배율
-	float FinalDamage = 0.f;
+	FCombatAttackSpec AttackSpec;
+	TSharedPtr<FRootAttackRuntimeState> RuntimeState;
+	TSharedPtr<const FWeaponEffectAssetLease> AssetLease;
+
+	// 치명타 결과
 	bool bIsCritical = false;
 	float CriticalMultiplier = 1.5f;
 

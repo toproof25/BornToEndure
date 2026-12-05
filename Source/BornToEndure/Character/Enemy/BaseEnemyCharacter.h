@@ -1,6 +1,6 @@
 ﻿/**
 * @file BaseEnemyCharacter.h
-* @brief 적 캐릭터의 기본 클래스
+* @brief 풀에서 활성화되는 적의 피격과 사망 보상 계약을 정의합니다.
 * 
 * - Poolable 인터페이스 기반 활성화/비활성화
 * - DataTable 기반 스탯 초기화
@@ -26,6 +26,7 @@ class UPrimitiveComponent;
 class UElementCombatComponent;
 class UEnemyDataAsset;
 struct FWaveDifficultyValues;
+struct FCombatStatusEffectSpec;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogBaseEnemyCharacter, Log, All);
 
@@ -64,6 +65,22 @@ public:
     ) override;
 
 
+	/** 초기화 성공 후에도 MarkEnemyCombatReady 전까지 피격·공격을 허용하지 않습니다. */
+	bool TryInitializeEnemy(const FEnemyDataRow& EnemyData, const FWaveDifficultyValues& DifficultyValues);
+	/** @return 데이터·활성 상태가 유효하여 충돌과 AI 시작을 허용했는지 여부입니다. */
+	bool MarkEnemyCombatReady();
+	bool IsCombatReady() const { return bEnemyActive && bCombatDataReady && !bDeathHandled && CurrentHealth > 0.f; }
+	uint32 GetActivationGeneration() const { return ActivationGeneration; }
+
+	/** 현재 세대에서 중복 또는 재진입 없이 새 공격 ID를 수신할 수 있는지 확인합니다. */
+	bool CanAcceptCombatHit(const FCombatTargetRef& Target, const FGuid& AttackId) const;
+
+	/** 무기에서 발동이 확정된 상태 정의를 전달합니다. */
+	bool TryApplyWeaponStatus(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context);
+
+	/** Data Asset의 상태 정의를 현재 활성 세대에 적용합니다. */
+	bool TryApplyStatusEffects(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context);
+
     void SetOwningSpawner(AActor* Spawner) { OwningSpawner = Spawner; }
 
     /**
@@ -89,7 +106,7 @@ public:
 
 	UBehaviorTree* GetEnemyBehaviorTree() {	return BehaviorTreeAsset; }
 
-	void SetHitInfo(const FPetAttackInfo& HitInfo) { CurrentHitInfo = HitInfo; }
+
 
 
 
@@ -107,13 +124,6 @@ protected:
 		const FHitResult& SweepResult
 	);
 
-	UFUNCTION()
-	void OnAttackEndOverlap(
-		UPrimitiveComponent* OverlappedComponent,
-		AActor* OtherActor,
-		UPrimitiveComponent* OtherComp,
-		int32 OtherBodyIndex
-	);
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stats")
     float MaxHealth = 100.f;
@@ -131,8 +141,25 @@ protected:
     FPrimaryAssetId HitEnemyNiagaraId;
 
 private:
+	UPROPERTY()
+	TObjectPtr<class UCombatStatusEffectComponent> StatusEffectComp = nullptr;
 
-	float ResolveDamage(float DamageAmount, const FPetAttackInfo& HitInfo);
+	/** 피해 공식과 별도로 상태이상 방어력 계산을 기록할 때 사용하는 값입니다. */
+	float BaseDefenseForStatusLog = 0.f;
+
+	void HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount);
+	void UpdateStunState();
+
+
+	float ResolveDamage(float DamageAmount, const FGameplayTag& ElementTag);
+
+	uint32 ActivationGeneration = 0;
+	bool bEnemyActive = false;
+	bool bCombatDataReady = false;
+	bool bEnemyDataInitialized = false;
+	bool bDeathHandled = false;
+	bool bDamageInProgress = false;
+	TSet<FGuid> AppliedAttackIds;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Enemy|Combat", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UElementCombatComponent> ElementCombatComp;
@@ -149,28 +176,22 @@ private:
 
     FTimerHandle AttackTimerHandle;
 	bool bCanAttack = true;
+	bool bStunned = false;
 	float AttackCooldown = 3.0f; 
-	TWeakObjectPtr<APlayerCharacter> TargetPlayerCharacter = nullptr;
 
-	FPetAttackInfo CurrentHitInfo;
+
 
 	TObjectPtr<UEnemyDataAsset> CurrentEnemyDataAsset = nullptr;
 
 	void DelegateBindng();
 	void DelegateUnbinding();
-	void HandleDeath();
+	/** 해당 활성화 세대의 사망을 확정하고 선택적인 피격 결과에 처치를 기록합니다. */
+	void HandleDeath(bool bGrantPetReward, FCombatHitResult* CapturedResult);
 
-    /**
-     * @brief 플레이어에게 공격을 수행하는 함수
-	 * @note 
-	 * - AttackRangeCollision의 OnComponentBeginOverlap 이벤트에서 호출되며, 공격 쿨타임이 끝나면 공격을 수행한다.
-	 * - 공격의 경우 ApplayDamage를 통해 플레이어에게 데미지 준다
-     */
-    void AttackPlayer();
+	/** 공격 범위 안의 유효한 Player·Pet 중 최근접 대상을 반환합니다. */
+	AActor* FindNearestAttackTarget() const;
+	void TryAttackNearestTarget();
 
-    /**
-	 * @brief 공격 상태를 초기화 하는 함수로 AttackPlayer()에서 공격 후 호출 AttackCooldown 시간 후에 bCanAttack을 true로 설정한다
-     */
     void ResetAttack();
 
 };

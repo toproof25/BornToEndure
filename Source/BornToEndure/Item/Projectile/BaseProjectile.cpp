@@ -1,4 +1,8 @@
-﻿#include "Item/Projectile/BaseProjectile.h"
+﻿/**
+ * @file BaseProjectile.cpp
+ * @brief 공격 문맥 준비 이후 발사하고 활성화별 명중과 반환을 한 번만 처리합니다.
+ */
+#include "Item/Projectile/BaseProjectile.h"
 #include "GameFramework/ProjectileMovementComponent.h"
 #include "Components/SphereComponent.h"
 #include "Engine/World.h"
@@ -11,6 +15,11 @@
 #include "UObject/PrimaryAssetId.h"
 #include "Component/PetCombatComponent.h"
 #include "Data/CombatTypes.h"
+#include "Combat/CombatHitResolver.h"
+#include "Character/Enemy/BaseEnemyCharacter.h"
+#include "Character/Pet/PetCompanionCharacter.h"
+#include "Character/Player/PlayerCharacter.h"
+#include "GameFramework/DamageType.h"
 
 DEFINE_LOG_CATEGORY(LogBaseProjectile);
 
@@ -58,6 +67,9 @@ ABaseProjectile::ABaseProjectile()
 	ProjectileMovementComp->bSweepCollision = true;
 	ProjectileMovementComp->ProjectileGravityScale = 0.f;
 
+	ProjectileMovementComp->SetAutoActivate(false);
+	NiagaraComp->SetAutoActivate(false);
+	AudioComp->SetAutoActivate(false);
 	ProjectileMovementComp->bShouldBounce = false;
 	ProjectileMovementComp->Bounciness = 0.0f;
 	ProjectileMovementComp->Friction = 0.0f;
@@ -65,7 +77,7 @@ ABaseProjectile::ABaseProjectile()
 
 	SphereComp->SetSimulatePhysics(false);
 	SphereComp->SetCollisionProfileName(TEXT("Projectile"));
-	SphereComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	SphereComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 }
 
 void ABaseProjectile::BeginPlay()
@@ -79,10 +91,8 @@ void ABaseProjectile::BeginPlay()
 	UEffectSubsystem* EffectSubsystem = world->GetSubsystem<UEffectSubsystem>();
 	check(EffectSubsystem);
 
-	if (ObjectPoolSubsystem)
-	{
-		TimerDelegate.BindUObject(ObjectPoolSubsystem, &UObjectPoolSubsystem::ReturnPoolActor, Cast<AActor>(this));
-	}
+	SetActorEnableCollision(false);
+	SphereComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
 	if (SphereComp)
 	{
@@ -105,6 +115,11 @@ void ABaseProjectile::BeginPlay()
 
 void ABaseProjectile::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	bProjectileActive = false;
+	bImpactHandled = true;
+	++ActivationGeneration;
+	TimerDelegate.Unbind();
+	ResetProjectileContext();
 	// 타이머 초기화
 	GetWorld()->GetTimerManager().ClearTimer(LifeSpanTimerHandle);
 
@@ -128,81 +143,85 @@ void ABaseProjectile::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void ABaseProjectile::ActivateActor_Implementation()
 {
+	if (++ActivationGeneration == 0)
+	{
+		++ActivationGeneration;
+	}
+	bProjectileActive = true;
+	bImpactHandled = true;
+	GetWorldTimerManager().ClearTimer(LifeSpanTimerHandle);
+	ResetProjectileContext();
 	SetActorHiddenInGame(false);
-	SetActorEnableCollision(true);
-
-	// ProjectileLifespan 시간 뒤 자동 반환 타이머
-	if (TimerDelegate.IsBound())
-	{
-		GetWorld()->GetTimerManager().SetTimer(
-			LifeSpanTimerHandle,
-			TimerDelegate,
-			ProjectileLifespan,
-			false
-		);
-	}
-
-	if (SphereComp)
-	{
-		SphereComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-	}
-	SpawnCollisionHandlingMethod = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding;
-
-
-	if (ProjectileMovementComp)
-	{
-		ProjectileMovementComp->StopMovementImmediately();
-		ProjectileMovementComp->SetUpdatedComponent(SphereComp);
-	}
-
-	if (NiagaraComp)
-	{
-		NiagaraComp->ResetSystem();
-		NiagaraComp->Activate();
-	}
-
-	if (AudioComp)
-	{
-		AudioComp->Play();
-	}
-
-	UE_LOG(LogBaseProjectile, Display, TEXT("ActivateProjectile: %s"), *GetName());
+	SetActorEnableCollision(false);
+	SphereComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	ProjectileMovementComp->StopMovementImmediately();
+	ProjectileMovementComp->Deactivate();
+	UE_LOG(LogBaseProjectile, Verbose, TEXT("[ABaseProjectile] [P03][ActivateActor] 발사 준비 대기 탄=%s 세대=%u"), *GetName(), ActivationGeneration);
 }
 
 void ABaseProjectile::DeactivateActor_Implementation()
 {
-	// 모습과 콜리젼 끄기
-	SetActorHiddenInGame(true);
+	bProjectileActive = false;
+	bImpactHandled = true;
+	if (++ActivationGeneration == 0)
+	{
+		++ActivationGeneration;
+	}
+	GetWorldTimerManager().ClearTimer(LifeSpanTimerHandle);
+	TimerDelegate.Unbind();
 	SetActorEnableCollision(false);
-
-	// 위치 초기화
+	SphereComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	ProjectileMovementComp->StopMovementImmediately();
+	ProjectileMovementComp->Deactivate();
+	NiagaraComp->Deactivate();
+	AudioComp->Stop();
+	ResetProjectileContext();
+	SetActorHiddenInGame(true);
 	SetActorLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
+	UE_LOG(LogBaseProjectile, Verbose, TEXT("[ABaseProjectile] [P03][DeactivateActor] 반환 완료 탄=%s 세대=%u"), *GetName(), ActivationGeneration);
+}
 
-	// 발사체 멈춤, Tick 비활성화
-	if (ProjectileMovementComp)
+void ABaseProjectile::AppendImpactEffectAssetIds(TArray<FPrimaryAssetId>& OutIds) const
+{
+	if (HitSoundId.IsValid())
 	{
-		ProjectileMovementComp->StopMovementImmediately();
-		ProjectileMovementComp->Deactivate();
+		OutIds.Emplace(FPrimaryAssetType(TEXT("SoundDataAsset")), HitSoundId.PrimaryAssetName);
 	}
-
-	// 충돌 끄기
-	if (SphereComp)
+	if (HitNiagaraId.IsValid())
 	{
-		SphereComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		OutIds.Emplace(FPrimaryAssetType(TEXT("NiagaraDataAsset")), HitNiagaraId.PrimaryAssetName);
 	}
+}
 
-	if (NiagaraComp)
+void ABaseProjectile::ResetProjectileContext()
+{
+	if (CurrentAttackInfo.AssetLease)
 	{
-		NiagaraComp->Deactivate();
+		UE_LOG(LogBaseProjectile, Verbose, TEXT("[ABaseProjectile] [P07][M01][C3] 탄 리소스 참조 정리 탄=%s 참조=%p"),
+			*GetName(), CurrentAttackInfo.AssetLease.Get());
 	}
+	CurrentAttackInfo = FPetAttackInfo();
+	ProjectileDamage = 0.f;
+	TargetActor = nullptr;
+	SetOwner(nullptr);
+	SetInstigator(nullptr);
+	SphereComp->ClearMoveIgnoreActors();
+	ProjectileMovementComp->HomingTargetComponent.Reset();
+	ProjectileMovementComp->bIsHomingProjectile = false;
+}
 
-	if (AudioComp)
+void ABaseProjectile::ReturnToPool(uint32 ExpectedGeneration)
+{
+	if (!bProjectileActive || ActivationGeneration != ExpectedGeneration || IsActorBeingDestroyed())
 	{
-		AudioComp->Stop();
+		return;
 	}
-
-	UE_LOG(LogBaseProjectile, Display, TEXT("ReturnProjectile: %s"), *GetName());
-
+	bImpactHandled = true;
+	GetWorldTimerManager().ClearTimer(LifeSpanTimerHandle);
+	if (UObjectPoolSubsystem* Pool = GetWorld()->GetSubsystem<UObjectPoolSubsystem>())
+	{
+		Pool->ReturnPoolActor(this);
+	}
 }
 
 void ABaseProjectile::Tick(float DeltaTime)
@@ -211,39 +230,63 @@ void ABaseProjectile::Tick(float DeltaTime)
 
 }
 
-void ABaseProjectile::OnProjectileHit(
-	UPrimitiveComponent* HitComp,
-	AActor* OtherActor,
-	UPrimitiveComponent* OtherComp,
-	FVector NormalImpulse,
-	const FHitResult& Hit
-)
+void ABaseProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* OtherActor, UPrimitiveComponent* OtherComp, FVector NormalImpulse, const FHitResult& Hit)
 {
-
-	UE_LOG(LogBaseProjectile, Display, TEXT("OnProjectileHit called. OtherActor: %s"), OtherActor ? *OtherActor->GetName() : TEXT("nullptr"));
-
-	// 부모 클래스에서 사용한 발사체를 풀로 반환
-	if ((OtherActor != nullptr) && (OtherActor != this) && (OtherComp != nullptr))
+	if (!bProjectileActive || bImpactHandled || !IsValid(OtherActor) || OtherActor == this || !OtherComp
+		|| OtherActor->IsA<APetCompanionCharacter>() || OtherActor->IsA<APlayerCharacter>()) { return; }
+	bImpactHandled = true;
+	const uint32 ImpactGeneration = ActivationGeneration;
+	const FVector ImpactLocation = GetActorLocation();
+	// 콜백 중 풀 반환에 대비한 스펙과 실행 상태 확보
+	const FCombatAttackSpec AttackSpec = MoveTemp(CurrentAttackInfo.AttackSpec);
+	const TSharedPtr<FRootAttackRuntimeState> RuntimeState = MoveTemp(CurrentAttackInfo.RuntimeState);
+	const TSharedPtr<const FWeaponEffectAssetLease> AssetLease = MoveTemp(CurrentAttackInfo.AssetLease);
+	if (AssetLease)
 	{
-		if (HitSoundId.IsValid())
+		UE_LOG(LogBaseProjectile, Verbose, TEXT("[ABaseProjectile] [P07][M01][C3] 명중 처리 리소스 보유 루트=%s 탄=%s 참조=%p"),
+			*AttackSpec.RootAttackId.ToString(), *GetName(), AssetLease.Get());
+	}
+	CurrentAttackInfo.AttackSpec.AttackInstanceId = AttackSpec.AttackInstanceId;
+	FCombatHitResult Result;
+
+	// 충돌 대상의 활성화 세대와 발사 시점 문맥 전달
+	if (ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(OtherActor))
+	{
+		const FCombatTargetRef& AimedTarget = AttackSpec.DamageContext.Target;
+		FCombatHitRequest Request;
+		Request.AssetLease = AssetLease;
+		Request.Target = AimedTarget.Actor.Get() == Enemy ? AimedTarget : FCombatTargetRef::Capture(Enemy);
+		Request.AttackId = FGuid::NewGuid();
+		Request.DamageTypeClass = DamageType.Get();
+		Request.DamageCauser = this;
+
+		// 범위 효과는 물리 충돌점을 우선 사용
+		const FVector EffectImpactPoint = Hit.bBlockingHit && !Hit.ImpactPoint.ContainsNaN()
+			? FVector(Hit.ImpactPoint) : ImpactLocation;
+		if (!EffectImpactPoint.ContainsNaN())
 		{
-			OnProjectileHitSound.ExecuteIfBound(HitSoundId.PrimaryAssetName, GetActorLocation());
-		}
-		if (HitNiagaraId.IsValid())
-		{
-			OnProjectileHitNiagara.ExecuteIfBound(HitNiagaraId.PrimaryAssetName, GetActorLocation());
+			Request.ImpactPoint = EffectImpactPoint;
 		}
 
-		// 타이머 초기화 후 반환
-		GetWorld()->GetTimerManager().ClearTimer(LifeSpanTimerHandle);
-		UWorld* world = GetWorld();
-		if (world == nullptr) return;
-		UObjectPoolSubsystem* ObjectPoolSubsystem = world->GetSubsystem<UObjectPoolSubsystem>();
-		if (ObjectPoolSubsystem)
-		{
-			ObjectPoolSubsystem->ReturnPoolActor(this);
-		}
+		Result = FCombatHitResolver::ResolveHit(Request, AttackSpec, RuntimeState.Get());
 	}
+
+	UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P07][M01] 탄 명중 결과 탄=%s 탄세대=%u 루트=%s 공격인스턴스=%s 타격=%s 대상=%s 대상세대=%u 유효명중=%d 적용=%.2f 처치=%d"),
+		*GetName(), ImpactGeneration, *AttackSpec.RootAttackId.ToString(), *AttackSpec.AttackInstanceId.ToString(),
+		*Result.AttackId.ToString(), *GetNameSafe(OtherActor), Result.Target.ActivationGeneration, Result.bAcceptedHit, Result.AppliedDamage, Result.bKilled);
+	if (IsActorBeingDestroyed() || !bProjectileActive || ActivationGeneration != ImpactGeneration)
+	{
+		return;
+	}
+	if (HitSoundId.IsValid())
+	{
+		OnProjectileHitSound.ExecuteIfBound(HitSoundId.PrimaryAssetName, ImpactLocation);
+	}
+	if (!IsActorBeingDestroyed() && bProjectileActive && ActivationGeneration == ImpactGeneration && HitNiagaraId.IsValid())
+	{
+		OnProjectileHitNiagara.ExecuteIfBound(HitNiagaraId.PrimaryAssetName, ImpactLocation);
+	}
+	ReturnToPool(ImpactGeneration);
 }
 
 void ABaseProjectile::SetHomingTarget(AActor* NewTarget)
@@ -258,17 +301,55 @@ void ABaseProjectile::SetHomingTarget(AActor* NewTarget)
 
 void ABaseProjectile::FireProjectile(const FProjectileData& ProjectileData, const FPetAttackInfo& AtkInfo, const FVector& Direction)
 {
-	CurrentAttackInfo = AtkInfo;
-
-	// 게임플레이 태그와 데미지를 보여준다
-	UE_LOG(LogBaseProjectile, Display, TEXT("FireProjectile called. ElementTag: %s, FinalDamage: %f"), *AtkInfo.ElementTag.ToString(), AtkInfo.FinalDamage);
-
-	if (ProjectileMovementComp)
-	{
-		//SetActorScale3D(FVector(ProjectileData.ProjectileSize));
-		ProjectileMovementComp->Velocity = Direction * ProjectileData.ProjectileSpeed;
-		ProjectileDamage = AtkInfo.FinalDamage;
-		ProjectileMovementComp->Activate(true);
-	}
+	TryFireProjectile(ProjectileData, AtkInfo, Direction);
 }
 
+bool ABaseProjectile::TryFireProjectile(const FProjectileData& ProjectileData, const FPetAttackInfo& AttackInfo, const FVector& Direction)
+{
+	const FCombatAttackSpec& AttackSpec = AttackInfo.AttackSpec;
+	const float Damage = AttackSpec.DamageBeforeTargetModifiers;
+	if (!bProjectileActive || !bImpactHandled || IsActorBeingDestroyed() || CurrentAttackInfo.AttackSpec.AttackInstanceId.IsValid()
+		|| !AttackSpec.RootAttackId.IsValid() || !AttackSpec.DamageContext.Target.IsCurrent() || !FMath::IsFinite(Damage) || Damage <= 0.f
+		|| Direction.ContainsNaN() || Direction.IsNearlyZero() || !FMath::IsFinite(ProjectileData.ProjectileSpeed) || ProjectileData.ProjectileSpeed <= 0.f
+		|| !FMath::IsFinite(ProjectileData.ProjectileSize) || ProjectileData.ProjectileSize <= 0.f
+		|| !FMath::IsFinite(ProjectileLifespan) || ProjectileLifespan <= 0.f)
+	{
+		UE_LOG(LogBaseProjectile, Warning, TEXT("[ABaseProjectile] [P07][M01] 발사 입력 거부 탄=%s 루트=%s"),
+			*GetName(), *AttackSpec.RootAttackId.ToString());
+		return false;
+	}
+	// 발사체별 공격 인스턴스 확정 및 콜백 전 로그 입력 보존
+	const FGuid RootAttackId = AttackSpec.RootAttackId;
+	const FGuid AttackInstanceId = FGuid::NewGuid();
+	const FGameplayTag Element = AttackInfo.ElementTag;
+	CurrentAttackInfo = AttackInfo;
+	CurrentAttackInfo.AttackSpec.AttackInstanceId = AttackInstanceId;
+	ProjectileDamage = Damage;
+	bImpactHandled = false;
+	const uint32 FireGeneration = ActivationGeneration;
+	ProjectileMovementComp->SetUpdatedComponent(SphereComp);
+	ProjectileMovementComp->Velocity = Direction.GetSafeNormal() * ProjectileData.ProjectileSpeed;
+	if (AActor* Source = AttackSpec.DamageContext.SourceActor.Get())
+	{
+		SphereComp->IgnoreActorWhenMoving(Source, true);
+		if (Source->GetOwner())
+		{
+			SphereComp->IgnoreActorWhenMoving(Source->GetOwner(), true);
+		}
+	}
+	TimerDelegate.BindUObject(this, &ABaseProjectile::ReturnToPool, FireGeneration);
+	GetWorldTimerManager().SetTimer(LifeSpanTimerHandle, TimerDelegate, ProjectileLifespan, false);
+	SetActorEnableCollision(true);
+	SphereComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	if (!bProjectileActive || ActivationGeneration != FireGeneration || bImpactHandled)
+	{
+		return true;
+	}
+	ProjectileMovementComp->Activate(true);
+	NiagaraComp->ResetSystem();
+	NiagaraComp->Activate();
+	AudioComp->Play();
+	UE_LOG(LogBaseProjectile, Display, TEXT("[ABaseProjectile] [P07][M01] 발사 완료 탄=%s 탄세대=%u 루트=%s 공격인스턴스=%s 속성=%s 피해=%.2f"),
+		*GetName(), FireGeneration, *RootAttackId.ToString(), *AttackInstanceId.ToString(), *Element.ToString(), Damage);
+	return true;
+}

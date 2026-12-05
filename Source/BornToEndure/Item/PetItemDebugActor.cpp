@@ -214,28 +214,43 @@ void APetItemDebugActor::GiveItem(EItemType Type, FName RowName)
 	}
 	else
 	{
-		const FWeaponItemDataRow* Row = Pool->GetWeaponItemDataRowByID(RowName);
-		// Explicit button action only; never load assets in the per-frame catalog.
-		UPetWeaponItemDataAsset* Asset = Row
-			? Cast<UPetWeaponItemDataAsset>(Row->WeaponItemDataAsset.LoadSynchronous()) : nullptr;
-		if (!IsValid(Asset))
-		{
-			LastResult = TEXT("지급 취소: 무기 에셋이 없거나 타입이 맞지 않습니다.");
-			return;
-		}
-		LoadedWeaponItems.AddUnique(Asset);
+		const TWeakObjectPtr<APetItemDebugActor> WeakThis(this);
+		const TWeakObjectPtr<UPetManagerComponent> WeakManager(Manager);
+		const TWeakObjectPtr<APetCompanionCharacter> WeakPet(Pet);
+		const FGuid RequestId = Pet->GetItemComponent()->RequestWeaponPreparation(RowName,
+			[WeakThis, WeakManager, WeakPet, RowName](FGuid Id, bool bPrepared)
+			{
+				APetItemDebugActor* Debug = WeakThis.Get();
+				UPetManagerComponent* ActiveManager = WeakManager.Get();
+				APetCompanionCharacter* Target = WeakPet.Get();
+				if (!Debug || Debug->IsActorBeingDestroyed() || !ActiveManager || !Target
+					|| Debug->SelectedPet.Get() != Target || Debug->ResolvePetManager() != ActiveManager)
+				{
+					if (Target && Target->GetItemComponent())
+					{
+						Target->GetItemComponent()->CancelWeaponPreparation(Id);
+					}
+					return;
+				}
+				Debug->bLastSucceeded = bPrepared && ActiveManager->TryGivePreparedWeaponToPet(Target, RowName, Id);
+				if (!Debug->bLastSucceeded && IsValid(Target) && Target->GetItemComponent())
+				{
+					Target->GetItemComponent()->CancelWeaponPreparation(Id);
+				}
+				Debug->LastResult = FString::Printf(TEXT("%s · %s"),
+					Debug->bLastSucceeded ? TEXT("지급 성공") : TEXT("지급 실패"), *RowName.ToString());
+			});
+		LastResult = RequestId.IsValid() ? TEXT("무기 리소스 준비 중") : TEXT("무기 지급 요청 거부");
+		return;
 	}
-	TWeakObjectPtr<UPetItemComponent> ItemComponent = Pet->GetItemComponent();
-	const int32 Before = ItemComponent->GetOwnedItems().Num();
 	const FString PetName = PetItemDebug::GetDisplayName(Pet);
 	FItemDataHandle Handle;
 	Handle.ItemType = Type;
 	// FindRow resolves table row keys, not the optional ItemID field.
 	Handle.ItemRowName = RowName;
-	Manager->GiveItemToPet(Pet, Handle);
-	bLastSucceeded = ItemComponent.IsValid() && ItemComponent->GetOwnedItems().Num() == Before + 1;
+	bLastSucceeded = Manager->TryGiveItemToPet(Pet, Handle);
 	LastResult = FString::Printf(TEXT("%s · %s → %s"),
-		bLastSucceeded ? TEXT("인스턴스 추가 확인") : TEXT("추가 미확인"), *RowName.ToString(), *PetName);
+		bLastSucceeded ? TEXT("지급 성공") : TEXT("지급 실패"), *RowName.ToString(), *PetName);
 }
 #endif
 

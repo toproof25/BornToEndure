@@ -63,7 +63,7 @@ public:
 	FOnLevelUp OnLevelUpDelegate;
 
 	/**
-	 * 차감 성공 또는 적 처치 보상 반영 후 변경된 골드 잔액을 전달합니다.
+	 * 차감 성공 또는 적 처치 보상·디버그 지급 반영 후 변경된 골드 잔액을 전달합니다.
 	 * @note 상점 HandleGoldChanged가 BindCurrency에서 구독합니다.
 	 * 재바인딩·Shutdown·NativeDestruct에서 구독을 해제합니다.
 	 */
@@ -73,11 +73,38 @@ public:
 	/**
 	 * 잔액을 검증하고 골드를 차감합니다.
 	 * @param Amount 차감할 골드. 0도 유효하며 음수는 거부합니다.
-	 * @return 음수 또는 잔액 부족이면 변경·방송 없이 false, 성공하면 변경된 잔액을 방송하고 true입니다.
+	 * @return 음수·잔액 부족·구매 반영 중이면 변경·방송 없이 false, 성공하면 변경된 잔액을 방송하고 true입니다.
 	 */
 	bool TrySpendGold(int32 Amount);
 
+	/**
+	 * 구매 중 차감을 예약하고 CommitPurchase 실패 시 예약 금액을 복구합니다.
+	 * @param Amount 0 이상의 비용. 잔액 부족·음수·구매 중 재진입은 콜백 없이 거부합니다.
+	 * @param CommitPurchase 동기 지급 콜백. false를 반환하면 아이템·판매 상태도 보존해야 합니다.
+	 * @return 지급 확정 성공 여부. 성공한 Gold 통지는 확정 후 방송합니다.
+	 * @note 콜백 중 발생한 별도 Gold 보상은 환불 시에도 보존합니다.
+	 */
+	bool TrySpendGoldForPurchase(int32 Amount, TFunctionRef<bool()> CommitPurchase);
+
+#if !UE_BUILD_SHIPPING
+	/** 양수 EXP를 지급하고 임계값 도달 시 최대 한 레벨을 올립니다. */
+	bool TryAddDebugExperience(float Amount);
+
+	/** 다음 레벨에 필요한 경험치를 채워 기존 레벨업 알림을 방송합니다. */
+	bool TryGrantDebugLevel();
+
+	/** 잔액 범위와 구매 진행 여부를 검증한 뒤 골드를 지급하고 통지합니다. */
+	bool TryAddDebugGold(int32 Amount);
+#endif
+
 private:
+	void ApplyLevelUpIfEligible();
+
+#if !UE_BUILD_SHIPPING
+	bool bDebugGrantInProgress = false;
+#endif
+	bool bGoldPurchaseInProgress = false;
+	bool bGoldNotificationPending = false;
 
 	int32 Level = 1;
 	float CurrentEXP = 0.f;;

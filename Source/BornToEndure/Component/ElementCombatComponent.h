@@ -32,7 +32,7 @@ public:
 	 * @brief 적이 가진 속성 저항력을 기본 데미지에 적용하여 반환하는 함수
 	 * @param BaseDamage 속성 저항력 적용 전 데미지
 	 * @param ElementTag 적용할 속성 태그
-	 * @return 속성 저항력이 적용된 데미지
+	 * @return 속성 저항력이 적용된 데미지. 비유한·0 이하 입력은 0이며, 빈·미지원 속성은 Normal입니다.
 	 */
 	float CalculateDamageWithElementResistance(float BaseDamage, const FGameplayTag& ElementTag) const;
 

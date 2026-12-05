@@ -25,13 +25,21 @@ void UItemPoolSubsystem::InitializeItemPoolSubsystem(UDataTable* ItemDataTable, 
 			StatDataTable = ItemDataTable;
 			break;
 		case 1:
-			// Weapon 아이템
-			ItemDataTable->GetAllRows<FItemDataRow>(
-				TEXT("UItemPoolSubsystem InitializeItemPoolSubsystemDebug: Actor LoadAllPetItemsAsync"), 
-				WeaponItemDataList
-			);
+		{
+			// 직접 조회용 테이블은 유지하고 일반 추첨 후보만 제한
 			WeaponDataTable = ItemDataTable;
+			WeaponItemDataList.Reset();
+			TArray<FWeaponItemDataRow*> WeaponRows;
+			ItemDataTable->GetAllRows<FWeaponItemDataRow>(TEXT("InitializeItemPoolSubsystem"), WeaponRows);
+			for (FWeaponItemDataRow* Row : WeaponRows)
+			{
+				if (Row && !Row->bDebugOnly)
+				{
+					WeaponItemDataList.Add(Row);
+				}
+			}
 			break;
+		}
 		default:
 			UE_LOG(LogItemPoolSubsystem, Error, TEXT("[UItemPoolSubsystem] InitializeItemPoolSubsystem: 잘못된 DataType 값 (%d) 전달됨"), DataType);
 			break;
@@ -118,79 +126,35 @@ const FPetDataRow* UItemPoolSubsystem::GetPetDataRowByID(const FName& PetID)
 
 const FItemDataRow* UItemPoolSubsystem::GetItemDataRowByID(const EItemType ItemType, const FName& ItemID)
 {
-	FItemDataRow* FoundRow = nullptr;
 	switch (ItemType)
 	{
-		case EItemType::Stat:
-		{
-			const FStatItemDataRow* StatRow =
-				StatDataTable->FindRow<FStatItemDataRow>(
-					ItemID,
-					TEXT("Apply Stat Item")
-				);
-
-			if (StatRow)
-			{
-				// StatRow->StatModifiers 사용 가능
-				// StatRow->SynergyTags 사용 가능
-				return StatRow;
-			}
-			break;
-		}
-
-		case EItemType::Weapon:
-		{
-			const FWeaponItemDataRow* WeaponRow =
-				WeaponDataTable->FindRow<FWeaponItemDataRow>(
-					ItemID,
-					TEXT("Apply Weapon Item")
-				);
-
-			if (WeaponRow)
-			{
-				// Weapon 전용 데이터 접근
-				return WeaponRow;
-			}
-			break;
-		}
+	case EItemType::Stat:
+		return GetStatItemDataRowByID(ItemID);
+	case EItemType::Weapon:
+		return GetWeaponItemDataRowByID(ItemID);
+	default:
+		return nullptr;
 	}
-	return nullptr;
 }
+
 
 
 const FStatItemDataRow* UItemPoolSubsystem::GetStatItemDataRowByID(const FName& ItemID)
 {
-	const FStatItemDataRow* StatRow =
-		StatDataTable->FindRow<FStatItemDataRow>(
-			ItemID,
-			TEXT("Apply Stat Item")
-		);
-
-	if (StatRow)
-	{
-		// StatRow->StatModifiers 사용 가능
-		// StatRow->SynergyTags 사용 가능
-		return StatRow;
-	}
-
-	return nullptr;
-}
-const FWeaponItemDataRow* UItemPoolSubsystem::GetWeaponItemDataRowByID(const FName& ItemID)
-{
-	if (!WeaponDataTable)
+	if (ItemID.IsNone() || !IsValid(StatDataTable) || !StatDataTable->GetRowStruct()
+		|| !StatDataTable->GetRowStruct()->IsChildOf(FStatItemDataRow::StaticStruct()))
 	{
 		return nullptr;
 	}
-	const FWeaponItemDataRow* WeaponRow =
-		WeaponDataTable->FindRow<FWeaponItemDataRow>(
-			ItemID,
-			TEXT("Apply Weapon Item")
-		);
+	return StatDataTable->FindRow<FStatItemDataRow>(ItemID, TEXT("GetStatItemDataRowByID"), false);
+}
 
-	if (WeaponRow)
+const FWeaponItemDataRow* UItemPoolSubsystem::GetWeaponItemDataRowByID(const FName& ItemID)
+{
+	if (ItemID.IsNone() || !IsValid(WeaponDataTable) || !WeaponDataTable->GetRowStruct()
+		|| !WeaponDataTable->GetRowStruct()->IsChildOf(FWeaponItemDataRow::StaticStruct()))
 	{
-		// Weapon 전용 데이터 접근
-		return WeaponRow;
+		return nullptr;
 	}
-	return nullptr;
+	return WeaponDataTable->FindRow<FWeaponItemDataRow>(ItemID, TEXT("GetWeaponItemDataRowByID"), false);
 }

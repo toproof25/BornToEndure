@@ -1,7 +1,12 @@
-﻿#pragma once
+﻿/**
+ * @file PetWeaponItemDataAsset.h
+ * @brief Pet 무기의 클래스와 외형 및 공격 속성을 설정하는 공통 데이터입니다.
+ */
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Data/PetItemDataAsset.h"
+#include "Data/WeaponEffectTypes.h"
 #include "UObject/PrimaryAssetId.h"
 
 #include "PetWeaponItemDataAsset.generated.h"
@@ -33,6 +38,18 @@ class BORNTOENDURE_API UPetWeaponItemDataAsset : public UPetItemDataAsset
 	GENERATED_BODY()
 
 public:
+	/** 빈 값은 Normal이며 시너지 태그와 독립적인 무기의 단일 공격 속성입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data", meta = (Categories = "Combat.Element"))
+	FGameplayTag AttackElement;
+
+	/** 적중 처리 중 지정된 트리거에서 평가할 효과 바인딩입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data|Effects")
+	TArray<FWeaponEffectBinding> OnHitEffects;
+
+	/** 장착, 공격 확정, 시너지 변경 시점의 바인딩입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WeaponItem Data|Effects")
+	TArray<FWeaponEffectBinding> EventEffects;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data")
 	TSubclassOf<ABaseWeapon> WeaponClass;
 
@@ -42,6 +59,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data")
 	FWeaponPrimaryAssetIds WeaponPrimaryAssetIds;
 
+
+#if WITH_EDITOR
+	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
 
 	virtual void ApplyToComponent(UPetItemComponent* ItemComp) const override;
 	virtual void RemoveFromComponent(UPetItemComponent* ItemComp, const FGuid& InstanceId) const override;
