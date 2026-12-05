@@ -224,5 +224,8 @@ public:
     // 디버그 및 UI용 Getter
     const TArray<FPetItemInstance>& GetOwnedItems() const { return OwnedItems; }
     const TArray<TObjectPtr<UPetSynergyDataAsset>>& GetActiveSynergies() const { return ActiveSynergies; }
+
+	/** 시너지 판정과 같은 정확 일치 기준으로 현재 보유 태그를 집계합니다. */
+	TMap<FGameplayTag, int32> GetSynergyTagCounts(bool bIncludeWeapon) const;
 	const TArray<FItemDataHandle> GetOwnedItemRowHandles() const;
 };

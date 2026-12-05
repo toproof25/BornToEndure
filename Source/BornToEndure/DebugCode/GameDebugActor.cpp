@@ -2,15 +2,19 @@
 
 /**
  * @file GameDebugActor.cpp
- * @brief 게임 진행과 플레이어·Pet 상태를 조작하고 Enemy 상태이상을 표시하는 ImGui 디버그 액터입니다.
+ * @brief 게임 종합 디버그를 렌더링하고 플레이어와 게임 진행 요청을 게임 API에 전달합니다.
  */
 
 #include "DebugCode/GameDebugActor.h"
 
 #if !UE_BUILD_SHIPPING
 #include "Character/Enemy/BaseEnemyCharacter.h"
+#include "Character/Pet/PetCompanionCharacter.h"
 #include "Character/Player/PlayerCharacter.h"
 #include "Component/CombatStatusEffectComponent.h"
+#include "Component/EnemyDetectorComponent.h"
+#include "Component/PetManagerComponent.h"
+#include "Component/PlayerExperienceComponent.h"
 #include "Component/PlayerHealthComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Core/BornToEndureGameModeBase.h"
@@ -20,6 +24,7 @@
 #include "GameFramework/PlayerController.h"
 #include "ImGuiModule.h"
 #include "Misc/Crc.h"
+#include "PlayerState/CombatPlayerState.h"
 #include "TimerManager.h"
 #include "imgui.h"
 #endif
@@ -67,6 +72,9 @@ void AGameDebugActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 #if !UE_BUILD_SHIPPING
 namespace
 {
+constexpr int32 DebugExperienceAmount = 1000;
+constexpr int32 DebugGoldAmount = 100;
+
 ImU32 GetEnemyStatusColor(FGameplayTag StatusTag)
 {
 	static const TMap<FName, ImU32> Colors = {
@@ -100,10 +108,10 @@ void AGameDebugActor::DrawDebugWindow()
 	EGameDebugAction RequestedAction = EGameDebugAction::None;
 	APlayerController* PlayerController = World->GetFirstPlayerController();
 	PetDebugComponent->SyncPets(PlayerController);
-	ImGui::SetNextWindowSize(ImVec2(530.0f, 370.0f), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSize(ImVec2(780.f, 540.f), ImGuiCond_FirstUseEver);
 	if (ImGui::Begin(TCHAR_TO_UTF8(*WindowTitle)))
 	{
-		if (ImGui::BeginTabBar("GameDebugTabs"))
+		if (ImGui::BeginTabBar("GameDebugTabs", ImGuiTabBarFlags_FittingPolicyScroll))
 		{
 			if (ImGui::BeginTabItem("게임 진행"))
 			{
@@ -118,11 +126,6 @@ void AGameDebugActor::DrawDebugWindow()
 			if (ImGui::BeginTabItem("Pet 관리"))
 			{
 				PetDebugComponent->DrawManagementTab();
-				ImGui::EndTabItem();
-			}
-			if (ImGui::BeginTabItem("Pet 액티브 스킬"))
-			{
-				PetDebugComponent->DrawActiveSkillsTab();
 				ImGui::EndTabItem();
 			}
 			if (ImGui::BeginTabItem("Enemy"))
@@ -269,55 +272,193 @@ AGameDebugActor::EGameDebugAction AGameDebugActor::DrawGameFlowTab(ABornToEndure
 
 AGameDebugActor::EGameDebugAction AGameDebugActor::DrawPlayerTab()
 {
-	APlayerController* Controller = GetWorld()->GetFirstPlayerController();
-	APlayerCharacter* Player = IsValid(Controller) ? Cast<APlayerCharacter>(Controller->GetPawn()) : nullptr;
-	UPlayerHealthComponent* Health = IsValid(Player) && !Player->IsActorBeingDestroyed()
-		? Player->GetPlayerHealthComp() : nullptr;
-	const bool bAvailable = IsValid(Health) && Health->HasBegunPlay() && Player->HasAuthority();
-
-	if (bAvailable)
+	const APlayerController* Controller = GetWorld()->GetFirstPlayerController();
+	const APlayerCharacter* Player = IsValid(Controller) && Controller->IsLocalController()
+		? Cast<APlayerCharacter>(Controller->GetPawn()) : nullptr;
+	if (!IsValid(Player) || Player->IsActorBeingDestroyed())
 	{
-		ImGui::Text("%s", TCHAR_TO_UTF8(*Player->GetName()));
-		const float MaxHealth = Health->GetMaxHealth();
-		const float CurrentHealth = Health->GetCurrentHealth();
-		const float Fraction = MaxHealth > 0.0f ? FMath::Clamp(CurrentHealth / MaxHealth, 0.0f, 1.0f) : 0.0f;
-		const FString Overlay = FString::Printf(TEXT("체력 %.0f / %.0f"), CurrentHealth, MaxHealth);
-		ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.3f, 0.9f, 0.4f, 1.0f));
-		ImGui::ProgressBar(Fraction, ImVec2(-1.0f, 22.0f), TCHAR_TO_UTF8(*Overlay));
+		ImGui::TextDisabled("로컬 플레이어 대기 중");
+		return EGameDebugAction::None;
+	}
+
+	// 현재 Pawn과 PlayerState의 조회 상태
+	const UPlayerHealthComponent* Health = Player->GetPlayerHealthComp();
+	const ACombatPlayerState* State = Player->GetPlayerState<ACombatPlayerState>();
+	const UPlayerExperienceComponent* Experience = IsValid(State) ? State->GetPlayerExperienceComponent() : nullptr;
+	const bool bHasHealth = IsValid(Health) && Health->HasBegunPlay();
+	const bool bHasExperience = IsValid(Experience) && Experience->HasBegunPlay();
+	const auto DrawProgress = [](const TCHAR* Label, float Current, float Maximum, const ImVec4& Color)
+	{
+		const float Fraction = Maximum > 0.f ? FMath::Clamp(Current / Maximum, 0.f, 1.f) : 0.f;
+		const FString Text = FString::Printf(TEXT("%s %.0f / %.0f"), Label, Current, Maximum);
+		ImGui::PushStyleColor(ImGuiCol_PlotHistogram, Color);
+		ImGui::ProgressBar(Fraction, ImVec2(-1.f, 22.f), TCHAR_TO_UTF8(*Text));
 		ImGui::PopStyleColor();
+	};
+
+	ImGui::TextUnformatted(TCHAR_TO_UTF8(*Player->GetName()));
+	if (bHasExperience)
+	{
+		ImGui::Text("레벨 %d    골드 %d", Experience->GetCurrentLevel(), Experience->GetCurrentGold());
 	}
 	else
 	{
-		ImGui::TextDisabled("조작 가능한 플레이어 없음 (서버 권한 필요)");
+		ImGui::TextDisabled("레벨·골드 확인 불가");
 	}
 
-	ImGui::Separator();
-	const bool bInvincible = bAvailable && Health->GetIsInvincible();
-	if (bAvailable)
+	if (bHasHealth)
 	{
-		ImGui::TextColored(bInvincible ? ImVec4(0.3f, 0.9f, 0.4f, 1.0f) : ImVec4(0.6f, 0.6f, 0.6f, 1.0f),
-			"● 무적: %s", bInvincible ? "켜짐" : "꺼짐");
+		DrawProgress(TEXT("체력"), Health->GetCurrentHealth(), Health->GetMaxHealth(), ImVec4(0.76f, 0.23f, 0.25f, 1.f));
 	}
 	else
 	{
-		ImGui::TextDisabled("무적: 확인 불가");
+		ImGui::TextDisabled("체력 확인 불가");
 	}
+	if (bHasExperience)
+	{
+		DrawProgress(TEXT("EXP"), Experience->GetCurrentEXP(), Experience->GetMaxExpForLevelUp(), ImVec4(0.23f, 0.53f, 0.32f, 1.f));
+	}
+	else
+	{
+		ImGui::TextDisabled("EXP 확인 불가");
+	}
+
+	// 무적과 성장 요청 예약
+	ImGui::SeparatorText("테스트 조작");
 	EGameDebugAction Action = EGameDebugAction::None;
-	ImGui::BeginDisabled(!bAvailable || bInvincible);
-	if (ImGui::Button("무적 켜기", ImVec2(125.0f, 0.0f)))
+	if (bHasHealth)
+	{
+		ImGui::Text("무적 %s", Health->GetIsInvincible() ? "켜짐" : "꺼짐");
+	}
+	else
+	{
+		ImGui::TextDisabled("무적 확인 불가");
+	}
+	const bool bCanEditHealth = bHasHealth && Player->HasAuthority();
+	ImGui::BeginDisabled(!bCanEditHealth || Health->GetIsInvincible());
+	if (ImGui::Button("무적 켜기"))
 	{
 		Action = EGameDebugAction::EnableInvincibility;
 	}
 	ImGui::EndDisabled();
 	ImGui::SameLine();
-	ImGui::BeginDisabled(!bAvailable || !bInvincible);
-	if (ImGui::Button("무적 끄기", ImVec2(125.0f, 0.0f)))
+	ImGui::BeginDisabled(!bCanEditHealth || !Health->GetIsInvincible());
+	if (ImGui::Button("무적 끄기"))
 	{
 		Action = EGameDebugAction::DisableInvincibility;
 	}
 	ImGui::EndDisabled();
-	ImGui::TextDisabled("최근 호출: %s", TCHAR_TO_UTF8(*LastActionMessage));
+
+	const bool bCanEditExperience = bHasExperience && State->HasAuthority() && Player->HasAuthority();
+	ImGui::BeginDisabled(!bCanEditExperience);
+	if (ImGui::Button("레벨업 +1"))
+	{
+		Action = EGameDebugAction::LevelUp;
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("EXP +1,000"))
+	{
+		Action = EGameDebugAction::AddExperience;
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("골드 +100"))
+	{
+		Action = EGameDebugAction::AddGold;
+	}
+	ImGui::EndDisabled();
+	if (!Player->HasAuthority())
+	{
+		ImGui::TextDisabled("조작에 서버 권한 필요");
+	}
+	if (!LastActionMessage.IsEmpty())
+	{
+		ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*LastActionMessage));
+	}
+
+	DrawNearbyEnemies(*Player);
+	DrawOwnedPets(*Player);
 	return Action;
+}
+
+void AGameDebugActor::DrawNearbyEnemies(const APlayerCharacter& Player) const
+{
+	if (!ImGui::CollapsingHeader("주변 적 감지", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		return;
+	}
+
+	const UEnemyDetectorComponent* Detector = Player.FindComponentByClass<UEnemyDetectorComponent>();
+	if (!IsValid(Detector))
+	{
+		ImGui::TextDisabled("적 감지 데이터 확인 불가");
+		return;
+	}
+
+	// 감지 캐시에서 현재 유효한 적만 집계
+	TMap<FString, int32> Counts;
+	int32 Total = 0;
+	for (const TWeakObjectPtr<ABaseEnemyCharacter>& Entry : Detector->GetCachedEnemies())
+	{
+		const ABaseEnemyCharacter* Enemy = Entry.Get();
+		if (IsValid(Enemy) && !Enemy->IsActorBeingDestroyed())
+		{
+			++Counts.FindOrAdd(Enemy->GetClass()->GetName());
+			++Total;
+		}
+	}
+
+	ImGui::Text("감지된 적 %d", Total);
+	Counts.KeySort(TLess<FString>());
+	if (Total > 0 && ImGui::BeginTable("DetectedEnemies", 2, ImGuiTableFlags_RowBg))
+	{
+		ImGui::TableSetupColumn("적 클래스");
+		ImGui::TableSetupColumn("수량");
+		ImGui::TableHeadersRow();
+		for (const auto& [ClassName, Count] : Counts)
+		{
+			ImGui::TableNextRow();
+			ImGui::TableSetColumnIndex(0);
+			ImGui::TextUnformatted(TCHAR_TO_UTF8(*ClassName));
+			ImGui::TableSetColumnIndex(1);
+			ImGui::Text("%d", Count);
+		}
+		ImGui::EndTable();
+	}
+}
+
+void AGameDebugActor::DrawOwnedPets(const APlayerCharacter& Player) const
+{
+	if (!ImGui::CollapsingHeader("소유 Pet", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		return;
+	}
+
+	const UPetManagerComponent* Manager = Player.GetPetManagerComp();
+	if (!IsValid(Manager))
+	{
+		ImGui::TextDisabled("소유 Pet 확인 불가");
+		return;
+	}
+
+	// 현재 소유 Pet 요약
+	int32 Total = 0;
+	for (const APetCompanionCharacter* Pet : Manager->GetPetList())
+	{
+		if (IsValid(Pet) && !Pet->IsActorBeingDestroyed())
+		{
+			++Total;
+		}
+	}
+	ImGui::Text("보유 %d", Total);
+	for (const APetCompanionCharacter* Pet : Manager->GetPetList())
+	{
+		if (IsValid(Pet) && !Pet->IsActorBeingDestroyed())
+		{
+			const FText Name = Pet->GetPetName();
+			const FString DisplayName = Name.IsEmpty() ? Pet->GetName() : Name.ToString();
+			ImGui::BulletText("%s · %s", TCHAR_TO_UTF8(*DisplayName), Pet->IsPetAlive() ? "생존" : "다운");
+		}
+	}
 }
 
 void AGameDebugActor::DrawGameStatus(ABornToEndureGameModeBase* GameMode)
@@ -398,21 +539,61 @@ void AGameDebugActor::ExecuteGameAction(EGameDebugAction Action)
 	{
 		return;
 	}
-	if (Action == EGameDebugAction::EnableInvincibility || Action == EGameDebugAction::DisableInvincibility)
+	const bool bChangeInvincibility = Action == EGameDebugAction::EnableInvincibility
+		|| Action == EGameDebugAction::DisableInvincibility;
+	if (bChangeInvincibility || Action == EGameDebugAction::LevelUp
+		|| Action == EGameDebugAction::AddExperience || Action == EGameDebugAction::AddGold)
 	{
-		APlayerController* Controller = World->GetFirstPlayerController();
-		APlayerCharacter* Player = IsValid(Controller) ? Cast<APlayerCharacter>(Controller->GetPawn()) : nullptr;
-		UPlayerHealthComponent* Health = IsValid(Player) && !Player->IsActorBeingDestroyed()
-			? Player->GetPlayerHealthComp() : nullptr;
-		if (IsValid(Health) && Health->HasBegunPlay() && Player->HasAuthority())
+		// 요청 시점의 로컬 대상과 권한 재검증
+		const APlayerController* Controller = World->GetFirstPlayerController();
+		APlayerCharacter* Player = IsValid(Controller) && Controller->IsLocalController()
+			? Cast<APlayerCharacter>(Controller->GetPawn()) : nullptr;
+		if (!IsValid(Player) || Player->IsActorBeingDestroyed() || !Player->HasAuthority())
 		{
-			const bool bEnable = Action == EGameDebugAction::EnableInvincibility;
-			Health->SetInvincible(bEnable);
-			LastActionMessage = bEnable ? TEXT("SetInvincible(true)") : TEXT("SetInvincible(false)");
+			LastActionMessage = TEXT("조작 가능한 로컬 플레이어 없음");
+			return;
 		}
-		else
+		if (bChangeInvincibility)
 		{
-			LastActionMessage = TEXT("실패 · 플레이어 없음");
+			UPlayerHealthComponent* Health = Player->GetPlayerHealthComp();
+			if (IsValid(Health) && Health->HasBegunPlay())
+			{
+				const bool bEnable = Action == EGameDebugAction::EnableInvincibility;
+				Health->SetInvincible(bEnable);
+				LastActionMessage = bEnable ? TEXT("무적 켜짐") : TEXT("무적 꺼짐");
+			}
+			else
+			{
+				LastActionMessage = TEXT("체력 컴포넌트 준비 대기 중");
+			}
+			return;
+		}
+
+		ACombatPlayerState* State = Player->GetPlayerState<ACombatPlayerState>();
+		UPlayerExperienceComponent* Experience = IsValid(State) && State->HasAuthority()
+			? State->GetPlayerExperienceComponent() : nullptr;
+		if (!IsValid(Experience) || !Experience->HasBegunPlay())
+		{
+			LastActionMessage = TEXT("성장 데이터 준비 대기 중");
+			return;
+		}
+
+		// 실제 지급 API의 결과 반영
+		switch (Action)
+		{
+		case EGameDebugAction::LevelUp:
+			LastActionMessage = Experience->TryGrantDebugLevel() ? TEXT("레벨업 반영") : TEXT("레벨업 요청 거부");
+			break;
+		case EGameDebugAction::AddExperience:
+			LastActionMessage = Experience->TryAddDebugExperience(DebugExperienceAmount)
+				? TEXT("EXP +1,000 반영") : TEXT("EXP 지급 요청 거부");
+			break;
+		case EGameDebugAction::AddGold:
+			LastActionMessage = Experience->TryAddDebugGold(DebugGoldAmount)
+				? TEXT("골드 +100 반영") : TEXT("골드 지급 요청 거부");
+			break;
+		default:
+			break;
 		}
 		return;
 	}

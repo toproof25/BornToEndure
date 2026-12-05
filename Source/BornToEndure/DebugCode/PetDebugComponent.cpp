@@ -1,6 +1,6 @@
 ﻿/**
  * @file PetDebugComponent.cpp
- * @brief PetManager의 현재 Pet을 ImGui에 표시하고 테스트 요청을 전투 API에 전달합니다.
+ * @brief Pet 관리와 월드 오버레이를 렌더링하고 테스트 요청을 전투·아이템 API에 전달합니다.
  */
 #include "DebugCode/PetDebugComponent.h"
 
@@ -15,39 +15,123 @@
 #include "Component/PetStatComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Data/PetSynergyDataAsset.h"
+#include "Data/PetWeaponItemDataAsset.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/DamageEvents.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Item/Weapon/BaseWeapon.h"
 #include "Stat/PetStatTypes.h"
+#include "Subsystem/ItemPoolSubsystem.h"
 #include "imgui.h"
 
 namespace
 {
-	static void DrawActiveSkillInfo(const FPetActiveSkillDebugInfo& Info)
+	void DrawActiveSkillInfo(const FPetActiveSkillDebugInfo& Info, bool bCompact)
 	{
-		const TCHAR* State = Info.bLoading ? TEXT("준비 중") : Info.bLoadFailed ? TEXT("로드 실패")
-			: Info.SkillId.IsNone() ? TEXT("미지정") : TEXT("준비");
-		ImGui::Text("스킬 %s · %s", TCHAR_TO_UTF8(*Info.SkillId.ToString()), TCHAR_TO_UTF8(State));
-		ImGui::Text("사거리 %.0f cm · 반경 %.0f cm · 쿨다운 %.1f / %.1f초",
-			Info.RangeCm, Info.RadiusCm, Info.CooldownRemaining, Info.CooldownSeconds);
+		const FString SkillName = Info.DisplayName.IsEmpty() ? Info.SkillId.ToString() : Info.DisplayName.ToString();
+		const char* State = "사용 대기";
+		ImVec4 Color(0.69f, 0.74f, 0.82f, 1.f);
+		if (Info.bLoading)
+		{
+			State = "로드 중";
+		}
+		else if (Info.bLoadFailed)
+		{
+			State = "로드 실패";
+			Color = ImVec4(1.f, 0.49f, 0.49f, 1.f);
+		}
+		else if (!Info.CastingSkillId.IsNone())
+		{
+			State = "시전 중";
+			Color = ImVec4(1.f, 0.85f, 0.43f, 1.f);
+		}
+		else if (Info.SkillId.IsNone())
+		{
+			State = "미지정";
+		}
+		else if (Info.CooldownRemaining > 0.f)
+		{
+			State = "쿨다운";
+		}
+		else if (Info.bCanUseAgainstCurrentTarget)
+		{
+			State = "사용 가능";
+			Color = ImVec4(0.43f, 0.89f, 0.55f, 1.f);
+		}
+
+		// 스킬 이름과 쿨다운 상태
+		ImGui::TextColored(Color, "%s · %s", Info.SkillId.IsNone() ? "액티브 스킬" : TCHAR_TO_UTF8(*SkillName), State);
+		if (bCompact)
+		{
+			if (Info.CooldownRemaining > 0.f)
+			{
+				ImGui::SameLine();
+				ImGui::TextColored(Color, "%.1f초", Info.CooldownRemaining);
+			}
+			return;
+		}
+
+		// 시전 조건과 활성 효과
+		ImGui::Text("쿨다운 %.1f / %.1f초", Info.CooldownRemaining, Info.CooldownSeconds);
+		ImGui::Text("시전 거리 %.0f cm · 효과 반경 %.0f cm", Info.RangeCm, Info.RadiusCm);
 		if (!Info.CastingSkillId.IsNone())
 		{
-			ImGui::Text("시전 중 %s · %.1f초", TCHAR_TO_UTF8(*Info.CastingSkillId.ToString()), Info.CastRemaining);
+			ImGui::TextColored(Color, "시전 %s · %.1f초", TCHAR_TO_UTF8(*Info.CastingSkillId.ToString()), Info.CastRemaining);
 		}
 		ImGui::Text("기본 %s · 교체 출처 %s", TCHAR_TO_UTF8(*Info.DefaultSkillId.ToString()), TCHAR_TO_UTF8(*Info.SourceId.ToString()));
 		if (Info.bHealingAreaActive)
 		{
 			ImGui::TextUnformatted("회복 장판 활성");
 		}
-		for (const auto& Effect : Info.TimedEffects)
+		for (const auto& [Effect, Remaining] : Info.TimedEffects)
 		{
-			ImGui::Text("버프 %s · %.1f초", TCHAR_TO_UTF8(*Effect.Key.ToString()), Effect.Value);
+			ImGui::Text("버프 %s · %.1f초", TCHAR_TO_UTF8(*Effect.ToString()), Remaining);
 		}
 		if (Info.bGuaranteesHitEffects)
 		{
 			ImGui::TextUnformatted("적중 효과 확률 보정 활성");
+		}
+	}
+
+	void DrawActiveSynergies(const UPetItemComponent& Items, bool bCompact)
+	{
+		// 활성 정의에 필요한 집계만 계산
+		const auto& Synergies = Items.GetActiveSynergies();
+		TOptional<TMap<FGameplayTag, int32>> StatCounts;
+		TOptional<TMap<FGameplayTag, int32>> EquippedCounts;
+		for (const UPetSynergyDataAsset* Synergy : Synergies)
+		{
+			if (!IsValid(Synergy))
+			{
+				continue;
+			}
+			auto& Counts = Synergy->bCountEquippedWeapon ? EquippedCounts : StatCounts;
+			if (!Counts.IsSet())
+			{
+				Counts.Emplace(Items.GetSynergyTagCounts(Synergy->bCountEquippedWeapon));
+			}
+
+			// 표시 순서를 유지하며 실제 수량과 활성 조건 표기
+			TArray<FGameplayTag> Tags;
+			Synergy->RequiredTagCounts.GetKeys(Tags);
+			Tags.Sort([](const FGameplayTag& A, const FGameplayTag& B)
+			{
+				return A.GetTagName().LexicalLess(B.GetTagName());
+			});
+			TArray<FString> Conditions;
+			for (const FGameplayTag& Tag : Tags)
+			{
+				const FString TagName = Tag.ToString();
+				const FString ShortName = TagName.RightChop(TagName.Find(TEXT("."), ESearchCase::CaseSensitive, ESearchDir::FromEnd) + 1);
+				const int32 Count = Counts.GetValue().FindRef(Tag);
+				Conditions.Add(bCompact ? FString::Printf(TEXT("%s*%d"), *ShortName, Count)
+					: FString::Printf(TEXT("%s %d / 필요 %d"), *TagName, Count, Synergy->RequiredTagCounts.FindRef(Tag)));
+			}
+			const FString Name = Synergy->SynergyName.IsEmpty() ? Synergy->GetName() : Synergy->SynergyName.ToString();
+			ImGui::TextColored(ImVec4(0.76f, 0.67f, 0.97f, 1.f), "%s (%s)", TCHAR_TO_UTF8(*Name),
+				TCHAR_TO_UTF8(*FString::Join(Conditions, TEXT(", "))));
 		}
 	}
 
@@ -56,7 +140,7 @@ namespace
 	const ImVec4 DownedColor(1.f, 0.43f, 0.43f, 1.f);
 	const ImVec4 DetailValueColor(0.55f, 0.85f, 1.f, 1.f);
 
-	const UPetManagerComponent* GetLocalPetManager(const APlayerController* Controller)
+	UPetManagerComponent* GetLocalPetManager(const APlayerController* Controller)
 	{
 		const APlayerCharacter* Player = IsValid(Controller) && Controller->IsLocalController()
 			? Cast<APlayerCharacter>(Controller->GetPawn()) : nullptr;
@@ -73,9 +157,11 @@ namespace
 		const UPetStatComponent* Stats = Pet.GetStatComponent();
 		const bool bAlive = Pet.GetLifeState() == EPetLifeState::Alive;
 		const ImVec4& StateColor = bAlive ? HealthColor : DownedColor;
-		ImGui::TextUnformatted(TCHAR_TO_UTF8(*Pet.GetPetName().ToString()));
+		const FText Name = Pet.GetPetName();
+		const FString DisplayName = Name.IsEmpty() ? Pet.GetName() : Name.ToString();
+		ImGui::TextUnformatted(TCHAR_TO_UTF8(*DisplayName));
 		ImGui::SameLine();
-		ImGui::TextColored(StateColor, "%s", bAlive ? "Alive" : "Downed");
+		ImGui::TextColored(StateColor, "%s", bAlive ? "생존" : "다운");
 		if (IsValid(Stats))
 		{
 			const float Current = Stats->GetCurrentHealth();
@@ -241,116 +327,253 @@ void UPetDebugComponent::SyncPets(APlayerController* PlayerController)
 	}
 }
 
+void UPetDebugComponent::SetAllOverlayOptions(FPetDisplayOptions& Options, bool bEnabled)
+{
+	Options.bShowOverlay = bEnabled;
+	Options.bShowDetails = bEnabled;
+	Options.bShowTargetLine = bEnabled;
+	Options.bShowAttackRange = bEnabled;
+	Options.bShowSkillRange = bEnabled;
+}
+
 void UPetDebugComponent::DrawManagementTab()
 {
-	const UPetManagerComponent* Manager = GetLocalPetManager(GetWorld()->GetFirstPlayerController());
+	const UWorld* World = GetWorld();
+	const UPetManagerComponent* Manager = World ? GetLocalPetManager(World->GetFirstPlayerController()) : nullptr;
 	if (!IsValid(Manager) || PetDisplayOptions.IsEmpty())
 	{
 		ImGui::TextDisabled("표시할 Pet 없음");
 		return;
 	}
 
-	// 전체 표시 설정 및 개별 Pet 선택
-	const bool bShowAll = ImGui::Button("오버레이 전체 켜기");
+	DrawPetBulkControls(*Manager);
+	if (ImGui::BeginTabBar("PetManagementTabs", ImGuiTabBarFlags_FittingPolicyScroll))
+	{
+		if (ImGui::BeginTabItem("Pet 목록"))
+		{
+			DrawPetList(*Manager);
+			ImGui::EndTabItem();
+		}
+		if (ImGui::BeginTabItem("Pet 액티브 스킬"))
+		{
+			DrawActiveSkillsTab(*Manager);
+			ImGui::EndTabItem();
+		}
+		ImGui::EndTabBar();
+	}
+}
+
+void UPetDebugComponent::DrawPetBulkControls(const UPetManagerComponent& Manager)
+{
+	// 모든 Pet의 표시 설정
+	ImGui::SeparatorText("전체 Pet 표시");
+	const bool bEnableAll = ImGui::Button("오버레이 전체 켜기");
 	ImGui::SameLine();
-	const bool bHideAll = ImGui::Button("오버레이 전체 끄기");
-	if (bShowAll || bHideAll)
+	const bool bDisableAll = ImGui::Button("오버레이 전체 끄기");
+	const bool bEnableAttackRange = ImGui::Button("공격 범위 전체 켜기");
+	ImGui::SameLine();
+	const bool bDisableAttackRange = ImGui::Button("공격 범위 전체 끄기");
+	if (bEnableAll || bDisableAll || bEnableAttackRange || bDisableAttackRange)
 	{
 		for (auto& Entry : PetDisplayOptions)
 		{
-			Entry.Value.bShowOverlay = bShowAll;
+			if (bEnableAll || bDisableAll)
+			{
+				SetAllOverlayOptions(Entry.Value, bEnableAll);
+			}
+			if (bEnableAttackRange || bDisableAttackRange)
+			{
+				Entry.Value.bShowAttackRange = bEnableAttackRange;
+			}
 		}
 	}
 
-	ImGui::Spacing();
-	if (!ImGui::BeginTable("PetManagement", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp))
+	// 권한이 있는 생존 Pet의 일괄 테스트 조작
+	ImGui::SeparatorText("전체 Pet 테스트 조작");
+	const bool bCanChange = Manager.GetPetList().ContainsByPredicate([](const APetCompanionCharacter* Pet)
 	{
-		return;
+		return IsManagedPetValid(Pet) && Pet->HasAuthority() && Pet->IsPetReady() && Pet->IsPetAlive();
+	});
+	ImGui::BeginDisabled(!bCanChange);
+	if (ImGui::Button("무적 전체 켜기"))
+	{
+		PendingPetAction = { {}, FPendingPetAction::EAction::SetInvincibility, 0.f, true, true };
 	}
-	ImGui::TableSetupColumn("Pet 목록 / 오버레이", ImGuiTableColumnFlags_WidthStretch, 0.38f);
-	ImGui::TableSetupColumn("선택 상세", ImGuiTableColumnFlags_WidthStretch, 0.62f);
-	ImGui::TableHeadersRow();
-	ImGui::TableNextRow();
-	ImGui::TableSetColumnIndex(0);
-
-	const APetCompanionCharacter* SelectedPet = nullptr;
-	for (const APetCompanionCharacter* Pet : Manager->GetPetList())
+	ImGui::SameLine();
+	if (ImGui::Button("무적 전체 끄기"))
 	{
-		if (!IsManagedPetValid(Pet))
-		{
-			continue;
-		}
-
-		const FGuid PetId = Pet->GetPetInstanceId();
-		FPetDisplayOptions& Options = PetDisplayOptions.FindChecked(PetId);
-		const FString Label = Pet->GetPetName().ToString() + TEXT("###") + PetId.ToString();
-		ImGui::PushID(TCHAR_TO_UTF8(*PetId.ToString()));
-		ImGui::Checkbox("##Overlay", &Options.bShowOverlay);
-		if (ImGui::IsItemHovered())
-		{
-			ImGui::SetTooltip("오버레이 표시");
-		}
-		ImGui::SameLine();
-		const FColor Color = Options.DebugColor;
-		ImGui::ColorButton("##PetColor", ImVec4(Color.R / 255.f, Color.G / 255.f, Color.B / 255.f, 1.f),
-			ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, ImVec2(ImGui::GetFontSize(), ImGui::GetFontSize()));
-		ImGui::SameLine();
-		if (ImGui::Selectable(TCHAR_TO_UTF8(*Label), SelectedPetId == PetId))
-		{
-			SelectedPetId = PetId;
-		}
-		ImGui::PopID();
-		if (SelectedPetId == PetId)
-		{
-			SelectedPet = Pet;
-		}
-	}
-	ImGui::TableSetColumnIndex(1);
-	if (!SelectedPet)
-	{
-		ImGui::TextDisabled("목록에서 Pet을 선택하세요");
-		ImGui::EndTable();
-		return;
+		PendingPetAction = { {}, FPendingPetAction::EAction::SetInvincibility, 0.f, false, true };
 	}
 
-	DrawPetSummary(*SelectedPet);
-	ImGui::Spacing();
-	ImGui::SeparatorText("표시 설정");
-	const FGuid PetId = SelectedPet->GetPetInstanceId();
-	FPetDisplayOptions& Options = PetDisplayOptions.FindChecked(PetId);
-	ImGui::Checkbox("상세 오버레이", &Options.bShowDetails);
-	ImGui::Checkbox("타깃 선", &Options.bShowTargetLine);
-	ImGui::Checkbox("공격 범위 표시", &Options.bShowAttackRange);
-
-	// 선택 Pet의 테스트 요청 예약
-	ImGui::Spacing();
-	ImGui::SeparatorText("테스트 조작");
-	ImGui::BeginDisabled(!SelectedPet->HasAuthority() || !SelectedPet->IsPetReady() || !SelectedPet->IsPetAlive());
-	bool bInvincible = !SelectedPet->CanBeDamaged();
-	if (ImGui::Checkbox("무적", &bInvincible))
+	ImGui::SetNextItemWidth(105.f);
+	ImGui::InputInt("HP 양", &BulkHealthAmount, 0);
+	ImGui::SameLine();
+	ImGui::BeginDisabled(BulkHealthAmount <= 0);
+	if (ImGui::Button("전체 회복"))
 	{
-		PendingPetAction = { PetId, FPendingPetAction::EAction::SetInvincibility, 0.f, bInvincible };
+		PendingPetAction = { {}, FPendingPetAction::EAction::Heal, static_cast<float>(BulkHealthAmount), false, true };
 	}
-	for (const int32 Amount : { 10, 50 })
+	ImGui::SameLine();
+	if (ImGui::Button("전체 피해"))
 	{
-		const FString DamageLabel = FString::Printf(TEXT("피해 %d"), Amount);
-		const FString HealLabel = FString::Printf(TEXT("회복 %d"), Amount);
-		ImGui::BeginDisabled(bInvincible);
-		if (ImGui::Button(TCHAR_TO_UTF8(*DamageLabel)))
-		{
-			PendingPetAction = { PetId, FPendingPetAction::EAction::Damage, static_cast<float>(Amount) };
-		}
-		ImGui::EndDisabled();
-		ImGui::SameLine();
-		if (ImGui::Button(TCHAR_TO_UTF8(*HealLabel)))
-		{
-			PendingPetAction = { PetId, FPendingPetAction::EAction::Heal, static_cast<float>(Amount) };
-		}
+		PendingPetAction = { {}, FPendingPetAction::EAction::Damage, static_cast<float>(BulkHealthAmount), false, true };
 	}
 	ImGui::EndDisabled();
+	ImGui::EndDisabled();
 
-	DrawPetDetails(*SelectedPet);
-	ImGui::EndTable();
+	if (!LastPetActionMessage.IsEmpty())
+	{
+		ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*LastPetActionMessage));
+	}
+}
+
+void UPetDebugComponent::DrawPetList(const UPetManagerComponent& Manager)
+{
+	const float AvailableWidth = ImGui::GetContentRegionAvail().x;
+	const bool bSideBySide = AvailableWidth >= 690.f;
+	const ImVec2 Size(bSideBySide ? AvailableWidth * 0.42f : 0.f, bSideBySide ? 0.f : 142.f);
+
+	// 현재 Pet 목록과 개별 오버레이 조작
+	if (ImGui::BeginChild("PetList", Size, ImGuiChildFlags_Borders))
+	{
+		if (ImGui::BeginTable("PetRows", 2, ImGuiTableFlags_RowBg))
+		{
+			ImGui::TableSetupColumn("Pet");
+			ImGui::TableSetupColumn("모든 오버레이", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 8.f);
+			ImGui::TableHeadersRow();
+			for (const APetCompanionCharacter* Pet : Manager.GetPetList())
+			{
+				if (!IsManagedPetValid(Pet))
+				{
+					continue;
+				}
+				const FGuid PetId = Pet->GetPetInstanceId();
+				FPetDisplayOptions* Options = PetDisplayOptions.Find(PetId);
+				if (!Options)
+				{
+					continue;
+				}
+
+				ImGui::PushID(TCHAR_TO_UTF8(*PetId.ToString()));
+				ImGui::TableNextRow();
+				ImGui::TableSetColumnIndex(0);
+				const FText Name = Pet->GetPetName();
+				const FString DisplayName = Name.IsEmpty() ? Pet->GetName() : Name.ToString();
+				const FString Label = FString::Printf(TEXT("%s%s###Pet"), *DisplayName, Pet->IsPetAlive() ? TEXT("") : TEXT(" · 다운"));
+				if (ImGui::Selectable(TCHAR_TO_UTF8(*Label), SelectedPetId == PetId))
+				{
+					SelectedPetId = PetId;
+				}
+				ImGui::TableSetColumnIndex(1);
+				const bool bAllEnabled = Options->bShowOverlay && Options->bShowDetails && Options->bShowTargetLine
+					&& Options->bShowAttackRange && Options->bShowSkillRange;
+				const bool bAnyEnabled = Options->bShowOverlay || Options->bShowDetails || Options->bShowTargetLine
+					|| Options->bShowAttackRange || Options->bShowSkillRange;
+				const char* Toggle = bAllEnabled ? "모두 끄기" : bAnyEnabled ? "혼합 · 모두 켜기" : "모두 켜기";
+				if (ImGui::SmallButton(Toggle))
+				{
+					SetAllOverlayOptions(*Options, !bAllEnabled);
+				}
+				ImGui::PopID();
+			}
+			ImGui::EndTable();
+		}
+	}
+	ImGui::EndChild();
+
+	// 목록과 독립적으로 스크롤하는 선택 상세
+	if (bSideBySide)
+	{
+		ImGui::SameLine();
+	}
+	if (ImGui::BeginChild("SelectedPet", ImVec2(0.f, 0.f), ImGuiChildFlags_Borders))
+	{
+		const auto* Entry = Manager.GetPetList().FindByPredicate([this](const APetCompanionCharacter* Pet)
+		{
+			return IsManagedPetValid(Pet) && Pet->GetPetInstanceId() == SelectedPetId;
+		});
+		if (Entry)
+		{
+			DrawSelectedPet(**Entry);
+		}
+		else
+		{
+			ImGui::TextDisabled("목록에서 Pet을 선택하세요");
+		}
+	}
+	ImGui::EndChild();
+}
+
+void UPetDebugComponent::DrawSelectedPet(const APetCompanionCharacter& Pet)
+{
+	DrawPetSummary(Pet);
+	if (!ImGui::BeginTabBar("SelectedPetTabs", ImGuiTabBarFlags_FittingPolicyScroll))
+	{
+		return;
+	}
+
+	if (ImGui::BeginTabItem("오버레이·조작"))
+	{
+		const FGuid PetId = Pet.GetPetInstanceId();
+		if (FPetDisplayOptions* Options = PetDisplayOptions.Find(PetId))
+		{
+			ImGui::Checkbox("기본 오버레이", &Options->bShowOverlay);
+			ImGui::Checkbox("상세 오버레이", &Options->bShowDetails);
+			ImGui::Checkbox("타깃 선", &Options->bShowTargetLine);
+			ImGui::Checkbox("공격 범위", &Options->bShowAttackRange);
+			ImGui::Checkbox("스킬 범위", &Options->bShowSkillRange);
+		}
+
+		// 선택 Pet의 테스트 요청 예약
+		ImGui::SeparatorText("개별 테스트 조작");
+		ImGui::BeginDisabled(!Pet.HasAuthority() || !Pet.IsPetReady() || !Pet.IsPetAlive());
+		bool bInvincible = !Pet.CanBeDamaged();
+		if (ImGui::Checkbox("무적", &bInvincible))
+		{
+			PendingPetAction = { PetId, FPendingPetAction::EAction::SetInvincibility, 0.f, bInvincible };
+		}
+		for (const int32 Amount : { 10, 50 })
+		{
+			const FString DamageLabel = FString::Printf(TEXT("피해 %d"), Amount);
+			const FString HealLabel = FString::Printf(TEXT("회복 %d"), Amount);
+			ImGui::BeginDisabled(bInvincible);
+			if (ImGui::Button(TCHAR_TO_UTF8(*DamageLabel)))
+			{
+				PendingPetAction = { PetId, FPendingPetAction::EAction::Damage, static_cast<float>(Amount) };
+			}
+			ImGui::EndDisabled();
+			ImGui::SameLine();
+			if (ImGui::Button(TCHAR_TO_UTF8(*HealLabel)))
+			{
+				PendingPetAction = { PetId, FPendingPetAction::EAction::Heal, static_cast<float>(Amount) };
+			}
+		}
+		ImGui::EndDisabled();
+		ImGui::EndTabItem();
+	}
+	if (ImGui::BeginTabItem("스탯·전투"))
+	{
+		DrawPetDetails(Pet, false);
+		ImGui::EndTabItem();
+	}
+	if (ImGui::BeginTabItem("액티브 스킬"))
+	{
+		if (const UPetCombatComponent* Combat = Pet.GetCombatComponent(); IsValid(Combat))
+		{
+			DrawActiveSkillInfo(Combat->GetActiveSkillDebugInfo(), false);
+		}
+		else
+		{
+			ImGui::TextDisabled("스킬 데이터 확인 불가");
+		}
+		ImGui::EndTabItem();
+	}
+	if (ImGui::BeginTabItem("아이템"))
+	{
+		DrawPetInventory(Pet, true);
+		ImGui::EndTabItem();
+	}
+	ImGui::EndTabBar();
 }
 
 void UPetDebugComponent::DrawPetOverlays(APlayerController* PlayerController)
@@ -373,7 +596,7 @@ void UPetDebugComponent::DrawPetOverlays(APlayerController* PlayerController)
 	{
 		const FPetDisplayOptions* Options = IsManagedPetValid(Pet)
 			? PetDisplayOptions.Find(Pet->GetPetInstanceId()) : nullptr;
-		if (!Options || !Options->bShowOverlay)
+		if (!Options || (!Options->bShowOverlay && !Options->bShowDetails))
 		{
 			continue;
 		}
@@ -397,42 +620,64 @@ void UPetDebugComponent::DrawPetOverlays(APlayerController* PlayerController)
 			| ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
 		if (ImGui::Begin(TCHAR_TO_UTF8(*WindowId), nullptr, Flags))
 		{
-			DrawPetSummary(*Pet);
+			if (Options->bShowOverlay)
+			{
+				DrawPetSummary(*Pet);
+				if (const UPetCombatComponent* Combat = Pet->GetCombatComponent(); IsValid(Combat))
+				{
+					DrawActiveSkillInfo(Combat->GetActiveSkillDebugInfo(), true);
+				}
+				if (const UPetItemComponent* Items = Pet->GetItemComponent(); IsValid(Items))
+				{
+					DrawActiveSynergies(*Items, true);
+				}
+			}
 			if (Options->bShowDetails)
 			{
-				DrawPetDetails(*Pet);
+				if (!Options->bShowOverlay)
+				{
+					DrawPetSummary(*Pet);
+				}
+				DrawPetDetails(*Pet, true);
+				ImGui::SeparatorText("아이템");
+				DrawPetInventory(*Pet, false);
 			}
 		}
 		ImGui::End();
 	}
 }
 
-void UPetDebugComponent::DrawActiveSkillsTab()
+void UPetDebugComponent::DrawActiveSkillsTab(const UPetManagerComponent& Manager)
 {
-	const UWorld* World = GetWorld();
-	const UPetManagerComponent* Manager = World ? GetLocalPetManager(World->GetFirstPlayerController()) : nullptr;
-	if (!Manager)
+	for (const APetCompanionCharacter* Pet : Manager.GetPetList())
 	{
-		return;
-	}
-	for (const APetCompanionCharacter* Pet : Manager->GetPetList())
-	{
-		const UPetCombatComponent* Combat = IsManagedPetValid(Pet) ? Pet->GetCombatComponent() : nullptr;
-		if (Combat)
+		if (!IsManagedPetValid(Pet))
 		{
-			ImGui::SeparatorText(TCHAR_TO_UTF8(*Pet->GetName()));
-			DrawActiveSkillInfo(Combat->GetActiveSkillDebugInfo());
+			continue;
+		}
+
+		const FText Name = Pet->GetPetName();
+		const FString DisplayName = Name.IsEmpty() ? Pet->GetName() : Name.ToString();
+		ImGui::SeparatorText(TCHAR_TO_UTF8(*DisplayName));
+		if (const UPetCombatComponent* Combat = Pet->GetCombatComponent(); IsValid(Combat))
+		{
+			DrawActiveSkillInfo(Combat->GetActiveSkillDebugInfo(), false);
+		}
+		else
+		{
+			ImGui::TextDisabled("스킬 데이터 확인 불가");
 		}
 	}
 }
 
-void UPetDebugComponent::DrawPetDetails(const APetCompanionCharacter& Pet) const
+void UPetDebugComponent::DrawPetDetails(const APetCompanionCharacter& Pet, bool bWorldOverlay) const
 {
 	const AAIController* AI = Cast<AAIController>(Pet.GetController());
-	const UBrainComponent* Brain = AI ? AI->GetBrainComponent() : nullptr;
+	const UBrainComponent* Brain = IsValid(AI) ? AI->GetBrainComponent() : nullptr;
 	const UPetCombatComponent* Combat = Pet.GetCombatComponent();
-	const AActor* Target = Combat ? Combat->GetCurrentTarget() : nullptr;
-	const ABaseWeapon* Weapon = Combat ? Combat->DefaultWeaponClassTest.Get() : nullptr;
+	const AActor* Target = IsValid(Combat) ? Combat->GetCurrentTarget() : nullptr;
+	const ABaseWeapon* Weapon = IsValid(Combat) ? Combat->DefaultWeaponClassTest.Get() : nullptr;
+	const bool bHasWeapon = IsValid(Weapon) && !Weapon->IsActorBeingDestroyed();
 	const auto DrawDetail = [](const char* Label, const FString& Value)
 	{
 		ImGui::TextColored(LabelColor, "%s", Label);
@@ -442,58 +687,143 @@ void UPetDebugComponent::DrawPetDetails(const APetCompanionCharacter& Pet) const
 		ImGui::PopStyleColor();
 	};
 
-	// 전투 상태와 최종 스탯 구획
-	ImGui::Spacing();
+	// 전투 상태와 최종 스탯
 	ImGui::SeparatorText("전투 상태");
 	DrawDetail("AI", FString::Printf(TEXT("%s (%s)"), *GetNameSafe(AI),
-		Brain && Brain->IsRunning() ? TEXT("실행 중") : TEXT("정지")));
+		IsValid(Brain) && Brain->IsRunning() ? TEXT("실행 중") : TEXT("정지")));
 	DrawDetail("소유자", GetNameSafe(Pet.GetOwner()));
-	DrawDetail("타깃", GetNameSafe(Target));
+	DrawDetail("타깃", IsValid(Target) && !Target->IsActorBeingDestroyed() ? Target->GetName() : FString(TEXT("없음")));
 	DrawDetail("공격 범위", FString::Printf(TEXT("%.1f cm"), Pet.GetAttackRange()));
-	DrawPetStats(Pet.GetFinalStats());
-	if (Combat)
+	const UPetStatComponent* Stats = Pet.GetStatComponent();
+	if (IsValid(Stats))
 	{
-		ImGui::SeparatorText("액티브 스킬");
-		DrawActiveSkillInfo(Combat->GetActiveSkillDebugInfo());
+		DrawPetStats(Stats->GetFinalStats());
+		ImGui::SeparatorText("적용 스탯 Modifier");
+		for (const FStatModifier& Modifier : Stats->GetStatModifiers())
+		{
+			const FString Operation = StaticEnum<EStatModifierType>()->GetDisplayNameTextByValue(static_cast<int64>(Modifier.ModType)).ToString();
+			ImGui::Text("%s · %s %+.3f", GetPetStatLabel(Modifier.StatType), TCHAR_TO_UTF8(*Operation), Modifier.Value);
+		}
+		if (Stats->GetStatModifiers().IsEmpty())
+		{
+			ImGui::TextDisabled("적용 중인 Modifier 없음");
+		}
 	}
 
-	ImGui::Spacing();
-	ImGui::SeparatorText("무기 및 시너지");
-	DrawDetail("장착 무기", GetNameSafe(Weapon ? Weapon->GetClass() : nullptr));
-	DrawDetail("공격 속성", Weapon ? Weapon->GetAttackElement().ToString() : FString(TEXT("-")));
-
-	if (const UPetItemComponent* Items = Pet.GetItemComponent())
+	if (bWorldOverlay && IsValid(Combat))
 	{
-		ImGui::Spacing();
-		ImGui::TextColored(LabelColor, "보유 무기");
-		ImGui::PushStyleColor(ImGuiCol_Text, DetailValueColor);
-		for (const FPetItemInstance& Item : Items->GetOwnedItems())
-		{
-			if (Item.ItemDataHandle.ItemType == EItemType::Weapon)
-			{
-				ImGui::BulletText("%s", TCHAR_TO_UTF8(*Item.ItemDataHandle.ItemRowName.ToString()));
-			}
-		}
-		ImGui::PopStyleColor();
+		ImGui::SeparatorText("액티브 스킬");
+		DrawActiveSkillInfo(Combat->GetActiveSkillDebugInfo(), false);
+	}
 
-		ImGui::Spacing();
-		ImGui::TextColored(LabelColor, "활성 시너지 (%d)", Items->GetActiveSynergies().Num());
-		ImGui::PushStyleColor(ImGuiCol_Text, DetailValueColor);
-		for (const UPetSynergyDataAsset* Synergy : Items->GetActiveSynergies())
+	// 전투 컴포넌트가 현재 참조하는 무기와 활성 시너지
+	ImGui::SeparatorText("무기 및 시너지");
+	DrawDetail("장착 무기", bHasWeapon ? Weapon->GetName() : FString(TEXT("없음")));
+	if (bHasWeapon)
+	{
+		DrawDetail("무기 클래스", GetNameSafe(Weapon->GetClass()));
+		DrawDetail("공격 속성", Weapon->GetAttackElement().ToString());
+		DrawDetail("부착 부모", GetNameSafe(Weapon->GetAttachParentActor()));
+		DrawDetail("무기 소유자", GetNameSafe(Weapon->GetOwner()));
+	}
+	if (const UPetItemComponent* Items = Pet.GetItemComponent(); IsValid(Items))
+	{
+		if (Items->GetActiveSynergies().IsEmpty())
 		{
-			if (IsValid(Synergy))
+			ImGui::TextDisabled("활성 시너지 없음");
+		}
+		else
+		{
+			DrawActiveSynergies(*Items, false);
+		}
+	}
+}
+
+void UPetDebugComponent::DrawPetInventory(const APetCompanionCharacter& Pet, bool bAllowRemoval)
+{
+	const UPetItemComponent* Items = Pet.GetItemComponent();
+	if (!IsValid(Items))
+	{
+		ImGui::TextDisabled("아이템 데이터 확인 불가");
+		return;
+	}
+
+	const auto& OwnedItems = Items->GetOwnedItems();
+	ImGui::Text("보유 %d개", OwnedItems.Num());
+	if (OwnedItems.IsEmpty())
+	{
+		return;
+	}
+
+	// 지급 행에서 표시 이름과 설명 조회
+	const UWorld* World = GetWorld();
+	const UGameInstance* GameInstance = World ? World->GetGameInstance() : nullptr;
+	UItemPoolSubsystem* Pool = IsValid(GameInstance) ? GameInstance->GetSubsystem<UItemPoolSubsystem>() : nullptr;
+	const auto& Modifiers = Items->GetStatModifiers();
+	for (const FPetItemInstance& Item : OwnedItems)
+	{
+		const FItemDataHandle& Handle = Item.ItemDataHandle;
+		const FItemDataRow* Row = IsValid(Pool) ? Pool->GetItemDataRowByID(Handle.ItemType, Handle.ItemRowName) : nullptr;
+		const FString Name = Row && !Row->ItemText.Name.IsEmpty() ? Row->ItemText.Name.ToString()
+			: Handle.ItemRowName.IsNone() ? FString(TEXT("이름 미확인")) : Handle.ItemRowName.ToString();
+		const FString ItemId = Item.InstanceId.ToString();
+		ImGui::PushID(TCHAR_TO_UTF8(*ItemId));
+		ImGui::Separator();
+		ImGui::TextUnformatted(TCHAR_TO_UTF8(*Name));
+		if (bAllowRemoval)
+		{
+			ImGui::SameLine();
+			ImGui::BeginDisabled(!Pet.HasAuthority() || !Item.InstanceId.IsValid() || !IsValid(Pet.GetStatComponent()));
+			if (ImGui::SmallButton("제거"))
 			{
-				ImGui::BulletText("%s", TCHAR_TO_UTF8(*Synergy->SynergyName.ToString()));
+				PendingPetAction = { Pet.GetPetInstanceId(), FPendingPetAction::EAction::RemoveItem,
+					0.f, false, false, Item.InstanceId };
+			}
+			ImGui::EndDisabled();
+		}
+
+		// 실제 인스턴스의 효과와 태그
+		if (Row && !Row->ItemText.Description.IsEmpty())
+		{
+			ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*Row->ItemText.Description.ToString()));
+		}
+		if (!Item.SynergyTags.IsEmpty())
+		{
+			ImGui::TextWrapped("태그 %s", TCHAR_TO_UTF8(*Item.SynergyTags.ToStringSimple()));
+		}
+		for (const FStatModifier& Modifier : Modifiers)
+		{
+			if (Modifier.SourceId == Item.InstanceId)
+			{
+				const FString Operation = StaticEnum<EStatModifierType>()->GetDisplayNameTextByValue(static_cast<int64>(Modifier.ModType)).ToString();
+				const bool bPercent = Modifier.ModType == EStatModifierType::Multiplicative;
+				ImGui::BulletText(bPercent ? "%s · %s %+.1f%%" : "%s · %s %+.3f", GetPetStatLabel(Modifier.StatType),
+					TCHAR_TO_UTF8(*Operation), bPercent ? Modifier.Value * 100.f : Modifier.Value);
 			}
 		}
-		ImGui::PopStyleColor();
+		if (const UPetWeaponItemDataAsset* WeaponData = Cast<UPetWeaponItemDataAsset>(Item.LoadedData.Get()); IsValid(WeaponData))
+		{
+			for (const FWeaponEffectBinding& Binding : WeaponData->OnHitEffects)
+			{
+				ImGui::BulletText("%s · 기본 발동률 %.1f%%", TCHAR_TO_UTF8(*Binding.EffectId.ToString()), Binding.Chance * 100.f);
+			}
+		}
+		if (bAllowRemoval)
+		{
+			ImGui::TextDisabled("ID %s", TCHAR_TO_UTF8(*ItemId.Left(8)));
+			if (ImGui::IsItemHovered())
+			{
+				ImGui::SetTooltip("%s", TCHAR_TO_UTF8(*ItemId));
+			}
+		}
+		ImGui::PopID();
 	}
 }
 
 void UPetDebugComponent::DrawPetDebugShapes()
 {
 	const UWorld* World = GetWorld();
-	const UPetManagerComponent* Manager = GetLocalPetManager(World->GetFirstPlayerController());
+	const UPetManagerComponent* Manager = World ? GetLocalPetManager(World->GetFirstPlayerController()) : nullptr;
 	if (!IsValid(Manager))
 	{
 		return;
@@ -508,23 +838,51 @@ void UPetDebugComponent::DrawPetDebugShapes()
 			continue;
 		}
 
+		const FVector Center = Pet->GetActorLocation();
+		const UPetCombatComponent* Combat = Pet->GetCombatComponent();
 		if (Options->bShowTargetLine)
 		{
-			const UPetCombatComponent* Combat = Pet->GetCombatComponent();
-			const AActor* Target = Combat ? Combat->GetCurrentTarget() : nullptr;
+			const AActor* Target = IsValid(Combat) ? Combat->GetCurrentTarget() : nullptr;
 			if (IsValid(Target) && !Target->IsActorBeingDestroyed() && Target->GetWorld() == World)
 			{
-				DrawDebugLine(World, Pet->GetActorLocation(), Target->GetActorLocation(), Options->DebugColor);
+				DrawDebugLine(World, Center, Target->GetActorLocation(), Options->DebugColor);
 			}
 		}
+
+		// 기본 공격 반경은 Pet 고유 색의 실선
 		if (Options->bShowAttackRange)
 		{
 			const float Range = Pet->GetAttackRange();
 			if (FMath::IsFinite(Range) && Range > 0.f)
 			{
-				DrawDebugCircle(World, Pet->GetActorLocation(), Range, 48, Options->DebugColor,
+				DrawDebugCircle(World, Center, Range, 48, Options->DebugColor,
 					false, -1.f, 0, 1.f, FVector::ForwardVector, FVector::RightVector, false);
 			}
+		}
+
+		// 스킬 시전 거리와 효과 반경의 미리보기
+		if (Options->bShowSkillRange && IsValid(Combat))
+		{
+			const FPetActiveSkillDebugInfo Info = Combat->GetActiveSkillDebugInfo();
+			const auto DrawDashedRing = [World, &Center](float Radius, const FColor& Color)
+			{
+				if (!FMath::IsFinite(Radius) || Radius <= 0.f)
+				{
+					return;
+				}
+				constexpr int32 SegmentCount = 40;
+				constexpr float AngleStep = 2.f * UE_PI / SegmentCount;
+				for (int32 Segment = 0; Segment < SegmentCount; Segment += 2)
+				{
+					const float Angle = Segment * AngleStep;
+					const float EndAngle = Angle + AngleStep;
+					const FVector Start = Center + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.f) * Radius;
+					const FVector End = Center + FVector(FMath::Cos(EndAngle), FMath::Sin(EndAngle), 0.f) * Radius;
+					DrawDebugLine(World, Start, End, Color, false, -1.f, 0, 1.5f);
+				}
+			};
+			DrawDashedRing(Info.RangeCm, FColor(255, 222, 109));
+			DrawDashedRing(Info.RadiusCm, FColor(208, 135, 255));
 		}
 	}
 }
@@ -533,41 +891,87 @@ void UPetDebugComponent::ApplyPendingAction()
 {
 	const FPendingPetAction Request = PendingPetAction;
 	PendingPetAction = {};
-	if (Request.Action == FPendingPetAction::EAction::None)
+	using EAction = FPendingPetAction::EAction;
+	if (Request.Action == EAction::None)
 	{
 		return;
 	}
 
-	// 현재 소유 목록과 조작 가능 상태 재검증
-	const UPetManagerComponent* Manager = GetLocalPetManager(GetWorld()->GetFirstPlayerController());
-	if (!IsValid(Manager))
+	// 현재 소유 목록에서 요청 대상 ID 확보
+	const UWorld* World = GetWorld();
+	const UPetManagerComponent* InitialManager = World ? GetLocalPetManager(World->GetFirstPlayerController()) : nullptr;
+	if (!IsValid(InitialManager))
 	{
+		LastPetActionMessage = TEXT("조작 가능한 PetManager 없음");
 		return;
 	}
-	for (APetCompanionCharacter* Pet : Manager->GetPetList())
+	TArray<FGuid> TargetIds;
+	for (const APetCompanionCharacter* Pet : InitialManager->GetPetList())
 	{
-		if (!IsManagedPetValid(Pet) || Pet->GetPetInstanceId() != Request.PetId
-			|| !Pet->HasAuthority() || !Pet->IsPetReady() || !Pet->IsPetAlive())
+		if (IsManagedPetValid(Pet) && (Request.bApplyToAll || Pet->GetPetInstanceId() == Request.PetId))
+		{
+			TargetIds.Add(Pet->GetPetInstanceId());
+		}
+	}
+
+	// 각 API 호출 뒤 목록이 바뀔 수 있어 다음 대상은 현재 목록에서 다시 확인
+	int32 Applied = 0;
+	for (const FGuid& PetId : TargetIds)
+	{
+		World = GetWorld();
+		UPetManagerComponent* CurrentManager = World ? GetLocalPetManager(World->GetFirstPlayerController()) : nullptr;
+		if (!IsValid(CurrentManager) || CurrentManager != InitialManager)
+		{
+			break;
+		}
+		const auto* Entry = CurrentManager->GetPetList().FindByPredicate([&PetId](const APetCompanionCharacter* Pet)
+		{
+			return IsManagedPetValid(Pet) && Pet->GetPetInstanceId() == PetId;
+		});
+		APetCompanionCharacter* Pet = Entry ? Entry->Get() : nullptr;
+		if (!IsValid(Pet) || !Pet->HasAuthority())
+		{
+			continue;
+		}
+		if (Request.Action != EAction::RemoveItem && (!Pet->IsPetReady() || !Pet->IsPetAlive()))
 		{
 			continue;
 		}
 
-		// 전투·HP API로 테스트 요청 전달
 		switch (Request.Action)
 		{
-		case FPendingPetAction::EAction::SetInvincibility:
+		case EAction::SetInvincibility:
 			Pet->SetCanBeDamaged(!Request.bInvincible);
+			++Applied;
 			break;
-		case FPendingPetAction::EAction::Damage:
-			Pet->TakeDamage(Request.Amount, FDamageEvent(), nullptr, nullptr);
+		case EAction::Damage:
+			Applied += Pet->TakeDamage(Request.Amount, FDamageEvent(), nullptr, nullptr) > 0.f ? 1 : 0;
 			break;
-		case FPendingPetAction::EAction::Heal:
-			Pet->Heal(Request.Amount);
+		case EAction::Heal:
+			Applied += Pet->Heal(Request.Amount) > 0.f ? 1 : 0;
+			break;
+		case EAction::RemoveItem:
+			if (Request.ItemInstanceId.IsValid() && IsValid(Pet->GetItemComponent()) && IsValid(Pet->GetStatComponent()))
+			{
+				Applied += CurrentManager->TryRemoveItemFromPet(Pet, Request.ItemInstanceId) ? 1 : 0;
+			}
 			break;
 		default:
 			break;
 		}
-		return;
+	}
+
+	// 조작 결과를 공통 상태 줄에 표시
+	if (Request.Action == EAction::RemoveItem)
+	{
+		LastPetActionMessage = Applied > 0 ? TEXT("아이템 제거 완료") : TEXT("아이템 제거 요청 거부");
+	}
+	else
+	{
+		const TCHAR* Label = Request.Action == EAction::Damage ? TEXT("피해")
+			: Request.Action == EAction::Heal ? TEXT("회복") : Request.bInvincible ? TEXT("무적 켜기") : TEXT("무적 끄기");
+		const int32 Candidates = Request.bApplyToAll ? TargetIds.Num() : 1;
+		LastPetActionMessage = FString::Printf(TEXT("%s · 적용 %d / 건너뜀 %d"), Label, Applied, Candidates - Applied);
 	}
 }
 #endif

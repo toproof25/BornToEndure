@@ -1,6 +1,6 @@
 ﻿/**
 * @file GameDebugActor.h
-* @brief 게임 진행과 플레이어·Pet 상태를 조작하고 Enemy 상태이상을 표시하는 디버그 액터입니다.
+* @brief 게임 종합 디버그의 진행·플레이어·Pet 조작과 Enemy 상태 표시를 총괄합니다.
 */
 #pragma once
 
@@ -10,6 +10,7 @@
 #include "GameDebugActor.generated.h"
 
 class ABornToEndureGameModeBase;
+class APlayerCharacter;
 class APlayerController;
 class UPetDebugComponent;
 
@@ -38,13 +39,18 @@ private:
 		EndGame,
 		SkipToNextWave,
 		EnableInvincibility,
-		DisableInvincibility
+		DisableInvincibility,
+		LevelUp,
+		AddExperience,
+		AddGold
 	};
 
 	void DrawDebugWindow();
 	void DrawEnemyStatusOverlays(APlayerController* PlayerController) const;
 	EGameDebugAction DrawGameFlowTab(ABornToEndureGameModeBase* GameMode);
 	EGameDebugAction DrawPlayerTab();
+	void DrawNearbyEnemies(const APlayerCharacter& Player) const;
+	void DrawOwnedPets(const APlayerCharacter& Player) const;
 	void DrawGameStatus(ABornToEndureGameModeBase* GameMode);
 	void ExecuteGameAction(EGameDebugAction Action);
 

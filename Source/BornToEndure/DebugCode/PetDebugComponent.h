@@ -10,6 +10,7 @@
 
 class APlayerController;
 class APetCompanionCharacter;
+class UPetManagerComponent;
 
 UCLASS()
 class BORNTOENDURE_API UPetDebugComponent : public UActorComponent
@@ -21,7 +22,6 @@ public:
 	/** 현재 플레이어의 Pet 목록에 맞춰 표시 설정을 갱신합니다. */
 	void SyncPets(APlayerController* PlayerController);
 	void DrawManagementTab();
-	void DrawActiveSkillsTab();
 	void DrawPetOverlays(APlayerController* PlayerController);
 	void DrawPetDebugShapes();
 
@@ -35,23 +35,36 @@ private:
 		bool bShowDetails = false;
 		bool bShowTargetLine = false;
 		bool bShowAttackRange = false;
+		bool bShowSkillRange = false;
 		FColor DebugColor = FColor::White;
 	};
 
 	struct FPendingPetAction
 	{
-		enum class EAction : uint8 { None, SetInvincibility, Damage, Heal };
+		enum class EAction : uint8 { None, SetInvincibility, Damage, Heal, RemoveItem };
 
 		FGuid PetId;
 		EAction Action = EAction::None;
 		float Amount = 0.f;
 		bool bInvincible = false;
+		bool bApplyToAll = false;
+		FGuid ItemInstanceId;
 	};
 
-	void DrawPetDetails(const APetCompanionCharacter& Pet) const;
+	static void SetAllOverlayOptions(FPetDisplayOptions& Options, bool bEnabled);
+
+	void DrawPetBulkControls(const UPetManagerComponent& Manager);
+	void DrawPetList(const UPetManagerComponent& Manager);
+	void DrawSelectedPet(const APetCompanionCharacter& Pet);
+	void DrawActiveSkillsTab(const UPetManagerComponent& Manager);
+
+	void DrawPetDetails(const APetCompanionCharacter& Pet, bool bWorldOverlay) const;
+	void DrawPetInventory(const APetCompanionCharacter& Pet, bool bAllowRemoval);
 
 	TMap<FGuid, FPetDisplayOptions> PetDisplayOptions;
 	FGuid SelectedPetId;
 	FPendingPetAction PendingPetAction;
+	int32 BulkHealthAmount = 10;
+	FString LastPetActionMessage;
 #endif
 };

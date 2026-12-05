@@ -41,6 +41,7 @@ struct FPetActiveSkillDebugInfo
 	bool bLoadFailed = false;
 	bool bHealingAreaActive = false;
 	bool bGuaranteesHitEffects = false;
+	bool bCanUseAgainstCurrentTarget = false;
 	TArray<TPair<FName, float>> TimedEffects;
 };
 
@@ -149,7 +150,9 @@ private:
 	void RefreshActiveSkillLoad();
 	void ExpireTimedSkillEffect(FName SkillId, FGuid SourceId);
 	bool HasGuaranteedHitEffects() const;
-	bool IsActiveSkillTargetEligible(const UPetActiveSkillDataAsset& Skill, const FCombatTargetRef& Target) const;
+	bool EvaluateActiveSkillUse(const FCombatTargetRef& Target, bool bLogChecks) const;
+	bool IsActiveSkillTargetEligible(const UPetActiveSkillDataAsset& Skill, const FCombatTargetRef& Target,
+		bool bLogChecks = true) const;
 
 	struct FActiveSkillCast
 	{

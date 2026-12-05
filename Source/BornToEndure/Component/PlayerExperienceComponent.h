@@ -63,7 +63,7 @@ public:
 	FOnLevelUp OnLevelUpDelegate;
 
 	/**
-	 * 차감 성공 또는 적 처치 보상 반영 후 변경된 골드 잔액을 전달합니다.
+	 * 차감 성공 또는 적 처치 보상·디버그 지급 반영 후 변경된 골드 잔액을 전달합니다.
 	 * @note 상점 HandleGoldChanged가 BindCurrency에서 구독합니다.
 	 * 재바인딩·Shutdown·NativeDestruct에서 구독을 해제합니다.
 	 */
@@ -86,7 +86,23 @@ public:
 	 */
 	bool TrySpendGoldForPurchase(int32 Amount, TFunctionRef<bool()> CommitPurchase);
 
+#if !UE_BUILD_SHIPPING
+	/** 양수 EXP를 지급하고 임계값 도달 시 최대 한 레벨을 올립니다. */
+	bool TryAddDebugExperience(float Amount);
+
+	/** 다음 레벨에 필요한 경험치를 채워 기존 레벨업 알림을 방송합니다. */
+	bool TryGrantDebugLevel();
+
+	/** 잔액 범위와 구매 진행 여부를 검증한 뒤 골드를 지급하고 통지합니다. */
+	bool TryAddDebugGold(int32 Amount);
+#endif
+
 private:
+	void ApplyLevelUpIfEligible();
+
+#if !UE_BUILD_SHIPPING
+	bool bDebugGrantInProgress = false;
+#endif
 	bool bGoldPurchaseInProgress = false;
 	bool bGoldNotificationPending = false;
 

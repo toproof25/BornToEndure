@@ -471,6 +471,12 @@ TMap<FGameplayTag, int32> UPetItemComponent::BuildSynergyTagCounts(TConstArrayVi
 	return Counts;
 }
 
+TMap<FGameplayTag, int32> UPetItemComponent::GetSynergyTagCounts(bool bIncludeWeapon) const
+{
+	return BuildSynergyTagCounts(OwnedStatItems,
+		EquippedWeaponItem.IsSet() ? &EquippedWeaponItem.GetValue() : nullptr, bIncludeWeapon);
+}
+
 FGameplayTag UPetItemComponent::GetDominantElementTag() const
 {
 	const TMap<FGameplayTag, int32> Counts = BuildSynergyTagCounts(OwnedStatItems,
