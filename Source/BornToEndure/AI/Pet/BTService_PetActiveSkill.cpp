@@ -9,6 +9,7 @@
 #include "BehaviorTree/BehaviorTree.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Component/PetCombatComponent.h"
+#include "VisualLogger/VisualLogger.h"
 
 UBTService_PetActiveSkill::UBTService_PetActiveSkill()
 {
@@ -36,9 +37,18 @@ void UBTService_PetActiveSkill::TickNode(UBehaviorTreeComponent& OwnerComp, uint
 	const UBlackboardComponent* Blackboard = OwnerComp.GetBlackboardComponent();
 	AAIController* Controller = OwnerComp.GetAIOwner();
 	const APetCompanionCharacter* Pet = Controller ? Cast<APetCompanionCharacter>(Controller->GetPawn()) : nullptr;
-	if (!Blackboard || !Pet || !Pet->IsPetAlive() || TargetEnemyKey.SelectedKeyName.IsNone()
-		|| bIsTooFarKey.SelectedKeyName.IsNone() || Blackboard->GetValueAsBool(bIsTooFarKey.SelectedKeyName))
+	const bool bPetAlive = Pet && Pet->IsPetAlive();
+	const bool bHasKeys = !TargetEnemyKey.SelectedKeyName.IsNone() && !bIsTooFarKey.SelectedKeyName.IsNone();
+	const bool bCanReadBlackboard = Blackboard && bPetAlive && bHasKeys;
+	const bool bTooFar = bCanReadBlackboard && Blackboard->GetValueAsBool(bIsTooFarKey.SelectedKeyName);
+
+	// AI 평가 차단 사유 기록
+	if (!bCanReadBlackboard || bTooFar)
 	{
+		UE_VLOG(Pet ? static_cast<const UObject*>(Pet) : OwnerComp.GetOwner(), LogTemp, Log,
+			TEXT("[UBTService_PetActiveSkill] 평가 생략 블랙보드=%d 생존=%d 적키=%s 복귀키=%s 복귀중=%s"),
+			Blackboard != nullptr, bPetAlive, *TargetEnemyKey.SelectedKeyName.ToString(),
+			*bIsTooFarKey.SelectedKeyName.ToString(), bCanReadBlackboard ? (bTooFar ? TEXT("예") : TEXT("아니오")) : TEXT("미조회"));
 		return;
 	}
 
@@ -46,6 +56,11 @@ void UBTService_PetActiveSkill::TickNode(UBehaviorTreeComponent& OwnerComp, uint
 	if (UPetCombatComponent* Combat = Pet->GetCombatComponent())
 	{
 		AActor* Enemy = Cast<AActor>(Blackboard->GetValueAsObject(TargetEnemyKey.SelectedKeyName));
+		UE_VLOG(Pet, LogTemp, Log, TEXT("[UBTService_PetActiveSkill] 시전 평가 요청 적=%s 복귀중=아니오"), *GetNameSafe(Enemy));
 		Combat->TryUseActiveSkill(FCombatTargetRef::Capture(Enemy));
+	}
+	else
+	{
+		UE_VLOG(Pet, LogTemp, Log, TEXT("[UBTService_PetActiveSkill] 평가 생략 전투 컴포넌트 없음"));
 	}
 }

@@ -161,7 +161,7 @@ P01 이후의 단계는 성공한 선행 단계 상태에서 개별 실행한다
 | P05 | 상태이상 | 필수 | P04 | COMPLETED | 공용 효과 DA, 기간·스택·반환 정리, 자동화 및 화상 실전 확인. |
 | P06 | 가역 시너지와 단계 | 필수 | P02 | COMPLETED | 자동화와 테스트 데이터 검증 통과. 사용자 수동 테스트에서 시너지 적용·추가·제거에 따른 스탯 변화 확인. |
 | P07 | 공격 방식과 무기 효과 통합 | 기능 | P05, P06 | COMPLETED | M04 사용자 통과 판정. PIE 근거와 추후 재검증은 §18 참조. |
-| P08 | AI 고유 액티브·무기 및 시너지 교체 | 기능 | P06, P07 공통 효과 계약 | IN_PROGRESS | 액티브·교체 구현 및 테스트 DA 저장. 다음은 BT_Pet 서비스 등록·저장 확인과 PIE 인수. |
+| P08 | AI 고유 액티브·무기 및 시너지 교체 | 기능 | P06, P07 공통 효과 계약 | COMPLETED | PowerShot·PoisonBurst·HealingField 및 Fire·Poison·E 무기 연동의 사용자 PIE 인수 완료. |
 | P09 | 개별·전체 전술 | 기능 | P04, P08 | NOT_STARTED | 네 전술·Cancel·Abort, 일반 Focus, Downed 차단. |
 | P10 | Pet HUD·명령 표시 | 통합 | P02, P06, P09 | NOT_STARTED | 선택 대상의 표시·명령, 수명·기존 보상 UI 회귀. |
 | P11 | Pet별 애니메이션·전체 회귀 | 통합 | P07, P10 | NOT_STARTED | 두 Skeleton, 메시/모션·통합/패키징 검증과 측정. |
@@ -2310,7 +2310,7 @@ flowchart TD
 
 ### P08 — AI 고유 액티브·무기 및 시너지 교체
 
-**목적·상태** — Pet당 고유 스킬 한 슬롯, AI 자동 사용, 안정 쿨타임·취소. 기능, 선행 P06 및 P07 공통 효과 계약, IN_PROGRESS.
+**목적·상태** — Pet당 고유 스킬 한 슬롯, AI 자동 사용, 안정 쿨타임·취소. 기능, 선행 P06 및 P07 공통 효과 계약, COMPLETED.
 
 **기존 → 목표** — 기본타와 별도인 스킬 정의를 Pet DA에 두고, BT가 적·아군 적합성을 판단하며 Combat이 시전 결정·실행한다. 기존 Fire/Poison 단계와 E 무기 후보를 같은 resolver에서 평가한다. 스킬을 변경해도 활성 슬롯 `ReadyAt`을 유지한다.
 
@@ -2340,18 +2340,21 @@ Combat public native `bool CanUseActiveSkill(const FCombatTargetRef& Target) con
 
 **위험·복구** — BT 서비스 순서 또는 실패 시 기본타 동작을 관측한다. P08 클래스·asset refs·BT Service 한 덩어리 복구, P05/P06 smoke. **완료** — 자동 사용과 교체·취소·쿨타임·기존 AI 회귀가 검증됨.
 
-#### P08 현재 상태 — 2026-12-05 KST
+#### P08 완료 기록 — 2026-12-05 KST
 
-- **[VERIFIED] 구현 및 에셋:** `feat/p08-pet-active-skills`에서 액티브 슬롯, 비동기 준비, 시전·취소·쿨다운, 발사체, 회복 장판, 광역 피해·스턴, 스탯 버프, 적중 확률 보정, ImGui 상태 조회를 구현했다. E 무기의 장착 화염 보너스와 Fire·Poison 시너지의 스킬 후보 재평가를 연결했다. 이 절의 기존 C++ 명세는 구현 전 설계다. 실제 스킬 효과 정의는 `PetActiveSkillEffectTypes.h`와 `PetActiveSkillDataAsset.h`를 기준으로 한다.
-- **[VERIFIED] 테스트 콘텐츠:** `/Game/Data/Pets/ActiveSkills/Test`의 스킬 DA 7개를 저장했다. `DA_Pet_Test_01`에는 `DA_Skill_TestPowerShot`, `DA_Pet_Test_02`에는 `DA_Skill_TestHealingField`를 기본 스킬로 지정했다. `DT_WeaponItem`에 디버그 전용 `Weapon_P08_E_Test` 행을 등록했다. Fire 5·10, Poison 5, 스턴 정의와 E 장착 효과도 저장했다.
-- **[VERIFIED] 실행한 검증:** UE 5.8.4 `BornToEndureEditor Win64 Development` UHT·UBT·링크 및 Editor 재실행을 확인했다. 스킬 DA Data Validation 7/7과 테스트 펫·무기·효과 관련 에셋 Data Validation 6/6을 통과했다. 명령행 Pet 자동화는 24개 중 22개 통과했다. `FireBurningMigration`은 테스트가 기대하는 틱당 고정 피해 5와 현재 화상 DA의 최대 체력 비례 설정이 달라 실패했다. `OperatingWeaponStatusMigration`은 Wind의 적중 효과 0개를 기대하지만 현재 Wind DA에 Plague 30% 바인딩이 있어 실패했다. 두 운영 에셋은 P08 변경 범위에 포함되지 않았으며 기준 브랜치에서 테스트를 다시 실행하지 않았다.
-- **[UNVERIFIED] BT·PIE:** Git 작업 트리에서 `Content/AI/Pet/BT_Pet.uasset` 변경을 확인했다. Editor 연결이 끊겨 현재 서비스 등록, 순서, 키, 저장 결과는 확인하지 못했다. P08 PIE와 런타임 ImGui 검증은 미실행이다. Poison 5는 `DT_StatItem`의 `Item.Synergy.PoisonSet` 지급 행이 필요하며 추가 승인 대기다. 기존 P07 테스트의 기대값 갱신도 별도 승인 대기다.
+- **구현 및 에셋.** 펫별 액티브 슬롯과 AI 자동 시전, 시전 취소, 스킬 교체 시 슬롯 쿨다운 유지, Fire·Poison 시너지 및 E 무기 연동을 구현했다. `APetSkillProjectile`은 스킬 DA의 Niagara·사운드를 싣고 비행하고 공통 적중 경로로 스킬 피해·효과를 적용한다. `DA_Skill_TestPoisonBurst`는 직접 피해가 적용된 대상에게 `DA_WeaponEffect_ApplyPoisoned`를 통해 기존 `DA_Status_Poisoned`를 부여한다.
+- **HealingField 수정.** `T2-P08.bvlog`에서 스킬 준비와 쿨다운은 정상이고 `Pet_02`의 Actor Owner가 AI Controller라서 플레이어의 펫 관리 목록을 찾지 못했음을 확인했다. 시전 검사와 장판 회복 틱 모두 `GetFollowPawn()`을 통해 같은 플레이어의 관리 목록을 조회한다. `BT_Pet`의 첫 Selector에는 `Pet Radar` 뒤에 `Pet Active Skill` 서비스 1개가 있으며 `TargetEnemy`와 `bIsTooFar`를 사용함을 Editor 조회로 확인했다. `DT_StatItem`의 `Stat_Health_01`에서 `Item.Synergy.PoisonSet` 지급 태그를 확인했다.
+- **빌드 및 도구 검증.** PowerShot 전용 발사체 추가 후 UE 5.8.4 `BornToEndureEditor Win64 Development` UHT·UBT·링크와 Editor 재실행을 확인했다. 관련 Data Validation 5/5 및 `BornToEndure.Pet.ActiveSkill.Definition` 1/1이 통과했다. HealingField 진단과 회복 대상 수정은 이후 Live Coding으로 각각 적용했다. 최초 P08의 Data Validation 7/7·6/6 및 명령행 Pet 자동화 22/24 기록은 이전 실행 결과다.
+- **기존 회귀 추적.** `FireBurningMigration`은 틱당 고정 피해 5를 기대하지만 현재 화상 DA는 최대 체력 비례로 설정되어 있다. `OperatingWeaponStatusMigration`은 Wind 적중 효과 0개를 기대하지만 현재 Wind DA에는 Plague 30% 바인딩이 있다. 두 실패의 기준 브랜치 재실행 및 기대값 갱신은 별도 추적한다.
 
-#### P08 재개 순서
+| 사용자 PIE | 확인한 동작 |
+|---|---|
+| T1 시너지와 슬롯 | Fire 5 스턴, Fire 4 이하 기본 스킬 복원, 교체 전 쿨다운 유지, Fire 10의 적중 효과 확률 보정, Fire 5와 E 무기의 화염 장판 FX, Poison 5의 스킬 교체·광역 피해 |
+| T2 PowerShot·PoisonBurst | 전용 발사체의 발사·명중·반복 사용과 Downed 후 신규 시전 차단. PoisonBurst에 맞은 적의 중독 부착과 주기 피해 |
+| T3 HealingField | `Pet_02` 단독 부상과 동료 `Pet_01` 부상에 각각 자동 시전·회복. 장판 활성 중 `Pet_02` 제거·Downed 시 회복 장판 소멸 |
+| 최종 사용자 확인 | Fire 5를 유지한 채 E 무기만 해제하면 화염 보너스 30%p와 `FireIncarnate` 교체가 원복됨. 장판 생성 후 펫 제거 시 후속 피해·회복이 적용되지 않음 |
 
-1. **첫 작업은 `BT_Pet` 서비스 등록 여부 확인.** PIE를 종료한 상태에서 Behavior Tree Editor의 `/Game/AI/Pet/BT_Pet`을 연다. 루트 아래 첫 Selector의 서비스 목록에서 `Pet Active Skill`(`UBTService_PetActiveSkill`)을 찾는다. 서비스가 없으면 기존 `Pet Radar` 뒤에 한 번만 추가한다. 이미 등록돼 있으면 해당 서비스를 사용해 순서와 키를 확인한다.
-2. **Blackboard 키 확인 및 저장.** 서비스 `TargetEnemyKey`에 `TargetEnemy`, `bIsTooFarKey`에 `bIsTooFar`를 지정한다. 기존 Radar가 사용하는 키와 일치하는지 대조한 뒤 저장한다. 다시 열어 서비스 1개, Radar 뒤 배치, 두 키의 저장값을 확인한다.
-3. **`PetTest` PIE 인수.** 먼저 `Pet_01`의 적 대상 발사체와 `Pet_02`의 체력 부족 아군 대상 회복 장판이 자동으로 실행되는지 확인한다. ImGui의 `Pet 액티브 스킬`에서 유효 스킬·사거리·잔여 쿨다운을 대조한다. 이어 스턴 5초와 해제, 시전 중 Downed·제거, Fire 4→5→10→4, E 장착·해제와 시전·쿨다운 유지 여부를 확인한다. Poison 5 교체·복원은 지급 행을 추가한 뒤 확인한다.
+**인수 판정** — 사용자 테스트 마무리 확인에 따라 P08을 완료 처리했다. 시전 도중 원본 또는 타깃이 사라지는 조건은 장판 생성 후 제거 확인과 별도로 기록하며, 별도 재현 결과는 없다. 다음 단계는 P09 개별·전체 전술이다.
 
 #### P08 사례 E
 
@@ -2574,3 +2577,4 @@ flowchart TD
 | 2026-12-02 KST | [P07][M04] 수동 테스트 인계 | PetSystemRework.md | MainLobby PIE 시작만 확인. 레벨 왕복·실전 효과·무기 교체·P01~P06 플레이 회귀 및 Win64 Shipping 패키징 대기. M04 Gate 보류, P07 IN_PROGRESS. 다음 작업은 §18 M04 미완료 테스트 완료와 결과 기록부터 진행. 이번 갱신은 기획안 기록만 반영. |
 | 2026-12-02 KST | [P07][M04] PIE 검증 및 사용자 완료 판정 | PetSystemRework.md | 로비 왕복·시작 지급·상태이상·상점·전투·종료 정리의 확인 근거를 §18에 기록. FX·실제 판정 범위 포함 사용자 통과 판정. M04 통과, P07 COMPLETED. 세부 조건 및 관찰 오류는 추후 재검증. 다음 P08. |
 | 2026-12-05 KST | [P08] 구현·검증 현황 및 재개 지점 정리 | PetSystemRework.md | 액티브 스킬 구현과 테스트 DA 저장, UE 5.8.4 빌드, Data Validation 7/7 및 6/6, 명령행 Pet 자동화 22/24 결과를 기록했다. P08은 IN_PROGRESS. `BT_Pet` 서비스 등록 여부와 키 확인부터 재개한다. 이번 갱신은 문서만 수정했다. |
+| 2026-12-05 KST | [P08] 액티브 스킬 수정 및 사용자 인수 완료 | PetSystemRework.md | PowerShot 전용 발사체, PoisonBurst 중독 연결, HealingField의 추적 플레이어 기준 회복을 반영했다. UE 5.8.4 Editor 빌드, 관련 Data Validation 5/5, 스킬 정의 자동화 1/1 및 후속 Live Coding을 확인했다. 사용자 T1~T3와 최종 E 무기 해제·장판 종료 결과로 P08 COMPLETED. P07 회귀 실패 2건은 별도 추적. 다음 P09 개별·전체 전술. |

@@ -6,6 +6,7 @@
 #include "Combat/CombatHitResolver.h"
 #include "Combat/PetActiveSkillAssetPreloader.h"
 #include "Combat/PetSkillHealingAreaActor.h"
+#include "Combat/PetSkillProjectile.h"
 #include "Combat/WeaponEffectExecutor.h"
 #include "Components/CapsuleComponent.h"
 #include "Component/PetItemComponent.h"
@@ -38,6 +39,7 @@
 #include "AIController.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Character/Enemy/BaseEnemyCharacter.h"
+#include "VisualLogger/VisualLogger.h"
 
 UPetCombatComponent::UPetCombatComponent()
 {
@@ -365,17 +367,33 @@ bool UPetCombatComponent::IsActiveSkillTargetEligible(
 	}
 	if (const auto* Healing = Effect.GetPtr<FPetSkillHealingAreaEffect>())
 	{
-		const APlayerCharacter* Player = Cast<APlayerCharacter>(Pet->GetOwner());
-		const UPetManagerComponent* Manager = Player ? Player->GetPetManagerComp() : nullptr;
-		if (!Manager)
+		// AI Controller의 Actor Owner와 별개인 추적 플레이어 조회
+		const APawn* FollowTarget = Pet->GetFollowPawn();
+		const APlayerCharacter* Player = Cast<APlayerCharacter>(FollowTarget);
+		const UPetManagerComponent* Manager = IsValid(Player) ? Player->GetPetManagerComp() : nullptr;
+		if (!IsValid(Manager) || !Manager->GetPetList().Contains(Pet))
 		{
+			UE_VLOG(Pet, LogTemp, Log, TEXT("[UPetCombatComponent] 회복 대상 평가 생략 추적대상=%s 펫 매니저=%d"),
+				*GetNameSafe(FollowTarget), IsValid(Manager));
 			return false;
 		}
-		return Manager->GetPetList().ContainsByPredicate([Pet, Healing](const APetCompanionCharacter* Ally)
+
+		// 소유 펫의 부상 여부와 사거리 평가
+		UE_VLOG(Pet, LogTemp, Log, TEXT("[UPetCombatComponent] 회복 대상 평가 추적대상=%s 소유펫=%d 반경=%.1f cm"),
+			*GetNameSafe(FollowTarget), Manager->GetPetList().Num(), Healing->RadiusCm);
+		return Manager->GetPetList().ContainsByPredicate([Pet, Player, Healing](const APetCompanionCharacter* Ally)
 		{
 			const UPetStatComponent* Stats = IsValid(Ally) ? Ally->GetStatComponent() : nullptr;
-			return Stats && Ally->IsPetAlive() && Stats->GetCurrentHealth() < Stats->GetFinalStat(EPetStatType::MaxHealth)
+			const bool bCanCheckHealth = Stats && Ally->IsPetAlive() && Ally->GetFollowPawn() == Player;
+			const float CurrentHealth = bCanCheckHealth ? Stats->GetCurrentHealth() : 0.f;
+			const float MaxHealth = bCanCheckHealth ? Stats->GetFinalStat(EPetStatType::MaxHealth) : 0.f;
+			const bool bEligible = bCanCheckHealth && CurrentHealth < MaxHealth
 				&& FVector::DistSquared(Pet->GetActorLocation(), Ally->GetActorLocation()) <= FMath::Square(Healing->RadiusCm);
+
+			UE_VLOG(Pet, LogTemp, Log, TEXT("[UPetCombatComponent] 회복 대상 판정 아군=%s 체력조회=%d HP=%.2f/%.2f 거리=%.1f cm 적합=%d"),
+				*GetNameSafe(Ally), bCanCheckHealth, CurrentHealth, MaxHealth,
+				IsValid(Ally) ? FVector::Dist(Pet->GetActorLocation(), Ally->GetActorLocation()) : -1.0, bEligible);
+			return bEligible;
 		});
 	}
 	if (!bValidEnemy)
@@ -393,7 +411,7 @@ bool UPetCombatComponent::CanUseActiveSkill(const FCombatTargetRef& Target) cons
 {
 	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
 	const UWorld* World = GetWorld();
-	return World && !World->bIsTearingDown && !bShuttingDown && Pet && Pet->HasAuthority() && Pet->IsPetReady()
+	const bool bCanUse = World && !World->bIsTearingDown && !bShuttingDown && Pet && Pet->HasAuthority() && Pet->IsPetReady()
 		&& Pet->IsPetAlive() && EffectiveActiveSkill && EffectiveActiveSkillLease && !ActiveSkillLoadRequest
 		&& !ActiveSkillCast.IsSet() && World->GetTimeSeconds() >= ActiveSkillReadyAt
 		&& !ActiveTimedSkillEffects.ContainsByPredicate([this, World](const FTimedSkillEffect& Entry)
@@ -401,6 +419,14 @@ bool UPetCombatComponent::CanUseActiveSkill(const FCombatTargetRef& Target) cons
 			return Entry.SkillId == EffectiveActiveSkill->SkillId && Entry.ExpiresAt > World->GetTimeSeconds();
 		})
 		&& IsActiveSkillTargetEligible(*EffectiveActiveSkill, Target);
+
+	// 스킬 준비와 시전 가능 상태 기록
+	UE_VLOG(GetOwner(), LogTemp, Log,
+		TEXT("[UPetCombatComponent] 시전 가능 판정 유효스킬=%s 기본경로=%s 로딩=%d 로드실패=%d 리소스준비=%d 시전중=%d 남은쿨다운=%.2f초 권한=%d 펫준비=%d 생존=%d 종료중=%d 승인=%d"),
+		*GetNameSafe(EffectiveActiveSkill.Get()), *DefaultActiveSkill.ToString(), ActiveSkillLoadRequest.IsValid(), bActiveSkillLoadFailed,
+		EffectiveActiveSkillLease.IsValid(), ActiveSkillCast.IsSet(), GetActiveSkillCooldownRemaining(),
+		Pet && Pet->HasAuthority(), Pet && Pet->IsPetReady(), Pet && Pet->IsPetAlive(), bShuttingDown || !World || World->bIsTearingDown, bCanUse);
+	return bCanUse;
 }
 
 bool UPetCombatComponent::TryUseActiveSkill(const FCombatTargetRef& Target)
@@ -460,6 +486,8 @@ void UPetCombatComponent::CompleteActiveSkillCast(uint32 ExpectedGeneration)
 {
 	if (!ActiveSkillCast.IsSet() || ExpectedGeneration != ActiveSkillCastGeneration)
 	{
+		UE_VLOG(GetOwner(), LogTemp, Log, TEXT("[UPetCombatComponent] 시전 완료 생략 시전중=%d 예상세대=%u 현재세대=%u"),
+			ActiveSkillCast.IsSet(), ExpectedGeneration, ActiveSkillCastGeneration);
 		return;
 	}
 
@@ -471,6 +499,8 @@ void UPetCombatComponent::CompleteActiveSkillCast(uint32 ExpectedGeneration)
 	if (!World || World->bIsTearingDown || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !Skill
 		|| bShuttingDown || !IsActiveSkillTargetEligible(*Skill, CastState.Target))
 	{
+		UE_VLOG(GetOwner(), LogTemp, Log, TEXT("[UPetCombatComponent] 시전 완료 재검사 실패 스킬=%s 월드유효=%d 펫준비=%d 생존=%d 종료중=%d"),
+			*GetNameSafe(Skill), World && !World->bIsTearingDown, Pet && Pet->IsPetReady(), Pet && Pet->IsPetAlive(), bShuttingDown);
 		StartAttack();
 		return;
 	}
@@ -482,14 +512,14 @@ void UPetCombatComponent::CompleteActiveSkillCast(uint32 ExpectedGeneration)
 	bool bSucceeded = true;
 	if (const auto* Projectile = Entry.GetPtr<FPetSkillProjectileEffect>())
 	{
-		bSucceeded = false;
+		bool bProjectileFired = false;
 		UObjectPoolSubsystem* Pool = World->GetSubsystem<UObjectPoolSubsystem>();
 		UClass* ProjectileClass = Projectile->ProjectileClass.Get();
 		if (Pool && ProjectileClass)
 		{
 			Pool->InitializePoolForClass(ProjectileClass, 1);
 			AActor* Pooled = Pool->RequestPoolActor(ProjectileClass);
-			if (auto* Actor = Cast<ABaseProjectile>(Pooled))
+			if (auto* Actor = Cast<APetSkillProjectile>(Pooled))
 			{
 				const FVector Direction = (CastState.Target.Actor->GetActorLocation() - Origin).GetSafeNormal();
 				Actor->SetOwner(Pet);
@@ -501,16 +531,18 @@ void UPetCombatComponent::CompleteActiveSkillCast(uint32 ExpectedGeneration)
 				Info.ElementTag = Info.AttackSpec.DamageContext.Element;
 				Info.RuntimeState = MakeShared<FRootAttackRuntimeState>(
 					Info.AttackSpec.CascadeId, FMath::Rand(), FCombatCascadeLimits{});
-				bSucceeded = Actor->TryFireProjectile(Projectile->ProjectileData, Info, Direction);
+				bProjectileFired = Actor->TryFireSkillProjectile(*Projectile, Info, Direction);
 			}
-			if (!bSucceeded)
+			if (!bProjectileFired)
 			{
 				Pool->ReturnPoolActor(Pooled);
 			}
 			Pool->RemovePoolActor(ProjectileClass);
 		}
+		StartAttack();
+		return;
 	}
-	else if (const auto* AreaDamage = Entry.GetPtr<FPetSkillAreaDamageEffect>())
+	if (const auto* AreaDamage = Entry.GetPtr<FPetSkillAreaDamageEffect>())
 	{
 		CastState.AttackSpec.DamageContext.Origin = ECombatAttackOrigin::Area;
 		CastState.AttackSpec.AttackInstanceId = FGuid::NewGuid();
@@ -520,7 +552,10 @@ void UPetCombatComponent::CompleteActiveSkillCast(uint32 ExpectedGeneration)
 	{
 		const FVector Floor = Origin - FVector(0.f, 0.f, Pet->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
 		APetSkillHealingAreaActor* Area = World->SpawnActor<APetSkillHealingAreaActor>();
-		if (Area && Area->InitializeArea(*Pet, Floor, *Healing, CastState.AssetLease))
+		const bool bAreaInitialized = Area && Area->InitializeArea(*Pet, Floor, *Healing, CastState.AssetLease);
+		UE_VLOG(Pet, LogTemp, Log, TEXT("[UPetCombatComponent] 회복 장판 생성 결과 스킬=%s 장판=%s 리소스준비=%d 초기화=%d"),
+			*Skill->SkillId.ToString(), *GetNameSafe(Area), CastState.AssetLease.IsValid(), bAreaInitialized);
+		if (bAreaInitialized)
 		{
 			if (APetSkillHealingAreaActor* Previous = ActiveHealingArea.Get())
 			{

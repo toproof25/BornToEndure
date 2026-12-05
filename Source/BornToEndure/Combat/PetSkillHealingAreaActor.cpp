@@ -57,9 +57,11 @@ void APetSkillHealingAreaActor::ProcessHealTick()
 {
 	UWorld* World = GetWorld();
 	APetCompanionCharacter* Source = SourcePet.Get();
-	const APlayerCharacter* OwnerPlayer = Source ? Cast<APlayerCharacter>(Source->GetOwner()) : nullptr;
-	const UPetManagerComponent* Manager = OwnerPlayer ? OwnerPlayer->GetPetManagerComp() : nullptr;
-	if (!World || World->bIsTearingDown || !Source || !Source->IsPetAlive() || !Manager)
+	// 시전 펫의 추적 플레이어와 관리 목록 재확인
+	const APlayerCharacter* FollowPlayer = Source ? Cast<APlayerCharacter>(Source->GetFollowPawn()) : nullptr;
+	const UPetManagerComponent* Manager = IsValid(FollowPlayer) ? FollowPlayer->GetPetManagerComp() : nullptr;
+	if (!World || World->bIsTearingDown || !Source || !Source->IsPetAlive()
+		|| !IsValid(Manager) || !Manager->GetPetList().Contains(Source))
 	{
 		StopArea();
 		return;
@@ -87,7 +89,7 @@ void APetSkillHealingAreaActor::ProcessHealTick()
 			}
 			APetCompanionCharacter* Pet = Target.Get();
 			if (Pet && !Pet->IsActorBeingDestroyed() && Pet->IsPetAlive()
-				&& Pet->GetOwner() == OwnerPlayer && Manager->GetPetList().Contains(Pet)
+				&& Pet->GetFollowPawn() == FollowPlayer && Manager->GetPetList().Contains(Pet)
 				&& FVector::DistSquared(Center, Pet->GetActorLocation()) <= RadiusSquared)
 			{
 				Pet->Heal(HealPerTick);

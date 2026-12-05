@@ -9,7 +9,7 @@
 #include "Data/WeaponEffectDataAsset.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
-#include "Item/Projectile/BaseProjectile.h"
+#include "Combat/PetSkillProjectile.h"
 
 TSharedPtr<FPetActiveSkillAssetPreloader> FPetActiveSkillAssetPreloader::Request(
 	const FSoftObjectPath& SkillPath, FOnPetActiveSkillPrepared OnComplete)
@@ -118,10 +118,15 @@ void FPetActiveSkillAssetPreloader::OnBatchLoaded()
 	}
 
 	// 필수 실행 리소스 검증 후 준비 결과 전달
-	if (Projectile && (!Projectile->ProjectileClass.Get() || Projectile->ProjectileClass.Get()->HasAnyClassFlags(CLASS_Abstract)))
+	if (Projectile)
 	{
-		Finish(TEXT("스킬 발사체 클래스 로드 실패"));
-		return;
+		const UClass* ProjectileClass = Projectile->ProjectileClass.Get();
+		if (!ProjectileClass || !ProjectileClass->IsChildOf(APetSkillProjectile::StaticClass())
+			|| ProjectileClass->HasAnyClassFlags(CLASS_Abstract))
+		{
+			Finish(TEXT("생성 가능한 스킬 전용 발사체 클래스를 지정해야 합니다."));
+			return;
+		}
 	}
 	if (!UWeaponEffectDataAsset::ValidateLoadedBindings(*Skill, RootBindings, {}, Errors))
 	{

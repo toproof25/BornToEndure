@@ -7,7 +7,7 @@
 #include "Algo/AllOf.h"
 #include "Component/PetStatComponent.h"
 #include "Data/WeaponEffectDataAsset.h"
-#include "Item/Projectile/BaseProjectile.h"
+#include "Combat/PetSkillProjectile.h"
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
@@ -99,9 +99,10 @@ EDataValidationResult UPetActiveSkillDataAsset::IsDataValid(FDataValidationConte
 	if (const auto* Projectile = Effect.GetPtr<FPetSkillProjectileEffect>())
 	{
 		const UClass* ProjectileClass = Projectile->ProjectileClass.LoadSynchronous();
-		if (!ProjectileClass || ProjectileClass->HasAnyClassFlags(CLASS_Abstract))
+		if (!ProjectileClass || !ProjectileClass->IsChildOf(APetSkillProjectile::StaticClass())
+			|| ProjectileClass->HasAnyClassFlags(CLASS_Abstract))
 		{
-			Context.AddError(FText::FromString(TEXT("스킬 발사체 클래스가 유효하지 않습니다.")));
+			Context.AddError(FText::FromString(TEXT("생성 가능한 스킬 전용 발사체 클래스를 지정해야 합니다.")));
 			return EDataValidationResult::Invalid;
 		}
 		return UWeaponEffectDataAsset::ValidateBindings(*this, Projectile->OnHitEffects, {}, Context);
