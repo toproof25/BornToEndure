@@ -56,6 +56,8 @@ TestResults/
 Binaries/*
 Intermediate/*
 Saved/Config/*
+/.agents
+/.codex
 
 # ========== IDE 폴더 ==========
 .vscode/
@@ -80,3 +82,5 @@ Saved/Config/*
 ue-mcp.local.yml
 /BornToEndure.slnx
 /Automation_BornToEndure.slnx
+/.agetns
+/.gemini

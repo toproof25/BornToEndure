@@ -1,19 +1,15 @@
 ue-mcp:
   version: 1
   disable:
-    - material
-    - animation
     - landscape
     - pcg
     - foliage
-    - niagara
     - audio
     - pie
     - gameplay
     - gas
     - networking
     - demo
-    - statetree
     - chooser
     - epic
     - fab
