@@ -1,38 +1,37 @@
 ﻿# Pet AI 재설계 및 이행 계획
 
-기준일 2026-12-05 · `main@0798993` · 설계 상태 **제안** · 구현 및 게임 테스트 **NOT RUN**
+기존 기준선 2026-12-06 KST · `main@b5341cafd032d0d06fedb0d22a070300246d0dfd` · 설계 개정 · 구현·빌드·게임 테스트 **NOT RUN**
 
-범위는 [계획 가이드](../Guides/PetAIReworkPlanning.md)의 R01–R12다. F01–F03은 확장 계약만 다룬다. 이 문서의 Proposed 이름은 후속 작업의 설계 식별자다. 각 단계 착수 시 해당 파일·에셋의 Change Plan과 별도 승인이 필요하다.
+[계획 가이드](../Guides/PetAIReworkPlanning.md)의 R01–R13 및 D01–D08을 확정 정책의 원본으로 사용한다. F01–F05는 확장 계약이다. 가이드는 확정 정책을, 이 문서는 기술 기본안과 검증을 관리한다. Proposed 이름·내부 자료구조·엔진 Task·시험 모듈 구성은 근거에 따라 선택한다. 단계별 구현·변경 승인에는 AGENTS.md를 적용하며 문서가 추가 승인 절차를 만들지 않는다.
 
 ## Part I. 전체 설계
 
 ### 1. 요약
 
-**StateTree 한 개가 Pet 한 마리의 현재 행동을 실행하고, C++가 명령 수락과 유효성을 판정하는 구조**를 권장한다. 기존 Character가 생존 상태를, Combat이 발사·시전·쿨다운을 계속 소유한다. 첫 적용 대상은 격리한 시험용 Pet이다. 기존 BT Pet과 같은 월드에서 동작을 비교한 뒤 DA 단위로 전환한다.
+플레이어는 Focus를 지정하고, AttackTarget·UseSkill·InteractTarget은 발령 시 대상 스냅샷을 받는다. C++ 정책이 Pet별 명령과 실행 권한을 결정하고, Controller 소유 StateTree Brain 하나가 행동을 실행한다. Character는 생존·전술·명령을, Combat은 공격·시전·쿨다운을 소유한다.
 
-현재 가장 큰 공백은 AI 종류보다 명령 계약이다. 플레이어 주변 후보를 주기적으로 덮어쓰는 구조에 Free나 Focus를 붙이면 표적과 이동 요청의 소유자가 불분명해진다. 시전 종료 후 기존 공격을 곧바로 재개하는 경로도 Stop·Recall과 충돌할 수 있다. 따라서 명령 정책, 단일 실행기 수명, 이동·표적·시전 순으로 검증한다.
+Guard는 제한 검색 실패 후 원래 지점을 유지한다. Free는 교전할 적이 없으면 배회한다. Stop 중 명시 적 스킬은 스킬 권한만 받아 접근·시전하고 정상 완료 시 Follow와 전투 허용을 적용한다. 더 최신 사용자 입력이 해당 완료 효과보다 우선한다. 시험 DA로 실행기를 증명한 뒤 운영 DA를 한 번에 하나씩 전환한다.
 
 ### 2. 저장소와 환경 기준선
 
-| 항목 | 확인한 근거 | 적용 범위 |
+| 근거 | 확인한 사실 | 남은 검증 |
 |---|---|---|
-| 브랜치 | 조사 시작 시 `git status --short --branch`는 `main...origin/main`, 변경 항목 없음 | 로컬 기준선. 원격 재조회는 수행하지 않음 |
-| 엔진 | [uproject](../../BornToEndure.uproject)의 EngineAssociation 5.8. 설치본 `D:/EpicGames/UE_5.8/Engine/Build/Build.version`은 5.8.4, CL 58902052 | Saved/Logs/BornToEndure_2.log에도 같은 에디터 시작 버전. 조사 시 프로세스 목록에서 실행 중 UnrealEditor를 확인하지 못함 |
-| 모듈 | [Build.cs](../../Source/BornToEndure/BornToEndure.Build.cs)에 AIModule, NavigationSystem, EnhancedInput, StateTreeModule, ImGui. uproject에 GameplayStateTree 활성화 | 플러그인 기술자는 StateTree를 의존하고 GameplayStateTreeModule을 제공. 게임 모듈이 AI용 컴포넌트를 직접 쓸 때 해당 모듈 의존성을 추가해야 함 |
-| 설치 API | GameplayStateTreeModule의 `Components/StateTreeAIComponent.h`, `StateTreeComponent.h`: AI schema, SetStateTree, SetStartLogicAutomatically, StartLogic, StopLogic. StateTreeModule의 `StateTreeTaskBase.h`: EnterState, ExitState, Tick | 엔진 C++ 선언 확인. 프로젝트의 태스크 바인딩·에셋 컴파일은 P03에서 검증 |
-| 이동·질의 | AIModule의 `AIController.h` MoveTo/OnMoveCompleted, `Navigation/PathFollowingComponent.h` OnRequestFinished, `EnvironmentQuery/EnvQueryManager.h` RunQuery/AbortQuery. NavigationSystem의 `NavigationSystem.h` ProjectPointToNavigation | EQS 런타임 API와 EnvironmentQueryEditor 과거 로드 기록 확인. Pet용 쿼리 에셋·실측 없음 |
-| Editor 검사 | 이번 세션에 프로젝트 ue-mcp 호출 도구가 노출되지 않음. project/get_status, 도구 스키마 조회, 라이브 그래프·Details·PIE 조회 미실행 | 설치된 Bridge, 패키지 이름, 과거 로그는 라이브 연결 증거가 아니다. P00에서 연결되면 status → 관련 검색·describe → 읽기. 미연결 시 Editor에서 수동 확인 |
+| Git | `main@b5341ca`. 최종 검토 시작 시 두 계획 문서에 앞선 작업본 변경이 존재 | 후속 단계 착수 시 HEAD와 변경 상태 재확인 |
+| 설치본·모듈 | `C:/Program Files/Epic Games/UE_5.8/Engine/Build/Build.version`은 5.8.4 CL 58902052. uproject EngineAssociation은 5.8이며 GameplayStateTree 활성화. Build.cs에 AIModule, NavigationSystem, EnhancedInput, StateTreeModule, ImGui 존재 | P03의 GameplayStateTreeModule 링크/UHT/UBT. 실행 중 에디터의 버전 문자열과 플러그인 상태는 P00에서 대조 |
+| StateTree 설치 헤더 | GameplayStateTreeModule의 `Components/StateTreeAIComponent.h`, `StateTreeAIComponentSchema.h`, `StateTreeComponent.h`에 AI schema·Start/Stop·자동 시작·`SendStateTreeEvent`. StateTreeModule의 `StateTreeTaskBase.h`에 EnterState, ExitState, Tick, `bShouldStateChangeOnReselect`; `StateTreeTypes.h`에 OnEvent/OnStateCompleted | 새 에셋에서 전이 배치, 같은 Leaf 재선택, Instance Data, 종료 결과를 P03에서 증명 |
+| 이동 설치 소스 | AIModule의 `AIController.cpp`는 `MoveTo` 안에서 AlreadyAtGoal/일부 실패 시 `RequestMoveWithImmediateFinish` 호출. `PathFollowingComponent.cpp`의 `OnPathFinished`가 `OnRequestFinished` 방송. Possess 자동 시작은 `bStartAILogicOnPossess`에 따름 | P04에서 반환 전후 완료·Abort 및 실제 Nav 유효성 검증 |
+| Nav·EQS·입력 | `NavigationSystem.h`의 `ProjectPointToNavigation`·`GetRandomReachablePointInRadius`, AIModule `EnvQueryManager.h`, EnhancedInput의 `EnhancedInputComponent.h` 확인 | P04 샘플 선택·투영, P08 키 충돌·포커스. 실제 EQS 실행은 범위 밖 |
+| 테스트 설치본 | Core `Misc/AutomationTest.h`, Developer/FunctionalTesting `FunctionalTest.h`와 Build.cs, `FunctionalTestingEditor`의 Editor 모듈 및 기본 비활성 기술자 확인 | P00에서 라이브 활성 상태, BP 생성 가능 여부·발견·실행, 에디터 모듈 필요성 확인. 빌드·실행은 NOT RUN |
+| ue-mcp | 이전 개정의 `project/get_status`가 이 프로젝트 라이브 연결을 확인. Blueprint 부모·CDO 및 Asset Registry 저장 역참조를 읽음. 프로젝트 노출 목록에 statetree·pie·epic 제한 표시 | P00에서 현재 맵·그래프·기능 테스트를 승인된 editor 경로로 확인. 레지스트리는 미저장·런타임 참조를 포함하지 않음 |
 
-**에셋 증거의 깊이.** 다음은 디스크 경로와 패키지에 남은 이름을 읽은 결과다. 그래프 연결·활성 브랜치·BP 상속 기본값은 P00에서 에디터로 확인한다.
-
-| 확인한 패키지 | 확인한 이름·경로 | 남은 확인 |
+| 에셋 | 확인 증거 | 후속 판독 |
 |---|---|---|
-| `/Game/Data/DataTableRow/DT_Pet` | PetDataRow, DA_Pet_Test_01·02 | 행별 실제 데이터와 다른 참조자 |
-| `/Game/Data/Pets/DA_Pet_Test_01`, `/Game/Data/Pets/DA_Pet_Test_02` | 양쪽 모두 /Game/AI/Pet/BT_Pet. 각각 DA_Skill_TestPowerShot, DA_Skill_TestHealingField | 현재 Details, 유효 거리·기본 스탯, 오버라이드 |
-| `/Game/AI/Pet/BT_Pet`, `/Game/AI/Pet/BB_Pet` | BT에 BB_Pet, BTService_PetRadar, BTService_PetActiveSkill, BTTask_PetAttack, **BTTask_MoveTo**, BTTask_Wait, TargetEnemy, OwnerActor, bIsTooFar, bInAttackRange, MoveTargetLocation 이름 | 노드 순서·옵저버 중단·실제 키 타입·서비스 주기. 커스텀 MoveToAttackPosition의 실제 사용처는 미확인 |
-| `/Game/Bluepinrts/BP_PetCompanionCharacter`, `/Game/AI/Pet/BP_PetCompanionAIController` | 앞 패키지에 BP 컨트롤러 경로, 뒤 패키지에 PetCompanionAIController와 BT_Pet. 네이티브 Character 기본값은 APetCompanionAIController | BP 부모·최종 AIControllerClass·CDO를 읽어 대조 |
-| `/Game/Maps/PetTest` | DefaultEngine.ini의 EditorStartupMap. 패키지에 BP_EnemySpawnDirector, BP_EnemySpawner 이름 | 월드, GameMode, NavMesh 연속/단절 구역, 디버그 Actor, 자산 저장 상태 |
-| `/Game/EnhacedInput/IMC_PlayerInputMappingContext`, `/Game/EnhacedInput/IMC_UIInputMappingContext`, `/Game/UI/Main/WBP_PlayerHUDWidget` | 파일 존재. 현재 경로 철자 유지 | 입력 중복, UI 포커스, 네이티브 위젯 계약, 실제 BP 기본값 |
+| `/Game/Bluepinrts/BP_PetCompanionCharacter` | 부모 PetCompanionCharacter, PetBaseData None. 저장 참조는 AttckHitLevel, PetAITest_BP_CPP | 배치 인스턴스 오버라이드, 실제 초기화 경로 |
+| `/Game/Bluepinrts/BP_PetCompanionCharacter2` | 같은 부모, PetBaseData는 DA_Pet_Test_01. BP_PlayerCharacter의 저장 참조와 PetLifecycleTests·PetHealthTests·PetDamageTests·PetItemStatTests·WeaponEffectTests의 로드 경로 확인 | 플레이어 Manager의 실제 템플릿 값과 스폰 시 DA 우선순위 |
+| 두 Pet BP 및 `/Game/AI/Pet/BP_PetCompanionAIController` | 양쪽 CDO가 PlacedInWorldOrSpawned 및 해당 Controller BP를 사용. Controller 부모 PetCompanionAIController, BehaviorTreeAsset은 BT_Pet, bStartAILogicOnPossess는 False | 전환 시 BP 오버라이드와 실제 런타임 Brain 확인 |
+| `/Game/AI/Pet/BT_Pet`, `/Game/AI/Pet/BB_Pet` | BT 역참조는 Controller BP, DA_Pet_Test_01·02. BB 역참조는 BT_Pet과 `/Game/Test/AI_BP_vs_CPP_Performance/BT_TestPet_Blueprint` | 활성 노드·BB 타입·서비스 주기·옵저버, 커스텀 이동 태스크 실사용 |
+| `/Game/Data/DataTableRow/DT_Pet`, `/Game/Data/Pets/DA_Pet_Test_01`, `/Game/Data/Pets/DA_Pet_Test_02` | 패키지 존재. 기존 조사에서 DA_Skill_TestPowerShot·DA_Skill_TestHealingField 이름 확인 | DT 행별 참조, DA 실제 유효값과 스킬 override |
+| `/Game/Maps/PetTest`, `/Game/Maps/PetAITest_BP_CPP`, `/Game/EnhacedInput/IMC_PlayerInputMappingContext`, `/Game/EnhacedInput/IMC_UIInputMappingContext`, `/Game/UI/Main/WBP_PlayerHUDWidget` | 저장소 패키지 존재. PetTest는 기존 통합 관찰 환경 | 월드·Nav·입력·WBP 바인딩과 실제 포커스 모드 |
 
 ### 3. 현재 구현과 호출 흐름
 
@@ -47,200 +46,181 @@
 | 스킬 → 종료 | `AI/Pet/BTService_PetActiveSkill.cpp`이 복귀 키와 생존 확인 → `Component/PetCombatComponent.cpp` TryUseActiveSkill(449). 스킬·대상·효과 리소스와 공격 문맥 캡처, 쿨다운 시작, 일반 공격 정지. CastSeconds=0이면 같은 호출에서 완료, 그 외 타이머와 세대 사용 | CompleteActiveSkillCast(502)는 대상·월드 재검사 후 효과 또는 실패 처리. 완료 및 CancelActiveSkill(629)에서 StartAttack 경로 존재. Self 회복은 FollowPawn의 Manager에서 부상 아군을 찾고 일부 Self 효과는 적 후보도 요구. Manual도 기존 데이터 검증을 통과해야 함 |
 | 피해 → Downed | Character::TakeDamage → Stat의 HP 차감 → HP≤0이면 EnterDowned(352). MaxHealth 변화와 생성 직후도 진입 가능. 생존 상태를 먼저 바꾸고 상태효과·시전·공격 해제, AI::StopForDowned, 이동 비활성화, OnPetLifeStateChanged | 소유·장비 보존. Heal은 Alive만 허용. 확인한 경로에 부활 없음. 적 AI는 별도 BaseEnemyAIController의 BT를 사용하며 ABaseEnemyCharacter가 활성 세대와 전투 준비 상태 소유 |
 | 제거 → 정리 | Manager::RemovePet → 목록·델리게이트 정리 → Destroy 실패 시 복구. 외부 Destroy는 HandlePetDestroyed, 월드 종료는 Manager::EndPlay에서 대기 로드 취소. Character::EndPlay가 Stat 구독 해제·ShutdownCombat·UnPossess, Controller::OnUnPossess가 이동·Focus·Brain·BB 정리 | 이미 전달 중인 완료 이벤트·풀 반환은 Destroy만으로 검출 불가. `Data/CombatDamageEvent.cpp` FCombatTargetRef::Capture/IsCurrent는 Enemy 재활성 세대 검사. 일반 공격은 현재 약참조를 유지하다 BuildAttackInfo에서 재캡처하므로 이전 생명과 새 생명 구분 보강 필요 |
+| 플레이어 상호작용 | `APlayerCharacter::Interact` → `UInteractionComponent::TestInteraction` → `PerformInteractionTrace` → `IInteractable::Interact(APlayerCharacter*, ADefaultPlayerController*)` 호출 | 플레이어·상점 경로는 보존. Pet 자격·취소·예약·완료를 표현하는 계약은 별도 검증 필요 |
+| 장비·스탯·시너지 | PetItemComponent::TryAddItemInternal/TryRemoveItem → RebuildSynergyState → PetStatComponent::ApplyModifierBatch로 가역 스탯 적용. RefreshActiveSkillOverride → PetCombatComponent::RefreshActiveSkillLoad → PetActiveSkillAssetPreloader lease | Item이 장착과 시너지, Stat이 최종 범위·HP, Combat이 유효 스킬·lease를 소유. 신규 AI는 정의와 최종 스탯을 읽고 기존 거래에 관여하지 않음 |
+| 투사체·풀 | Combat::BuildAttackInfo/SpawnWeapons → 무기 발사 → ObjectPoolSubsystem::RequestPoolActor/ReturnPoolActor. Enemy의 ActivateActor·DeactivateActor가 활성 세대를 갱신하고 피해 문맥은 FCombatTargetRef로 세대를 검사 | 이동/발사 권한은 이전 세대에서 즉시 회수. 이미 전달된 지속 효과와 발사체 사용권은 기존 수명으로 회수 |
+| 관찰·테스트 | PetDebugComponent::DrawManagementTab/ApplyPendingAction은 현재 월드의 지연 조작. PetLifecycleTests는 BP_PetCompanionCharacter2와 BT 준비를 검사하며, PetActiveSkillTests는 현재 정의 검증 | ImGui는 공통 러너 호출과 결과 표시에 사용. 레거시 Automation을 유지하고 새 이동/시전·실행기 테스트는 해당 단계에서 추가 |
 
 관련 증거는 [Manager](../../Source/BornToEndure/Component/PetManagerComponent.cpp), [Character](../../Source/BornToEndure/Character/Pet/PetCompanionCharacter.cpp), [AIController](../../Source/BornToEndure/Character/Pet/PetCompanionAIController.cpp), [Radar](../../Source/BornToEndure/AI/Pet/BTService_PetRadar.cpp), [Combat](../../Source/BornToEndure/Component/PetCombatComponent.cpp), [기존 수명 테스트](../../Source/BornToEndure/Tests/PetLifecycleTests.cpp)에 있다. 별도 UPetManager는 단순 ActorComponent이고 PlayerCharacter가 생성하는 소유 관리자는 UPetManagerComponent다.
 
 ### 4. 요구사항 차이
 
-| ID | 상태 | 현재 근거 → 필요한 동작 |
+| ID | 상태 | 관찰 → 필요한 변경 |
 |---|---|---|
-| R01 선택 | Partially Implemented | PetList·GUID·상세 선택 존재 → 고정 슬롯·개별/전체 명령·수신 결과 필요 |
-| R02 Idle | Unverified | BT 패키지에 Wait 이름 존재 → 의미 있는 현재 위치 대기와 확장 가능한 진입/종료 검증 필요 |
-| R03 Returning | Partially Implemented | 거리 키·자동 스킬 차단 존재 → 복귀 완료 반경, 시전 보호, 명시적 Recall과 재평가 필요 |
-| R04 일반 전투 | Conflicting | 기존 Combat 발사 재사용 가능. Radar가 더 가까운 적으로 교체하고 접근점·실제 사거리 불일치 가능 |
-| R05 스킬 | Partially Implemented | 자동 평가·세대·취소·쿨다운 존재 → Pet별 자동 설정, 수동 지시, 시전 중 최신 의도 및 모든 종료 분기 필요 |
-| R06 Downed | Partially Implemented | 체력·이동·BT·전투 차단 구현 → 새 실행기, 명령 거부, 대기 의도까지 포함한 정리 필요 |
-| R07 Stop | Missing | 전술을 유지한 자율 전투 허용 정책과 직접 명령 처리 규칙 필요 |
-| R08 Free | Conflicting | Owner 기준 반환·탐지 → Owner와 거리에 무관한 Pet 중심 활동 필요 |
-| R09 Follow | Partially Implemented | Owner 추적·거리 클램프 존재 → 경계 떨림 방지, 도달 가능 위치, 복수 슬롯 복귀 필요 |
-| R10 Guard | Missing | 고정 지점·검증·경계 복귀·표식 수명 필요 |
-| R11 Focus | Missing | AIController의 회전 SetFocus는 시각적 조준. 명시적 공격 명령·Guard 판정·실패 종료 필요 |
-| R12 Reset/Recall | Missing | 기본 Follow 설정 초기화와 일시적 플레이어 복귀를 구분하는 계약 필요 |
-| F01 Mounted | Missing | 보행 AI에서 플레이어 이동 권한으로 넘기는 수명 계약 필요 |
-| F02 장치 | Partially Implemented | FCombatTargetRef와 피해 이벤트는 Actor 입력 지원. Combat과 일부 스킬은 ABaseEnemyCharacter 요구. 명시적 타격 가능 계약 필요 |
-| F03 EQS | Unverified | 설치 API 확인. Pet에서 실행되는 질의·정확도·비용은 미확인 |
+| R01 | 일부 구현 | PetList·GUID·상세 보기 → 고정 슬롯, 스냅샷 배분, 수신 결과 |
+| R02 | 미확인 | BT에 Wait 이름 → 현재 위치 대기, Free 배회 실패 대기 |
+| R03 | 일부 구현 | Owner 거리 키 → 실제 도착·복귀 히스테리시스와 직접 지시 교체 |
+| R04 | 충돌 | Player 기준 Radar가 최근접 적을 덮어씀 → Pet 중심·세대 기반 유지·실사격점 |
+| R05 | 일부 구현 | 시전 스냅샷·쿨다운 재사용 → 스킬 접근 권한·조건 재검증·최신 의도 |
+| R06 | 일부 구현 | Character Downed·BT/전투 정리 → 새 Brain과 모든 의도·예약 정리 |
+| R07–R10 | 일부 구현/누락 | Follow용 거리 동작만 확인 → Stop 권한, Free 배회, Guard 지점과 유한 검사 |
+| R11–R12 | 누락 | Combat 조준 회전·일부 복귀 → 독립 Focus, 직접 공격, Reset·Recall |
+| R13 | 누락 | 플레이어 전용 Interact 호출 → 검증용 Pet 상호작용 대상·예약·결과 |
+| F01–F05 | 확장 전용 | 일부 기반 API 존재 → 이동 권한, 대상 자격, 후보 공급, 예약과 결과 사유 경계 |
 
-### 5. 실행 방식 비교
+### 5. 실행기 이행
 
-| 후보 | 전환·인터럽트·비동기 | 재사용·자산·검증 | 판단 |
-|---|---|---|---|
-| BT 개선 | BB 키와 데코레이터로 분기 가능. 시전 보호·명령 교체·잠재 이동의 옵저버 중단 순서를 트리 전체에서 맞춰야 함 | 기존 DA/BT 변경량이 작고 BT 디버거 활용. Guard·Focus·Mounted 조합 확대 시 BB와 행동 권한의 중복 위험 | 단기 유지 및 비교 기준 |
-| StateTree + C++ 정책 | Idle·Returning·Chasing·Attacking·Casting의 진입/종료가 이동 요청·구독 수명과 대응. Downed는 즉시 외부 중지 | 신규 에셋·schema와 바인딩 비용. 정책은 월드 없는 테스트, 행동은 월드 테스트. 기존 Combat·데이터 재사용 | **선택**. 한 Pet당 한 실행기, C++에서만 명령 채택 |
-| C++ 계층 상태 머신 | 수명·재진입을 직접 제어, 유닛 테스트 용이 | 디버그 이력·상태 전이·디자이너 편집 경로를 직접 유지. 현재 규모에서 엔진 기능과 겹침 | StateTree 단일 실행 증명이 실패할 때 재설계 후보 |
-| BT와 StateTree 기능 분담 | 한 Pet에서 추적·공격을 양쪽에 나누면 MoveTo·중단·공격 재개 순서가 중복 | 기존 자산을 빨리 재사용하지만 두 디버거로 하나의 명령을 추적해야 함 | 같은 Pet의 동시 실행 제외. 서로 다른 Pet의 단계적 비교만 허용 |
+StateTree 채택은 확정이다. 시험 DA만 새 실행기를 사용한다. 이전 DA는 직렬화 기본 BT와 기존 스폰 경로를 유지하며 새 명령은 `UnsupportedExecutor`로 반환한다. 동일 월드의 서로 다른 Pet에서 비교하고 같은 Pawn의 동시 실행을 금지한다. Enemy BT는 현행 유지한다.
 
-EQS는 어느 실행 방식에서도 위치 제공자로 연결할 수 있다. Mounted도 실행기 교체보다 이동 권한 분리가 먼저다. 네 방식 간 성능 우열은 실측 전 미정이다.
+### 6. 목표 구조와 데이터 소유권
 
-### 6. 목표 구조
-
-```mermaid
+~~~mermaid
 flowchart LR
-  Input[Enhanced Input / HUD] --> M[PetManagerComponent: 슬롯 선택·배분]
-  M --> P[PetCompanionCharacter: 수신·의도·생존]
-  P --> C[PetCompanionAIController: 현재 Pawn에서 재평가]
-  C --> S[StateTree: 행동 진입·종료]
-  S --> N[Controller: 이동 요청과 결과]
-  S --> B[PetCombatComponent: 발사·시전]
-  B -->|시전 종료| C
-  N -->|이동 완료| C
-  P -->|Downed| C
-```
+    PC[PlayerController Focus] -->|발령 시 스냅샷| PM[PetManagerComponent]
+    PM -->|슬롯 GUID와 명령 순번| PET[PetCompanionCharacter]
+    PET --> POLICY[PetCommandPolicy]
+    POLICY -->|실행 의도| AI[PetCompanionAIController]
+    AI -->|재평가 이벤트| ST[StateTree Leaf]
+    ST -->|이동 요청| AI
+    ST --> COMBAT[PetCombatComponent]
+    ST --> TARGET[상호작용 대상]
+    COMBAT -->|시전 결과| AI
+    TARGET -->|실행 ID와 결과| AI
+~~~
 
-StateTree의 Root 아래 Alive/Autonomous에 Idle, Returning, Chasing, Attacking, Casting을 둔다. Alive는 실행 전제다. Downed이면 바깥에서 즉시 중단한다. Mounted 및 Interacting은 미래 확장 위치다. 정책이 현재 사실에서 **다음 행동**을 산출하고 Tree가 실행한다. 현재 행동 표시는 활성 leaf에서 파생한다. Combat 시전 기록이 있으면 Casting 외 행동은 시작할 수 없다. 일반 의도 입력·이동 완료·대상 상실·시전 종료·경계 점검이 재평가 계기다. 한 호출 안의 여러 이벤트는 합쳐 처리하고 즉시 완료되는 스킬의 재귀 시전을 막는다.
+PlayerController의 Focus와 각 Pet의 대상을 독립 보관한다. Manager는 PetList, 고정 슬롯과 소유 세대, 배분 순번을 관리한다. Character는 LifeState, ControlMode, Tactic, Stop, AutoSkill과 Active/Pending/Resume을 보관한다. Policy는 값 입력에서 수락 결과와 효과를 산출한다. Controller는 현재 Pawn의 실행 기록과 요청 수명을 보관한다. Action State는 실제 Leaf와 실행 기록에서 파생한다. Combat은 무기·협의된 발사 권한, 시전·쿨다운·lease를 다룬다. DA는 실행기 선택과 조정값만 제공한다. 검증용 상호작용 대상은 자체 실행·결과·예약을 관리한다.
 
-### 7. 데이터 소유권과 접근
+### 7. 명령과 실행 권한
 
-| 데이터 | 단일 변경 권한·수명 | 소비자·표현 |
-|---|---|---|
-| 네 슬롯·선택 | Player의 Manager. 슬롯 번호와 InstanceId 연결, 소유 원본 PetList 유지. 선택은 현재 소유 세대에만 유효 | 입력·HUD·ImGui는 조회/요청. 상점·보상·검사용 선택과 별도 |
-| LifeState / HP | Character::EnterDowned / StatComponent. Pet 생성~소멸 | 명령 및 실행기는 IsPetReady/IsPetAlive 사용. Downed를 Tree/BB에 독립 저장하지 않음 |
-| Tactic·Stop·AutoSkill·Guard 위치·활성/대기 지시 | Character에 값 구조체 하나. 기본 Follow, 전투 허용, 자동 스킬 켬. Manager가 수신자에게 요청. Controller 교체 후에도 설정 유지 | 검증된 읽기 전용 뷰. Marker는 위치의 표시물 |
-| ControlMode | Character가 이동 소유자를 정함. 현재 Autonomous 고정, Mounted 전환은 미래 | AI 이동 진입점은 권한을 검사. Player 소유와 활동 Anchor를 분리 |
-| 현재 행동·경로·탐지 후보 | Controller가 소유한 StateTree의 실행 상태와 요청 기록, Possess 구간에만 유효. 자동 추적 후보는 세대 포함 참조 | Tree는 실행 중인 이동/공격만 소유. 디버그 스냅샷은 복사본. Focus 표적은 직접 명령의 payload에서 파생 |
-| 공격·시전·사거리 | Combat이 발사 대상과 타이머, ActiveSkillCast, 쿨다운, 장착·스킬 효과 lease 소유. Stat 최종 AttackRange·무기/스킬 DA의 기존 수치 사용 | 후보와 발사를 구분. 발사 허가는 세대가 붙은 행동에만 유효. 같은 공격의 세대를 발사 시 새로 얻지 않음 |
-| 조정값 | PetBaseDataAsset에 AI 설정 값 구조체 추가 제안. 거리 cm, 시간 초. 탐지·선호 거리 비율, 전술 반경, 복귀 완료/시작, 재경로·검사 주기, 대형 간격, 제한된 재시도 | 유한값, 양수 주기, 0 < 완료 < 시작 ≤ 활동 반경, 대형 오프셋 < 완료 반경, 선호 공격 거리 ≤ 최종 사거리. 정확한 튜닝값은 P00 에셋 읽기와 P04 실측에서 확정. 장착으로 바뀌는 사거리를 DA에 복제하지 않음 |
+[가이드 R01–R13 및 D01–D08](../Guides/PetAIReworkPlanning.md#5-final-functional-specification)을 정책 원본으로 적용한다.
 
-### 8. 명령, 상태 전이, 경계 판정
+1. 조준 입력을 검증해 Player Focus를 설정한다. 함께 공격하는 입력은 이번 지정에서 성공한 스냅샷만 사용한다. Attack·적 대상 스킬은 발령 시 한 번 캡처한 `FCombatTargetRef`를 전달한다. Self는 Combat의 자격 규칙을 사용한다. 상호작용 대상의 약참조·대상 수명 토큰은 전투 세대와 별개다.
+2. Manager가 배분 전 한 번 순번과 수신자 GUID를 확정한다. 각 수신자에서 소유·월드·생명·Ready, 지시 자격·이동 권한, 순번을 검증한다. `Rejected`는 기존 지시를 보존한다. 방송 전 정책과 무효화 상태를 확정하고 다음 수신자를 다시 검증한다.
+3. Character는 Active 하나, 보호 구간의 최신 Pending 하나, D08 전용 재개 기록 하나를 두는 것이 기본안이다. 설정은 필드별 최신 값과 Reset·Stop 등 순번 경계를 기록한다. 예전 전체 배분이 재진입한 새 지시를 덮어쓰면 안 된다. 이동 전 스킬은 Recall로 교체 가능하다. 실제 Casting은 최신 유효 명령을 보류하며, 순번 기준 교체는 원래 명령에 `Superseded`를 연결한다.
+4. 완료는 동일 생명·실행 세대에서 한 번 기록한다. Downed·제거를 먼저 처리한다. 더 최신에 수락한 직접 지시나 Reset이 있으면 이전 적 시전의 기본 Follow·Stop 해제를 건너뛴다. 그 외에는 더 최신 전술·전투 허용 설정이 해당 완료 효과보다 각각 우선한다. 최신 유효 지시 적용 뒤 D08의 이전 공격을 재평가한다. 사망·풀 재사용·실패·취소는 이유가 있는 종결이며 새 명령을 재귀로 시작하지 않는다.
+5. Controller는 명령 소유권을 일반 공격, 스킬 접근·발동, 상호작용, 반환과 배회에서 각각 검사한다. Stop이나 자격 상실 시 신규 실행을 회수한다. 이미 시작한 탄환·지속 효과는 기존 수명을 따른다.
 
-**수신 계약(제안).** 요청은 일련번호, 종류, 수신 대상 슬롯/GUID 스냅샷, 필요 시 FCombatTargetRef 또는 유한한 월드 좌표를 담는다. 설정은 SetTactic(Follow/Free/Guard), SetCombatEnabled, SetAutoSkill, Reset. 직접 지시는 Focus, Recall, UseSkill. 입력 시 전술·Stop·스킬 정책은 토글을 절대값으로 변환한다. 전체 명령에서 Pet마다 반대로 토글되지 않게 한다. Manager는 슬롯 순서로 독립 호출하며 방송 재진입 후 다음 수신자의 소유·월드·생존을 재검사한다.
+**명령 종결과 실행 중단.** 수동 스킬이 직접 Attack을 중단하면 당시 작동하던 공격 실행만 회수한다. 원래 OrderSequence를 재개 후보로 보관하며 이 시점에 Superseded나 다른 종결 결과를 내지 않는다. 재개 시 같은 주문으로 새 ActionGeneration을 사용하고 Accepted를 다시 내지 않는다. 새 유효 직접 지시는 보관한 주문을 Superseded로, Stop·Reset·전술 변경·Downed·제거는 취소로, 대상 세대 소실은 Failed(TargetLost)로 종결한다. 먼저 종결된 건은 재개 불가이며 최종 결과는 한 번이다. 자율 공격은 명령 순번 없이 기존 표적 후보만 재평가한다. 스킬 실패 후에도 동등한 재검증을 거쳐 공격 재개를 허용하는 것은 D07의 설정 보존과 양립하는 DEFAULT다. 접근·시전의 실패는 스킬 주문을 별도로 종료한다.
 
-| 수신/실행 | 판정 |
+### 8. StateTree·이동·비동기 실행
+
+**실행 계층(제안).** Root → Alive → Autonomous 아래 Casting, Returning, Approaching, Attacking, Interacting, Roaming, Idle을 둔다. Interacting은 검증용 계약까지 사용한다. Mounted는 향후 별도 이동 권한으로 처리한다. Parent는 읽기와 공통 조건만 맡고 Leaf만 실행한다. Downed는 Character에서 즉시 중단한다.
+
+**전환 계약(제안).** Controller가 권한·의도를 먼저 확정하고 `SendStateTreeEvent`로 재평가를 요청한다. Autonomous 공통 OnEvent 전이에서 활성 실행 키와 새 의도의 차이를 검사하고 같은 가지에서 상태를 다시 선택한다. 각 Leaf 진입 조건은 확정된 행동·소유권을 검사한다. 동일 키면 전환 없이 유지한다. 도달·완료·실패는 먼저 소유 실행 결과로 접수하고 다음 의도를 평가한다. 대기 중인 Task는 Running, 소유 작업이 검증되어 끝나면 Succeeded 또는 Failed를 한 번 반환한다. Leaf의 OnStateCompleted 전이는 재선택으로 연결하고 Idle을 유효한 기본 상태로 둔다. 실행 필수 바인딩이 불가하면 진단 후 실행을 중단한다. 이벤트와 완료 트리거가 겹치면 동일 결과를 중복 적용하지 않는다. Casting 중 재선택은 현재 시전 키를 유지한다. 전이 배치·Task 반환 및 재선택 방식은 P03 에셋 시험에서 검증하는 기본안이다.
+
+**같은 Leaf의 변경.** 실행 키에는 행동, 명령 순번 또는 자율 소유자, 표적·생명 세대, 접근 목적, 목적지 revision을 포함한다. Approaching A→B, A 공격→A 스킬, 연속 Attacking 타깃 교체, Player→Guard 반환, Roam 새 점, 상호작용→적 전환에서 키 변경만 세대 증가·권한 교체를 유발한다. `bShouldStateChangeOnReselect`가 설치 헤더에 있음은 확인했다. 동일 활성 Leaf의 재진입·Exit 보장은 P03에서 시험하고, 보장이 부족하면 Controller의 단일 실행 기록에서 키 변경을 명시적으로 적용한다. Task Instance Data 또는 Controller 기록에 핸들을 보관한다. 공유 Task 정의와 비동기 콜백에 가변 런타임 데이터나 `FStateTreeExecutionContext&`를 남기지 않는다.
+
+**환경 재평가.** Controller가 원본 변경을 감지하거나 통지받아 필요한 경우에만 실행 의도를 갱신한다. 탐지 검사는 Idle·Roaming에서 적 진입을 확인한다. Anchor의 이동·설정 변경과 전투 중 현재 위치/표적의 경계·사거리 변화를 제한된 주기로 확인한다. 기존 스탯 변경 통지와 유효 장비·스킬 교체를 활용하고, Combat의 쿨다운 만료는 계산된 만료 시각 또는 제한 검사로 알린다. 표적 종료·활성 세대, 경로 종료·무효, 복귀·배회 재시도는 통지나 제한된 재검사로 처리한다. 대기·복귀·탐지의 실행 권한을 확인한 뒤 이벤트를 모으며 동일한 실행 키는 유지한다. 구체 주기·통지 방식은 P03–P06의 실제 동작과 비용을 기준으로 결정한다.
+
+| 이동 목적 | 실제 완료 조건 |
 |---|---|
-| 공통 | 권한·소유·GUID·월드·Ready·Alive → 종류/payload → 해당 행동의 전제 순. 빈 개별 슬롯·전체 빈 선택은 NoRecipient. 제거된 수신자 Gone, Downed, NotReady, NoAuthority, InvalidTarget, InvalidAnchor, Cooldown, NoSkill, OutOfRange, Unreachable 등을 구별 |
-| 결과 수명 | Accepted는 설정 적용 또는 실행 책임 인수, Deferred는 보류 슬롯 채택, Rejected는 변경 없음. 이후 Completed/Failed/Cancelled/Superseded를 원래 일련번호에 연결. 전체는 수신자별 결과를 모두 반환. 이전 결과를 성공으로 덮지 않음 |
-| 설정의 보류 | 시전 중 전술·전투 허용·자동 설정은 필드별 최신 값 유지. Guard 위치는 전술과 원자적으로 교체. 유효성은 수신 때와 적용 때 검사. 실패 시 마지막 유효 설정 유지 |
-| 직접 지시의 보류 | Focus와 Recall은 서로 교체하는 이동·표적 지시 한 칸. 수동 UseSkill은 별도 한 칸, 연타는 최신 한 건. 새 명령이 무효면 기존 명령을 보존. 수동 지시는 일회성이며 쿨다운 만료까지 자동 예약하지 않음 |
-| Reset과 순서 | Reset 수신 시 이전 설정 변경·직접/수동 대기와 활성 Focus/Recall의 **후속 의도**를 무효화. 진행 중 시전만 끝까지 허용. 이후 더 새 명령은 정상 보존. 적용 시 Follow·전투 허용, Guard 위치와 표식 제거. AutoSkill은 개인 설정을 유지하고 Reset 뒤 명시 변경은 적용 |
+| NormalAttack | 표적 세대, XY 공격 사거리, 무기별 시야와 경계 권한 |
+| ActiveSkill | 요청한 스킬·표적 세대, 실제 CastRangeCm·시야·상태 조건 |
+| Interaction | 유효 대상·예약, 상호작용 거리·위치와 승인 |
+| Return | Anchor revision, 완료 반경 및 유효한 도착 경로 |
+| Roam | 도달 가능한 지정점과 수락 반경, 권한 유지 |
 
-**충돌별 결정.** 아래에서 ‘제안’은 사양이 선택을 남긴 동작이며 §12의 확인 대상이다.
+**이동 요청.** 의도 확정 → ActionGeneration 예약 → 옛 ID·권한 분리 → Abort → 현재 세대용 완료 수신 준비 → MoveTo → 반환 코드와 ID 확정 → 조기 통지 대조 → 도착 조건 재검증 → 원래 명령 결과 확정 순으로 처리한다. 반환 전 기록한 콜백은 반환한 ID와 일치할 때만 사용한다. AlreadyAtGoal과 즉시 실패는 통지와 반환을 한 결과로 합친다. 진행 요청은 PossessGeneration·ActionGeneration·FAIRequestID·GoalRevision을 확인한다. 부분 경로·Abort는 실제 도착 성공을 뜻하지 않는다. ExitState는 자기가 열었던 핸들과 요청만 정리한다. 회복·경계·스킬·상호작용이 같은 이동 소유자를 사용한다.
 
-| 조건 | 실행·종료 규칙 |
-|---|---|
-| Downed/제거 중 시전·단체 명령 | 생존·종료 게이트가 우선. 의도/이동 세대 무효화, 시전 강제 취소, 표적·공격·경로·대기·표식 해제. 생존 Pet만 단체 명령 수행. 동기 종료 통지에도 행동 재개 금지 |
-| 시전 중 Stop/Focus/Recall/전술 변경 | 이미 시작한 시전 유지. 유효한 입력을 위 슬롯으로 합친다. 완료/실패에서 기존 타이머 재개 전 최신 정책, 직접 지시, 수동 요청을 다시 평가. 명령마다 결과 기록 |
-| Stop과 전술 | Stop을 독립 전술로 두면 이전 전술·Anchor 복원이 필요. 전투 허용 플래그로 두면 Follow는 거리 추적·복귀, Guard는 지점 유지·복귀, Free는 현재 위치 Idle. Stop은 탐색·자동 스킬·자율 사격을 종료 |
-| Stop과 직접 지시 (제안) | Stop 발령은 그보다 오래된 Focus와 대기 수동 사용을 취소, Recall은 유지. 이후 명시 Focus/UseSkill은 해당 행동만 허용. Focus 종료 후 Stop 유지. 시전 중에도 입력 순번으로 동일하게 처리 |
-| 강제 복귀 중 Focus/UseSkill (제안) | 복귀 중 새 공격·스킬 시작 금지. 최신 Focus/수동 1건씩 도착까지 보류. 새 Recall은 이전 Focus를 교체. 취소·실패·기한 만료 시 보류 결과를 종료. 도착 시 표적·사거리·쿨다운 재검사. 경계 밖이라는 이유만으로 활성 Recall을 무시하지 않음 |
-| Follow 중 Focus | 복귀 전 채택한 명시적 Focus는 그 표적에 한해 Follow 경계를 일시 해제(제안). Focus 완료·취소·실패 후 즉시 원래 경계 재평가. Free는 경계 없음 |
-| Guard 중 Focus | Guard 안에서 실제로 공격할 수 있는지 먼저 판정. 가능하면 Guard 유지. 완결된 검사에서 불가능하면 Follow로 변경하고 표식 해제 후 Focus. 완료 후에도 Follow. Nav 데이터 준비 중 등 판정 불명은 보류 후 제한 시간에 실패, 임의 전술 변경 금지 |
-| Focus 중 스킬 (제안) | 일반 공격 표적은 Focus 고정. 자동 스킬은 AutoSkill 및 전투 허용이 켜져야 하며 Enemy형이면 같은 표적만 평가. Self형은 기존 자격 검사. 유효한 수동 요청은 다음 일반 공격보다 먼저 1회 평가. 시전 중 Focus 의도는 유지하고 종료 뒤 세대 재검사 |
-| Focus 표적 사망·Destroy·풀 반환·경로 실패 | 세대 불일치 즉시 종료. 이미 달성한 공격 목표의 적 사망은 Completed, 소멸/재사용은 TargetLost, 경로 후보 소진은 Unreachable. 재출현한 같은 Actor를 재지정하지 않음. 경계와 Stop을 다시 평가 |
-| Recall/전술 변경 (제안) | Recall은 현재 Focus를 대체하고 Player Anchor로 한 번 복귀. Guard 위치·전술·Stop·AutoSkill 보존. 도착 후 Guard면 원래 지점으로 복귀. 일반 전술 변경은 이전 직접 이동 지시를 취소하고 새 Anchor로 재평가. 새 설정이 무효면 기존 상태 유지 |
-| Guard 표식·위치 소실 | 신규 지정은 투영·경로 검증 실패 시 기존 Guard 유지. 표식은 저장 좌표의 뷰이므로 소멸만으로 전술 변경 금지. 유효 좌표 자체를 복구할 수 없으면 시간 제한 후 Follow 전환·원인 기록(제안) |
-| Mounted (미래) | AI 이동 즉시 중지, 인접 Focus/공격 및 조건 충족 스킬만 허용. 이동이 필요한 지시는 MovementOwnedByPlayer로 거절. 하차 시 재소유·세대 갱신 후 전술 재평가. Downed는 탑승 해제·강제 종료 우선 |
+**수명과 엔진 연결.** Controller 소유 AI 컴포넌트를 강참조한다. StateTree 컴포넌트 자동 실행과 Controller Possess 자동 실행을 모두 끄고, 선택된 에셋·AI Schema와 현재 Pawn 컨텍스트를 검증한다. 기존 Brain을 정리한 다음 연결하고 Ready·Alive·Owner를 확인하여 StartLogic한다. 동일 세대 중복 시작은 무시한다. Downed·Owner 상실·UnPossess·EndPlay는 외부 비동기 권한부터 무효화하고 Pawn Context 해제 전 정리한다. Pet GUID·소유 세대, 적 ActivationGeneration, 스킬 ActiveSkillCastGeneration, 미래 EQS QueryID와 상호작용 실행 ID를 각각 검증한다. 외부 대상은 약참조, 소유 리소스는 반영 참조 또는 기존 lease를 사용한다.
 
-**보류 해제 순서.** 종료/Downed → 현재 시전 확인 → 순번대로 합쳐 둔 설정과 유효 직접 지시 확정 → 활성 강제 복귀 마무리 → 다음 행동 결정 순이다. Recall이 채택되면 이동부터 실행한다. 복귀 중 도착 이후용 Focus는 복귀 자체의 핸들과 별도로 보관한다. Focus가 채택되면 표적을 먼저 확정하고 수동 스킬 한 건을 그 대상/자기 자신에 대해 검사한다. 적격이면 시전, 거절이면 사유를 기록하고 Focus를 계속한다. 자율 상태는 경계 복귀 필요 여부 → 유지/획득한 후보 또는 Self 스킬에 필요한 아군 조건 → 허용된 자동 스킬 → 일반 공격·접근 → Idle 순으로 평가한다. 적 없는 회복 스킬도 평가할 수 있다. 전술 변경으로 먼저 시작된 강제 복귀의 근거가 사라지면 옛 요청을 취소하고 새 Anchor에서 재평가한다. 동일 틱의 완료·명령이 겹치면 생명 세대를 먼저 검사하고 다음 행동 진입 직전까지 수신한 순번을 적용한다.
+### 9. 전투·스킬·직접 탐색
 
-**복귀와 공격 지점.** Follow의 Anchor는 이동하는 FollowPawn, Guard는 고정된 투영 좌표, Free는 없음. Recall만 현재 전술에 임시 Player Anchor를 씌운다. 수평 활동 거리를 사용하되 다른 층은 Nav 연결을 검사한다. 시작 반경 초과에서 복귀, 완료 반경 안과 유효 경로 도착에서 종료. 슬롯별 서로 다른 상대 오프셋을 투영하고, 막히면 같은 경계 안의 다음 후보를 검사한다. 이동하는 Anchor는 이동량·재요청 주기 기준을 모두 만족할 때 갱신한다. 도착 반경을 벗어난 부분 경로의 끝은 성공으로 처리하지 않는다.
+- 일반 공격의 P05 실행 경로를 P07 직접 AttackTarget에서 재사용한다. 자동 공격과 직접 공격의 권한만 분리한다. AttackTarget 시 동일 세대의 표적을 계속 유지한다. 새 발사 차단과 이미 발사된 투사체의 결과를 각각 검사한다.
+- Guard 공격점은 저비용 반경 겹침 → 현재 위치 → 제한 후보 → 투영 후 실 사거리·시야·높이·완전 경로로 판정한다. Geometric proof는 Combat의 XY 사거리와 일치할 때만 `ProvenOutside`다. 검색 예산 소진은 `SearchExhausted`, Nav 비가용은 `NavUnavailable`이다. 어느 실패도 Guard를 해제하지 않는다. 외부에서 내부로 복귀하는 경로와 일반 Guard 전투의 내부 경로를 구분한다.
+- P06 접근 시 현재 Combat 스킬을 재사용하되 CastRangeCm 기준 접근과 시전 개시를 분리한다. 현재 Enemy 자격 검사는 3D 거리 기준이며 독립 LOS 게이트는 관찰하지 못했다. 무기 시야 규칙의 적용 가능 범위를 P06에서 검증하고 스킬용 조건으로 구분한다. 스킬 ID만으로 동일 자산이라 가정하지 않으며 요청의 유효 정의·교체 세대를 재검증한다. OwnerPlayer 및 효과 유형별 지원은 ValidateDefinition과 효과 분기 기준으로 한정한다.
+- 검증용 상호작용 대상은 접근점·범위·Pet 자격·예약·실행 ID·결과·취소 여부만 노출한다. 플레이어 구매/상호작용 인터페이스는 유지한다. 외부에 부작용이 시작되면 대상의 취소 및 결과 계약을 따르며 취소 후 늦은 결과는 Pet의 새 의도에 적용하지 않는다.
 
-**Guard의 공격 가능 판정.** 현재 위치, 적 둘레의 선호 거리·공격 거리 내 후보, 경계와 공격 가능 영역의 교차점, 필요한 인접 Nav 후보 순으로 검사한다. 투영 **후** Anchor 거리·최종 무기 사거리·높이/무기별 시야·완전 경로를 검사한다. Guard 자율 이동은 경로 구간도 경계 안에 있어야 한다. 목표가 경계 밖이어도 내부 사격점이 있으면 Guard 유지. 제한 후보가 장애물 때문에 모두 실패했으나 탐색이 불완전하면 ‘불명’이다. 남은 허용 Nav 영역 검사 또는 제한 시간 실패로 종료한다. 한 후보의 실패를 전체 불가로 승격하지 않는다.
+**Guard 위치 공급과 실패 공유.** P04의 공통 투영·경계·경로 검증을 사용해 P05에서 일반 공격 위치와 Guard 자율 후보를 공급한다. P07은 같은 계산에 직접 명령당 한 배치와 종료 계약을 적용한다. 자율과 직접 공격은 표적 생명 세대·Anchor/사거리 등 관련 조건을 기준으로 실패 기록을 공유한다. ProvenOutside는 관련 위치·사거리 변화까지 배제하거나 싼 검사만 한다. SearchExhausted·Unreachable은 유예 후 재시도한다. NavUnavailable은 Nav 준비 또는 제한 재검사에서 평가한다. TargetLost는 예전 세대를 폐기한다. 유효한 새 직접 명령에는 별도 한 배치를 허용한다.
 
-**비동기 소유권.** Actor 소유 컴포넌트·실행 에셋은 반영된 강참조, 외부 수신자·Player·표적은 약참조와 식별자를 사용한다. 이동은 Possess 세대 + 행동 세대 + FAIRequestID, 스킬은 기존 ActiveSkillCastGeneration, 미래 EQS는 질의 ID + 동일 행동 세대로 식별한다. 유효성 변경 시 **먼저** 세대를 올리고 핸들을 분리한 뒤 Abort/Stop한다. 이전 Abort 콜백이 다음 행동을 끝내지 못하게 한다. 소유 해제·EndPlay에서 자신이 건 타이머·델리게이트만 해제한다. 이미 발사된 탄환/이미 생성된 효과는 기존 수명 계약을 따른다.
+**취소 불가 상호작용.** 접근 및 취소 가능한 작업은 새 유효 지시로 교체한다. 이미 시작한 취소 불가 작업은 대상이 확인하는 종료까지 보호하고 최신 유효 직접 명령 하나를 보류한다. Downed·제거는 Pet 권한·콜백만 즉시 무효화한다. 대상은 기존 실행 ID로 외부 효과와 예약을 확정·정리하며, 실제 종료 또는 안전 취소 확인 전 예약을 양도하지 않는다. 이후 신호는 새 Pet 실행에 적용하지 않는다. 검증 대상에서 양쪽 경로를 증명하고 실제 콘텐츠별 추가 정책은 보류한다.
 
-### 9. 호환성과 이행
+### 10. 탐지·배회와 성능
 
-BT 전용 DA를 기본값으로 읽는다. 신규 시험 DA만 명시적으로 StateTree 실행을 선택한다. 로드 시 지정한 실행기에 필요한 자산만 요청하고 완료 시 같은 선택인지 재검증한다. 잘못된 새 자산은 원인을 남기고 등록을 취소한다. 자동으로 BT까지 시작하면 초기화 오류와 중복 실행이 가려진다. 새 기능 미지원 BT Pet에는 UnsupportedExecutor를 반환한다. 혼합 편성 중에도 다른 Pet 수신은 계속한다.
+Pet 중심 ObjectType Overlap을 재사용하고 낮은 비용의 조건을 먼저 적용한다. 탐지 위상을 슬롯별 분산하고 중복 후보 제거·기존 대상 유지·실패 대상 재시도 유예를 적용한다. Stop·직접 탐색에서 불필요한 탐지를 억제한다. Free는 `GetRandomReachablePointInRadius`로 후보를 받고 최소 이동량·Nav agent·월드 적합성을 검사한다. 검색 반경·최소 거리·재시도 간격·최대 시도·탐지 주기는 기존 설정과 중복을 제거한 뒤 DA에 둔다. 배회 한 묶음의 실패 횟수를 제한하고 Idle로 대기한다. 유예 만료, 관련 Nav·장애물 변화, 새 적·후보 중 실제 감지 가능한 계기에서 갱신한다. Stop·전술 변경·직접 지시·Downed는 배회 요청과 재시도를 무효화한다.
 
-기존 GetPetList/GetActivePet, Stat 공급자, Item 거래, 무기 교체, 시너지, 상태이상, 스킬 override와 DA/DT 행 ID를 유지한다. 신규 상태는 별도 타입에 추가한다. 이미 직렬화된 enum 순서를 바꾸지 않는다. P09까지 기존 BT 경로와 테스트용 DA를 보존한다. 참조 정리와 재저장이 불가능한 공개 필드·네이티브 클래스는 deprecated로 유지한다. 이름 이전이 실제로 필요한 경우만 Core Redirects와 저장 자산 재로드를 별도 승인 대상으로 삼는다.
+성능은 두 묶음으로 기록한다. 동등 기능 비교에서는 1/4마리 BT/ST의 맵·웨이브·시드·장비와 탐색 주기·후보 수/활성 적·이동·스킬 조건을 맞춘다. 정렬할 수 없는 차이와 측정 구간을 기록하여 실행기 비용 해석을 제한한다. 신규 기능 부하는 Free 배회·Guard·직접 스킬·네 Pet 혼합 입력에서 따로 측정한다. Overlap 수·고유 후보·공격점 후보·Nav 투영·경로 질의·MoveTo·Leaf 전환·동일 Leaf 재시작·타깃 변경·프레임 시간을 분리해 기록한다. 실측 전 수치나 성능 향상을 확정하지 않는다.
 
-### 10. 탐지와 성능
+### 11. 호환성과 확장
 
-| 후보 | 적용 판단 |
-|---|---|
-| ObjectType Overlap | 초기 선택. Pet 위치에서 설정 주기로 Enemy 채널을 조회, 같은 Actor 중복 제거. 적격·거리·세대 확인 후 가장 가까운 후보, 동률은 안정적인 식별 순서. 유효 표적은 유지. Stop·Casting·Returning 중 신규 탐색 없음 |
-| Player 캐시 / 기존 Registry | EnemyDetector 캐시는 Player 주변만 포괄. EnemySpawnDirector의 설정/스폰 지점 목록은 활성 적 위치 인덱스가 아니다. 프로젝트 범위에서 권위 있는 공간 레지스트리 미확인. 공유 캐시는 범위·최신성이 증명될 때만 후속 최적화 |
-| Overlap Component | Character에 DetectionSphere 존재. 지속 Overlap은 4마리의 진입·이탈, 풀 재활성·충돌 변경까지 처리해야 함. 에셋/BP 참조 확인 전 기존 Sphere 삭제 금지 |
-| AI Perception | 시야·청각·인식 기억이 요구될 때 후보. 현재는 단순 범위 감지이며 감각 설정·자극 수명 비용 추가 |
-| EQS / 공간 분할 | EQS는 위치 후보 품질 개선용. 전수 탐지를 대체하는 매틱 쿼리는 채택하지 않음. 공간 분할은 밀집 월드에서 범위 조회가 측정 병목일 때 재검토 |
+DT 행 및 기존 장비·스탯·시너지·상태이상·공격·시전·보상·상점 계약을 보존한다. 운영 DA는 한 건씩 전환하고 원래 BT 참조의 롤백 지점을 둔다. 참조 검사에는 두 Pet BP, AIController CDO, 성능 시험 BP/BT/BB와 소스 테스트까지 포함한다. 별도 승인으로만 레거시를 제거한다.
 
-SpawnEnemyDataRow의 MaxAliveEnemies C++ 기본값은 50이며 실제 웨이브 밀도는 미확인이다. Pet 1/4마리, 적 없음/실제 웨이브/밀집 재현으로 입력 분포를 고정하고 탐지 횟수·고유 후보 수·표적 전환·경로 재요청·프레임별 AI 시간 중앙값/p95를 기록한다. 위상 분산, 실패 대상의 짧은 재시도 유예, 목표가 유효한 동안 재획득 생략부터 적용한다. 수치 목표는 P00 기준선 후 확정한다.
+Mounted는 Player movement권·사거리 내 정지 행동·Recall 거부까지만 계약한다. EQS는 검증된 위치 후보 공급 계약의 교체점이다. 실제 장치 공격과 자율 상호작용, 예약 확장, 탐색 위치 기억·평가, 실패 반응은 승인된 후속 콘텐츠 범위에서 적용한다.
 
-### 11. 확장 경계
+**시험 격리 기본안.** 현재 Game/Editor 타깃과 uproject의 유일한 프로젝트 모듈은 BornToEndure이며 Pet·Debug 핵심 클래스는 `BORNTOENDURE_API`로 선언되어 있다. Proposed Editor 시험 모듈은 반영 테스트 타입과 Functional 어댑터를 소유하며 Runtime을 참조한다. P03에서 실제 사용 멤버의 export와 로딩/언로드를 검증한다. P07의 Runtime 상호작용은 최소 자격·시작·결과 계약에 의존하고 검증 Actor는 이를 구현한다. P08 ImGui는 World에 유효한 공통 실행 콜백을 조회하는 기본안이며, 등록·해제·World 종료를 검증한다. Editor 타깃의 Development와 Game 타깃의 Development를 구분하여 Runtime 역참조를 확인한다. 동등한 분리와 검증을 제공하는 더 단순한 구조도 선택 가능하다. P09에서 운영 DA/ST의 재귀 참조, 실제 Cook 결과와 Shipping 빌드로 격리를 확인한다.
 
-- **F01 Mounted** — 장착 가능 여부는 Pet별 데이터, 제어권은 Character. 승하차 어댑터는 이동 시작·중지 경계에 붙인다. 소유자가 타고 있어도 소유 Manager·HP·시전은 Pet에서 유지한다. 실제 탑승, 입력 전환, 애니메이션은 별도 프로젝트다.
-- **F02 장치** — 자동 후보는 준비된 Enemy로 제한한다. 미래 명시 Focus 자격은 피해 가능 Actor의 opt-in과 기존 FCombatTargetRef/TakeDamage 계약으로 연결한다. IsCurrent만으로 모든 피해 가능 Actor를 장치로 간주하지 않는다. Weapon 적중·호밍·상태이상·Enemy 전용 스킬 별 호환성부터 확인한다. IInteractable의 일반 상호작용은 별도 경로다.
-- **F03 EQS** — 동일한 위치 요청/검증/취소 계약의 후보 공급자만 교체한다. 원거리 시야, 근거리 접근, 대형 겹침, 위험 지역, 지원·광역 효율이 단순 후보에서 실패하는 재현 장면을 먼저 만든다. 비동기 결과도 동일한 최종 경계·세대 검사를 거친다. Pet별 활성 설정·가중치는 검증된 사용처가 생길 때 추가한다.
+### 12. 설계 리뷰 및 미확인 항목
 
-### 12. 위험과 사용자 결정
+| Severity | Section | 문제 | 근거 | 해결 및 검증 단계 |
+|---|---|---|---|---|
+| High | §7/R11 | 기존 Focus가 공격과 복귀 취소까지 소유 | 기존 계획과 Combat SetFocus의 조준 역할 | P01–P02 객체 분리·스냅샷, P07–P08 실제 공격과 입력 |
+| High | §9/R10 | 기존 Guard 실패가 Follow와 표식 제거를 유발 | 이전 문서의 조건부 전환 및 T07b/I02 기대 결과 | 유한 검사 및 Guard 보존, P07 검증 |
+| High | §7–§9/R05 | 기존 종료의 StartAttack 자동 재개가 명령 권한을 건너뜀 | CompleteActiveSkillCast·CancelActiveSkill | P05 발사 게이트, P06 종료에 최신 정책과 재개 심사 적용 |
+| High | §8 | MoveTo 완료가 반환 전에 도착할 수 있음 | 설치 엔진 ImmediateFinish 호출 | P04 조기 큐·반환 ID 합류와 Abort 검증 |
+| Medium | §8 | 이벤트 전이 및 동일 Leaf 재진입은 시험 에셋 검증 전 | 설치 헤더에서 API 확인, 새 ST 미작성 | P03 시험 상태에서 전환·갱신 및 네 Pet 격리 확인 |
+| Medium | §9/R13 | 기존 플레이어 인터페이스로 Pet 전달과 취소·예약을 보장할 수 없음 | IInteractable::Interact의 인자·void 반환 | P07 Test Double/검증용 Actor에 최소 계약 |
+| Medium | P00/P08/P09 | Functional Test 활성·발견, Cleanup·Cook 분리 실증 전 | 설치 모듈과 연결만 확인 | P00 도구/발견, P08 격리·정리 실패, P09 Shipping·Cook |
 
-| 결정 시점 | 제안하는 기본값 | 선택이 미치는 영향 |
-|---|---|---|
-| P01 전 | Stop 이후 명시 Focus/UseSkill 허용. Reset은 AutoSkill 유지. Recall은 일회성으로 Guard 복원 | 전투 중 버튼 의미, 테스트의 기대값 |
-| P01 전 | 시전 중 필드별 최신 설정 + 마지막 Focus/Recall + 수동 스킬 1건. 강제 복귀 중 수동·Focus는 도착까지 보류. 만료 시간은 데이터화 | 오래된 입력 실행 억제. 후속 명령과 취소 사유 표시 |
-| P04/P07 전 | 이미 시작된 복귀 우선. 그 밖의 Follow Focus는 경계 해제. Guard 내부 도달 가능 사격점이 없다고 확인된 경우만 Follow로 변경 | 플레이어와 멀리 떨어질 수 있는 조건, 벽 뒤 표적 처리 |
-| P02/P08 전 | 안정 슬롯 1–4, 제거 후 빈자리 재사용, 신규 Pet 자동 선택은 첫 유효 Pet만. 전체 선택 키 0 제안. 게임 입력은 조준점 기반 Guard/Focus, 상세·상점 UI에서는 억제 | 슬롯 이동, 키 충돌, UI 포커스. P00에서 현재 키 매핑 확인 후 확정 |
-| P03/P09 전 | 시험 DA에서 단일 Brain 실행 증명 후 기존 DA 이행. 디자이너가 사용하는 BT·BP 참조가 남으면 legacy 보존 | 참조 잔존, 회귀와 롤백 가능성. 시전/명령 동작이 승인되기 전 운영 DA 전환 금지 |
+확정 게임플레이는 가이드 D01–D08을 따른다. 미확정 값은 키 바인딩, 후보·재시도 예산과 테스트 환경 구성이다. P00 기준선과 각 책임 단계의 실측으로 결정한다.
 
 ## Part II. 단계별 실행 계획
 
-표의 C++ 경로 기준은 `Source/BornToEndure/`다. `.h/.cpp`는 같은 디렉터리의 두 파일, `/Game`은 콘텐츠 루트다. 기존 파일에 제안하는 새 심볼과 모든 신규 파일·에셋을 Proposed로 표시한다. 각 단계는 앞 단계 결과와 해당 단계의 표를 입력으로 사용한다.
+표에 Source·Config로 시작하는 항목은 저장소 루트 기준이다. 나머지 C++ 경로는 `Source/BornToEndure/` 기준이다. Target.cs는 Source 루트 기준이다. `.h/.cpp`는 같은 디렉터리의 두 파일, `/Game`은 콘텐츠 루트다. 기존 파일에 제안하는 새 심볼과 모든 신규 파일·에셋을 Proposed로 표시한다. 각 단계는 앞 단계 결과와 해당 단계의 표를 입력으로 사용한다.
 
 **공통 검증 절차.** 후속 세션에서 에디터 종료 후 UHT/UBT, 에디터에서 지정 테스트와 에셋 컴파일, 필요 시 실제 NavMesh가 있는 월드에서 Functional/PIE를 차례로 확인한다. 다음은 설치 경로와 타깃·기존 테스트 이름을 확인한 **실행 후보**다. 이 문서 작성 중에는 빌드·게임 테스트를 실행하지 않았다.
 
 ```powershell
-$engineRoot = 'D:/EpicGames/UE_5.8/Engine'
-$projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
+$engineRoot = 'C:/Program Files/Epic Games/UE_5.8/Engine'
+$projectFile = 'E:/Unreal Projects/BornToEndure/BornToEndure.uproject'
 & "$engineRoot/Build/BatchFiles/Build.bat" BornToEndureEditor Win64 Development "-Project=$projectFile" -WaitMutex -NoHotReloadFromIDE
 & "$engineRoot/Binaries/Win64/UnrealEditor-Cmd.exe" $projectFile -unattended -nop4 -nosplash '-ExecCmds=Automation RunTests BornToEndure.Pet.P01.Lifecycle' '-TestExit=Automation Test Queue Empty' -log
 ```
 
-각 실행에서 빌드 종료 코드, 테스트 발견 수, 개별 이름·성공/실패, assertion/error, 종료 원인과 로그 경로를 대조한다. 필터가 0건이거나 타임아웃이면 통과로 기록할 수 없다. 자동 테스트는 격리된 GameInstance/World·AI·필요한 Nav와 장비를 준비하고, 생성한 Actor·위임·타이머·월드·풀 사용권을 성공/실패 모두에서 회수한다. 비동기 검사는 조건/이벤트 + 명시한 시간 제한으로 결정한다. 시간 제한은 시나리오 데이터에 두고 실패 시 Pet GUID·요청 ID·활성 leaf·마지막 사유를 남긴다. 반복 간 공유 World는 사용하지 않는다.
+각 실행에서 빌드 종료 코드, 테스트 발견 수, 개별 이름·성공/실패, assertion/error, 종료 원인과 로그 경로를 대조한다. 필터가 0건이거나 타임아웃이면 통과로 기록할 수 없다. 자동 테스트는 격리된 GameInstance/World·AI·필요한 Nav와 장비를 준비하고, 생성한 Actor·위임·타이머·월드·풀 사용권을 성공/실패 모두에서 회수한다. 비동기 검사는 조건/이벤트 + 명시한 시간 제한으로 결정한다. 시간 제한은 시나리오 데이터에 두고 실패 시 Pet GUID·요청 ID·활성 leaf·마지막 사유를 남긴다. 순수 정책은 값 데이터, World Automation은 독립 World가 기본이다. Functional과 ImGui는 사전 상태와 Cleanup을 검증한 Fixture에서 World를 재사용할 수 있다. 풀·웨이브·Subsystem 상태를 복원할 수 없으면 별도 World나 레벨을 사용한다. Cleanup 실패 시 다음 실행을 차단한다.
 
 #### P00 — 기준선과 시험 환경 확보
 
-**Status:** PLANNED
+**Status:** IN PROGRESS · T00b 동작 관찰 대기
 
-**Objective**　기존 Pet의 정상·실패 동작과 자산 참조를 기록해 이후 변경의 비교 기준을 만든다.
+**다음 테스트 — T00b 활성 적 PIE**　MainLobby에서 Pet을 선택해 PetTest에 진입한다. 활성 적 수, Pet·장비·유효 스킬, 입력 포커스를 기록하고 표적 교체·경계 복귀 → 시전 중 복귀 → Downed·제거 순서로 관찰한다. 각 결과와 PIE 종료 후 미저장 상태를 기록한다.
 
-**Requirements**　R01–R12 기준선, F01–F03 환경
+**목표**　현재 BT 기반 Pet의 자산 설정과 실행 결과를 재현 가능한 기준선으로 남긴다. P01은 명령 정책의 초기 조건과 기존 실패 판정을, P03은 시험 월드와 Functional 실행 환경의 확인 결과를 사용한다.
 
-**Prerequisites**　현재 기준 커밋, 전용 시험 에디터 세션과 사용자 승인.
+**착수 조건**　브랜치·HEAD·기존 변경을 기록한다. UBT 직전 프로젝트 에디터의 PIE 및 미저장 패키지를 확인하고 정상 종료를 확인한다. 각 PIE 시나리오는 `PetTest`에서 새 세션으로 시작하고 종료 후 맵과 미저장 상태를 대조한다.
 
-**Current Implementation**　PetTest와 PetAITest_BP_CPP가 존재한다. PetLifecycleTests는 격리 월드, 실제 DA·테스트용 무기, BT와 BB OwnerActor를 검사한다.
+| 순서 | 절차 | 증거 |
+|---|---|---|
+| 저장 자산 감사 | `DT_Pet` 두 행 → DA → BT/BB → 노드와 키를 추적한다. 두 Pet BP, Player의 Manager와 Controller BP를 대조한다. 배치 오버라이드, 스킬 및 IMC를 확인한다. | 저장 참조·CDO·배치값·PIE 유효값을 구분한다. 성능 비교 BP/BT 소비처도 기록한다. |
+| T00a · UBT/Automation | 종료한 에디터에서 본 문서의 `BornToEndureEditor Win64 Development` 빌드를 실행한다. `UnrealEditor-Cmd.exe`의 필터에 `BornToEndure.Pet`을 사용하고 실패한 테스트는 정확한 이름으로 각각 재실행한다. | 빌드·프로세스 종료 코드, 발견·완료 수, 테스트별 결과, 실패 assertion과 로그. `P01.Lifecycle`, `P04.Health`, `ActiveSkill.Definition`은 필수 확인 항목이다. |
+| T00b · PIE | `PetTest`에서 실제 Player·Pet·Enemy·Nav와 입력을 확인하고 BT Debugger/Blackboard에서 아래 시나리오를 관찰한다. | 실제 BP/DA·장비, 조작 가능 Pet 수, 활성 적 수, 거리·지형, 입력 모드, 조작과 런타임 결과. P09 성능 비교에는 조건이 일치하는 실측값을 사용한다. |
+| T00c · Functional | 라이브 플러그인 상태와 `AFunctionalTest` 부모 후보를 확인한다. 기존 파생 BP·배치 인스턴스와 `Project.Functional Tests` 발견을 확인한다. 발견된 경우 기존 테스트 한 건을 실행한다. | 클래스 선택, 발견, 실행을 별도로 기록한다. 실행 후보가 0건이면 P03 격리 맵으로 이관한다. 플러그인·에디터 모듈 필요성은 실제 차단 지점에서 재검증한다. |
 
-**Implementation Changes**
+| T00b 시나리오 | 조작과 기록 |
+|---|---|
+| 시작·Owner 공급 | 플레이어 스폰 Pet과 배치 Pet을 대조한다. 실제 DA·Controller·`OwnerActor`·Brain의 시작 상태를 기록한다. 지연 공급은 기존 `Lifecycle` 테스트로 별도 확인한다. |
+| 표적 교체·경계 왕복 | 적 A 교전 중 더 가까운 적 B를 투입하고, 소유자 경계·벽·Nav 단절 구간을 왕복한다. BB 표적·접근점, 실제 발사·이동·복귀를 기록한다. |
+| 시전 중 복귀 | 양의 `CastSeconds`를 가진 유효 스킬 시전 중 복귀 조건을 만든다. 완료·취소·효과 적용·기본 공격 재개를 기록한다. |
+| Downed·제거 | 시험 맵의 기존 조작으로 재현 가능한 경로를 관찰한다. 중단과 풀 회수는 `Health`·`Lifecycle` assertion 증거를 별도로 연결한다. |
 
-| Action | File or Asset | Symbol | Change | Reason |
-| --- | --- | --- | --- | --- |
-| Keep | Tests/PetLifecycleTests.cpp, Tests/PetHealthTests.cpp, Tests/PetActiveSkillTests.cpp | FPetLifecycleTest 등 | 기존 필터를 실행하고 assertion별 결과 수집 | 시작·Downed·스킬 기준선 |
-| Keep | /Game/Maps/PetTest, /Game/AI/Pet/BT_Pet, /Game/AI/Pet/BB_Pet | BT·BB·NavMesh | Editor에서 노드·키·기본값·배치 확인 | 실제 설정 확정 |
-| Modify | Docs/Plans/PetAIRework.md (저장소 루트 기준) | Progress Record | 해당 단계 승인 후 기준선·판정·실측을 기록 | 다음 단계 입력 |
+**판정과 후속 단계**　다음 작업 안내에는 미완료 테스트를 먼저 표시한다. T00b 결과를 기록하고 P00 완료 기준을 확인한 뒤 P01 착수 안내를 표시한다. 양쪽 DA 경로·BB 계약, T00a 필수 결과, T00b 재현 조건 및 관찰 결과, T00c의 실행 또는 이관 근거를 기록하면 종료한다. 소유·시작·Downed·스킬에서 실패하면 P01 착수 전에 영향과 처리 결정을 확정한다. 기존 무기·상태효과 실패는 재현 증거를 남겨 P05–P06과 P09 회귀에 사용한다. PIE·Functional·UBT 결과는 개별 판정한다. 0건 발견과 타임아웃은 통과로 기록할 수 없다.
 
-**Implementation Details**
+**범위**　기존 동작의 감사와 시험 및 이 문서의 기록. 기존 결함 수정, 시험 에셋 생성, 플러그인 또는 설정 변경, 밸런스 수정은 각 책임 단계에서 다룬다.
 
-- DT_Pet에서 각 DA→실행 트리→BB→태스크를 따라간다. 양쪽 시험 DA, BP 컨트롤러, Blueprint 전용 성능 시험 에셋, BP와 C++ 태스크 참조를 Reference Viewer·Find References에서 기록한다.
-- BT Debugger로 Owner 지연 공급, 타깃 교체, 경계 왕복, 시전 중 복귀를 관찰한다. 발견한 문제는 현재 관찰값으로 남긴다. 조작 가능한 Pet 수, 키 충돌, 실제 Nav 불연속·시야 벽, 스폰 웨이브의 활성 적 수와 기준 프레임을 기록한다.
+**Progress Record**　UBT 성공 · Automation 22/24 통과 및 실패 2건 단독 재현 · T00b 로비 진입·Pet 생성·BT 시작 확인, 교전 동작 대기 · T00c P03 이관. P00의 최신 실행 결과는 아래와 같다.
 
-**Editor and Asset Tasks**　§2 목록의 실제 BP parent, 최종 AIControllerClass, IMC 키·입력 모드, Radar 거리·주기, 스킬 종류별 CastSeconds·CastRange를 판독한다. ue-mcp 지원 여부는 라이브 describe로 확인. 판독이 막히면 미확인 필드와 영향을 명시한다.
+| 항목 | 실행 결과와 잔여 확인 |
+|---|---|
+| 기준선 | 2026-12-06 KST · `feat/pet-ai-system@b5341cafd032d0d06fedb0d22a070300246d0dfd` · UE 5.8.4 CL 58902052. 브랜치 생성 전부터 이 문서와 계획 가이드에 변경이 있었다. |
+| 저장 자산 | `Pet_01 → DA_Pet_Test_01` · `Pet_02 → DA_Pet_Test_02`. 두 DA와 Controller BP가 `BT_Pet`을 참조하고, `BT_Pet`과 비교용 `BT_TestPet_Blueprint`가 `BB_Pet`을 참조한다. 두 Pet BP의 Controller CDO는 `BP_PetCompanionAIController`. `BP_PlayerCharacter`의 `PetManagerComp.DefaultPetClass`는 `BP_PetCompanionCharacter2`. |
+| BT·BB·입력 | 트리 루트 Selector에 `BTService_PetRadar`와 `BTService_PetActiveSkill`이 연결돼 있다. Radar 저장값은 0.1초 간격, 편차 0초, Owner 제한 1,000cm. 그래프의 복귀와 공격 접근은 엔진 `BTTask_MoveTo`를 사용하며 공격 Sequence에는 Pet Attack, 마지막 분기에는 Wait가 있다. BB 키는 Object `SelfActor`·`OwnerActor`·`TargetEnemy`, Bool `bIsTooFar`·`bInAttackRangeKey`, Vector `MoveTargetLocation`이다. Player IMC 10개 매핑에서 숫자 1–4는 발견되지 않았고 UI IMC는 0개였다. 런타임 입력 포커스는 미확인이다. |
+| DA 기본 스킬 | 두 DA의 시작 무기는 `Weapon_Fire_01`. PowerShot은 Enemy 대상, 1,000cm, 시전 0.4초, 쿨다운 5초. HealingField는 Self 대상, CastRange 0cm, 시전 0.4초, 쿨다운 12초. 장비 적용 후 유효 스킬은 PIE에서 미확인이다. |
+| T00a · UBT | 종료 코드 0. 타깃 최신 상태, 작업 0건. `BornToEndure`의 `StateTreeModule` 사용에 대해 `.uproject`의 `StateTree` 직접 의존성 경고가 출력됐다. 명령행 에디터 부팅 로그에는 Enemy/Item/Weapon DataTable 행 멤버 초기화 오류가 별도로 출력됐다. |
+| T00a · Automation | 24건 발견·실행, 22 통과·2 실패. `P01.Lifecycle`, `P04.Health`, `ActiveSkill.Definition` 모두 통과. 실패는 `P07.FireBurningMigration`과 `P07.OperatingWeaponStatusMigration`. 두 필터 모두 단독 실행에서 1건 발견·실패를 재현했다. 프로세스는 각 실행에서 0으로 종료했으므로 로그의 개별 결과를 판정 기준으로 삼았다. |
+| 실패 영향 | `FireBurningMigration`은 `WeaponEffectTests.cpp:781`의 화상 피해 누계 단언에서 첫 기대값 9에 실제값 100. `OperatingWeaponStatusMigration`은 `WeaponEffectTests.cpp:1213`의 발사 스냅샷 적중 효과 수 단언 실패. P01 필수 세 테스트에는 동일 실패가 나타나지 않았다. P05–P06 전투·스킬 검증과 P09 운영 회귀에서 두 실패를 기준선과 대조한다. |
+| T00b · PIE 부분 확인 | 직접 시작한 `PetTest`에서는 Player 1, Pet/Controller 0, NavMeshBoundsVolume 1. 시작 위치 `(0, -600, 100.15)`cm는 `(0, -600, 10.00)`cm로 Nav 투영됐다. `MainLobby` PIE에서 `PetButton → StartButton`으로 정상 진입하니 `PetTest`에 `BP_PetCompanionCharacter2` 1마리와 Controller 1개가 등록됐다. 유효 DA는 `DA_Pet_Test_01`, BB는 `BB_Pet`, `OwnerActor`는 실제 Player, Brain의 `IsRunning`은 `true`였다. `TargetEnemy`는 `None`, `bIsTooFar`는 `false`였다. Enemy 인스턴스 32개는 두 경로 모두 `Z=-10000cm`에 있었다. 활성 적을 확보한 상태의 표적 교체·복귀·시전, PIE에서의 Downed/제거는 미확인이다. PIE를 종료하고 에디터를 원래 `PetTest`로 복귀했다. |
+| T00c · Functional 이관 | 설치 헤더에서 `AFunctionalTest`의 Blueprint 상속 선언을 확인했다. 현재 `FunctionalTestingEditor` 비활성, `/Game` 파생 BP 0, `PetTest` 배치 인스턴스 0, 명령행 필터 `Project.Functional Tests` 일치 0건. 클래스 선택기의 실제 후보 및 정상 발견·실행은 P03 격리 맵에서 검증한다. 이번 P00에서 모듈 필요성을 확정하지 않았다. |
 
-**Tests**
-
-| Test ID | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
-| --- | --- | --- | --- | --- | --- |
-| T00a | 기준 수명 회귀 | 에디터 종료·깨끗한 기준선 | UBT 후 P01.Lifecycle/P04.Health/ActiveSkill.Definition 실행 | 각 결과와 로그 매핑, 실패 재현·분류 | Automation |
-| T00b | 기존 월드 비교 | PetTest에 Nav·시험 적·정상 Pet | 추적·공격·시전·Downed·제거를 관찰 | 현재 경로·거리·입력 설정 및 회귀 비교 장면 확보 | PIE/자산 감사 |
-
-**Acceptance Criteria**　대표 DA 두 개의 실행 경로와 BB 계약, PetTest 시험 조건, 기능별 기준 결과가 기록됨. 기준선 실패는 재현 절차와 별도 처리 결정 필요.
-
-**Build and Validation**　공통 빌드와 기존 BornToEndure.Pet 그룹 실행. 실패와 미실행을 구별하고 화면 관찰과 자동 assertion을 분리.
-
-**Compatibility and Risks**　패키지 이름만 보고 노드 연결·실제 기본값을 단정하면 잘못된 대상을 교체할 수 있다.
-
-**Rollback Boundary**　감사 기록만 되돌린다. 자산 변경 없음.
-
-**Non-Goals**　기존 실패의 즉석 수정, 플레이 밸런스 조정.
-
-**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: P01 정책 선택과 P03 에셋 판독 권한·기준선 증거 확보.
+**로그**　`Saved/Logs/P00-Pet-Automation-20261206-120152.log` · `P00-Fire-20261206-120308.log` · `P00-Status-20261206-120344.log` · `P00-Functional-20261206-120419.log`. UBT 로그는 `%LOCALAPPDATA%/UnrealBuildTool/Log.txt`에 생성되며 후속 도구 호출에서 덮어쓸 수 있다.
 
 #### P01 — 명령의 수락·보류·교체 계약
 
@@ -248,9 +228,9 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 **Objective**　월드 없이 명령 충돌과 완료 사유를 판정한다.
 
-**Requirements**　R01, R03, R05–R12, F01 권한 계약
+**Requirements**　R03, R05–R13, D01–D08, F01·F02, H03–H05, H07
 
-**Prerequisites**　P00, §12 명령 의미 확인.
+**Prerequisites**　P00 기준선 기록 및 문서 D01–D08. 월드·StateTree·실제 이동/스킬/상호작용은 필요 조건에서 제외한다.
 
 **Current Implementation**　생존·HP·시전은 이미 구현되어 있다. 현재 전투 UI 선택이나 BB에는 독립적인 전술/직접 명령 계약이 없다.
 
@@ -259,26 +239,30 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 | Action | File or Asset | Symbol | Change | Reason |
 | --- | --- | --- | --- | --- |
 | Add | Proposed AI/Pet/PetCommandPolicy.h/.cpp | FPetCommand, FPetCommandResult, FPetCommandState, ReducePetCommand (Proposed) | 명령·검증된 환경 입력을 받아 상태 변경과 실행 제안 반환 | 단일·전체 공통 정책 |
-| Add | Proposed Tests/PetCommandPolicyTests.cpp | 명령 조합 표 (Proposed) | 입력 순번과 결과 이력을 고정해 §8 충돌표 검사 | 재진입 없는 순수 판정 |
+| Add | Proposed Tests/PetCommandPolicyTests.cpp | 명령 조합 표 (Proposed) | 입력 순번과 결과 이력을 고정해 §7 명령 충돌과 가이드 D01–D08 검사 | 재진입 없는 순수 판정 |
 
 **Implementation Details**
 
-- 입력은 불변 사실(Alive·Ready·이동 권한·시전·복귀·표적/지점 자격), 현재 의도, 명령 한 건. 출력은 새 의도, 수신 결과, 취소/교체된 이전 순번. UObject 탐색·이동·발사는 이 함수 밖이다.
-- 전술/Guard점·Stop·AutoSkill 필드별 마지막 쓰기, Focus/Recall 한 칸, UseSkill 한 칸을 둔다. Reset은 자기보다 오래된 의도를 지우는 순서 경계다. 중복 전송은 같은 수신자·순번의 직전 결과를 재사용하고 효과를 두 번 시작하지 않는다.
-- 시전 중 수동 요청은 자산·대상 형식이 유효할 때만 보류하고, 실제 쿨다운/대상/사용 조건은 실행 직전 재판정한다. 만료/대상 소실은 해당 요청만 종료. 가짜 시계로 만료 경계 검증.
+- 입력은 Pet 상태·소유 검증 결과, UTC가 아닌 주입된 월드/시험 시계의 만료 값, 시전·이동 가능 여부 및 순번이다. 정책은 수신 결과와 후속 상태/효과만 계산한다. Character 연결과 실제 배분은 P02에서 한다.
+- 직접 주문은 Active 하나, 보호 중 Pending 하나, D08 Resume 하나로 제한한다. 조건이 유효한 최신 직접 명령이 Pending을 교체한다. 재전송은 GUID·순번으로 중복 효과를 막는다.
+- Reset·Stop·전술·새 주문의 순번 장벽과 필드별 마지막 유효 설정을 함께 추적한다. 완료 처리 시 D01–D08 조건을 검사하고, 이전 완료 정책이 더 최신 설정을 덮어쓰지 않게 한다. 실패·취소는 종결 이유만 기록하고 전술 효과를 발행하지 않는다.
+- 가짜 완료·실패·중단·세대 바뀜·재진입 사건을 입력으로 생성해 가이드의 충돌표를 전부 시험한다. Mounted에서는 이동이 필요한 Attack/Skill 및 Recall을 거부하고, 지원되는 정지 행동만 평가한다.
+- 일대일 사용자 결과는 수락/보류와 종결을 구분한다. 만료된 요청은 한 번 종료하며 오래된 완료는 그다음 의도나 이전 공격 재개에 관여하지 않는다.
 
-**Editor and Asset Tasks**　에셋 작업 없음. 기준 선택은 §12의 승인 결과를 테스트 기대값에 반영.
+**Editor and Asset Tasks**　가이드 D01–D08을 가짜 실행 입력과 기대값의 기준으로 사용한다. 에셋 작업 없음.
 
 **Tests**
 
-| Test ID | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
-| --- | --- | --- | --- | --- | --- |
-| T01a | 시전 중 연속 지시 | Alive·Casting, Follow | Guard→Stop→Focus A→Recall→UseSkill 두 번→완료 | Guard·Stop 유지, Recall·마지막 스킬만 남고 이전 요청은 Superseded | Automation |
-| T01b | Reset·거부·우선권 | AutoSkill 꺼짐·Guard·Focus·Stop | 시전 중 Reset→새 Focus, Downed 전후 발령 | Reset 이후 지시만 유효, Downed는 전부 거부·대기 없음 | Automation |
-| T01c | 잘못된 payload와 만료 | 유효 대기 1건·가짜 시계 | NaN 위치·소실 표적·중복 순번·기한 경과 입력 | 무효 요청은 기존 유효 의도 보존, 만료·중복 결과 구분 | Automation |
-| T01m | 미래 탑승 권한 계약 | 실제 탑승 없이 정책 입력을 Player 이동 권한으로 설정 | 사거리 안/밖 Focus, Recall, 수동 스킬, Downed를 평가 | 사거리 안 명시 행동만 허용, AI 이동 제안 0, Downed는 전부 거부 | Automation |
+| Test ID | Requirement | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
+|---|---|---|---|---|---|---|
+| T01a | R05 R07 R11 R12 H03 | 시전 중 연속 지시 | Alive·Casting, Follow | Guard→Stop→Attack A→Recall→UseSkill 두 건→시전 완료 | Guard·Stop은 최신 설정 유지. 최종 유효 UseSkill만 실행 후보이며 교체된 직접 지시는 각각 Superseded | Automation |
+| T01b | R06 R07 R12 H03 | Reset과 입력 순서 | AutoSkill 꺼짐·Guard·활성 공격·Stop | 양쪽 순서로 Reset/Attack, Stop/Attack 평가. Downed 인가 후 다시 발령 | Reset 이후 지시만 살아 있고 AutoSkill 유지. Stop 뒤 공격만 직접 허용. Downed는 모두 거부 | Automation |
+| T01c | R01 R11–R13 H03 | 잘못된 payload와 만료 | 유효 대기 1건·가짜 시계 | NaN 위치·소실 표적·중복 순번·기한 경과 입력 | 무효 요청은 기존 유효 의도 보존, 만료·중복 결과 구분 | Automation |
+| T01m | F01 R06 | 미래 탑승 권한 계약 | Player 이동 권한, 실제 탑승 미사용 | 사거리 내/외 Attack 및 UseSkill, Recall, Downed 평가 | 이동 필요 요청·Recall은 MovementOwnedByPlayer. AI MoveTo 효과 0. 정지 실행은 자격에 따라 허용. Downed는 모두 거부 | Automation |
+| T01d | R05 R07 R13 D01–D08 H03 H05 | 완료 정책과 재개 수명 | 가짜 결과·가짜 시계 | D01–D08 매개변수화. Attack #100→Skill #101 성공/실패·최신 지시·Reset·대상 소실·Downed 입력 | 중단 때 #100 종결 0, 재개 때 같은 순번·새 세대, 종료된 주문의 재개 0, 각 주문 최종 결과 1회 | Automation |
+| T01e | R03 R05 R06 R11–R13 H03 | 직접 명령과 재진입 | 가짜 Active/Pending 및 결과 통지 중 신규 순번 | Attack↔Interact, Recall↔Attack, 접근→Recall, Casting→Recall, 늦은 이전 입력, Downed/제거 | 신규 유효 의도만 적용. 보호 중 시전 종료 전 교체 실행 0. 무효 새 입력은 기존 의도 보존 | Automation |
 
-**Acceptance Criteria**　§8의 명령 순서 조합에서 수신/종료 결과가 유일하고 중복 실행 0건.
+**Acceptance Criteria**　가이드 충돌표와 D01–D08에서 최종 전술·Stop·재개·권한 결과를 값 단언으로 검증함. 유효한 최신 주문만 실행 후보가 되고 중복 결과와 Downed 이후 동작 효과가 0건.
 
 **Build and Validation**　공통 UBT + 신규 정책 테스트. 예외 조합은 파라미터별 결과를 보고.
 
@@ -288,7 +272,7 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 **Non-Goals**　키 바인딩·탐색·StateTree 에셋.
 
-**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 정책 결정표 승인·T01a–c 통과 후 P02.
+**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: T01a–T01e 및 T01m 정책 결과 확인 후 P02.
 
 #### P02 — 고정 슬롯과 단체 배분
 
@@ -296,7 +280,7 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 **Objective**　최대 네 Pet에 안정 슬롯을 할당하고 유효한 수신자만 명령 처리한다.
 
-**Requirements**　R01, R06
+**Requirements**　R01, R06, R11–R13, H03, H07
 
 **Prerequisites**　P01. 최대 네 마리 규칙과 최초 선택 방식 확정.
 
@@ -309,6 +293,7 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 | Modify | Component/PetManagerComponent.h/.cpp | SpawnAndAddPet, RequestSpawnAndAddPet, CompletePendingPetSpawn, SpawnPreparedPet, RemovePet, HandlePetDestroyed, EndPlay | 요청 슬롯 예약·커밋·회수와 선택/배분 API 추가 | 비동기 중복·슬롯 밀림 방지 |
 | Modify | Character/Pet/PetCompanionCharacter.h/.cpp | ReceivePetCommand (Proposed), EnterDowned, EndPlay | 의도 보관 및 정책 호출, 종료 시 대기 결과 확정 | Controller 수명과 분리 |
 | Add | Proposed Tests/PetCommandDispatchTests.cpp | 슬롯·수신 결과 (Proposed) | 실제 Manager와 시험 수신자 계약 검증 | 목록·UI 회귀 방지 |
+| Modify | Core/DefaultPlayerController.h/.cpp | SetFocusTarget, ClearFocusTarget, CaptureFocusTarget (Proposed) | 수명 검증된 Player 선택과 발령용 스냅샷 제공 | Pet 의도와 선택 분리 |
 
 **Implementation Details**
 
@@ -316,15 +301,21 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 - 개별 선택은 슬롯 하나, 전체 선택은 명령 발령 시 점유 슬롯 스냅샷. 제거 때 해당 GUID만 해제한다. 마지막 선택 소멸 시 빈 선택, 뒤늦은 재등록에 과거 명령 전달 금지. Destroy 실패 시 원래 슬롯과 선택을 복구한다.
 - DispatchSelected(명령) → 슬롯별 GUID 재확인 → ReceivePetCommand → 결과 배열. Downed와 Gone, 미지원 BT를 구별한다. P03 전 실제 BT 수신자는 행동 명령을 UnsupportedExecutor로 응답. 혼합 성공은 시험 수신자로 먼저 검증하고 P08에서 실물 확인.
 
+- `ADefaultPlayerController`에 Focus 설정·해제·스냅샷 계약(Proposed)을 두되 이번 단계는 C++ 호출로 검증하고 P08에서 입력에 연결한다. Actor 약참조와 Enemy의 FCombatTargetRef 세대를 저장한다. 표시용 Player Focus의 변경이나 소실은 이전에 발령한 Pet 명령에 직접 방송하지 않는다.
+- 결합 조작은 이번 설정 성공 결과의 스냅샷을 즉시 배분한다. 입력 경로가 실패하면 기존 Focus가 남아도 발령을 중단한다. 적·상호작용 대상은 용도별로 따로 적격성 검사한다.
+- Manager가 명령 순번을 배분 시작 시 한 번 발행한다. 각 Pet 호출 전 동일 GUID/점유/소유와 순번을 검증한다. Delegate 재진입으로 늦어진 이전 배분을 받는 Pet은 해당 명령의 영향을 받는 최신 설정·직접 지시 순서를 보존한다.
+
 **Editor and Asset Tasks**　기존 선택 위젯·레벨업/상점 선택 계약 유지. 새 IMC는 P08에서 연결.
 
 **Tests**
 
-| Test ID | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
-| --- | --- | --- | --- | --- | --- |
-| T02a | 슬롯 안정·경합 | 동시 비동기 4건, 추가 동기 1건 | 역순 완료·2번 실패→빈자리 재요청→제거/재등록 | 5번째는 Full, 1·3·4 번호 불변, 다른 GUID로 낡은 명령 0건 | World Automation |
-| T02b | 부분 성공·재진입 | 4개 수신자, 1 Downed, 통지 중 다른 1개 제거 | 개별/전체 동일 입력 호출, 제거 실패도 모의 | 결과는 슬롯/GUID별, 나머지 정상 처리, 실패 삭제 시 같은 슬롯 복구 | Automation |
-| T02c | 호환 조회 | 기존 BT Pet과 상세·상점 수신자 | 목록/첫 Pet 조회, 명령 발령, 제거 | 기존 조회·Added/Removed 횟수 유지, 미지원 별도 반환 | World Automation |
+| Test ID | Requirement | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
+|---|---|---|---|---|---|---|
+| T02a | R01 | 슬롯 안정·경합 | 동시 비동기 4건, 추가 동기 1건 | 역순 완료·2번 실패→빈자리 재요청→제거/재등록 | 5번째는 Full, 1·3·4 번호 불변, 다른 GUID로 낡은 명령 0건 | World Automation |
+| T02b | R01 R06 H03 | 부분 성공·재진입 | 4개 수신자, 1 Downed, 통지 중 다른 1개 제거 | 개별/전체 동일 입력 호출, 제거 실패도 모의 | 결과는 슬롯/GUID별, 나머지 정상 처리, 실패 삭제 시 같은 슬롯 복구 | Automation |
+| T02c | R01 M02 | 호환 조회 | 기존 BT Pet과 상세·상점 수신자 | 목록/첫 Pet 조회, 명령 발령, 제거 | 기존 조회·Added/Removed 횟수 유지, 미지원 별도 반환 | World Automation |
+| T02d | R11 H03 H07 | Focus 독립성 및 실패 | 적 A/B, 정책 수신 기록만 있는 두 Pet | A만 지정, A 공격 발령, B 지정 후 B 스킬 발령, 결합 입력 실패, A 풀 재활성 | 지정만으로 실행 요청 0. Pet별 Payload 독립. 실패한 결합 입력에서 옛 B 사용 0. A 이전 생명 무효 | World Automation |
+| T02e | R01 R12 H03 | 배분 중 동기 재진입 | 네 Pet. 첫 응답 Delegate가 더 최신 전체 Reset/Attack 발령 | 이전 배분의 나머지 슬롯 처리를 재개하고 수신 로그 검증 | 같은 GUID의 최신 상태가 보존되고 옛 요청이 다시 시작되지 않음 | Automation/World Automation |
 
 **Acceptance Criteria**　점유+예약 ≤4, 중복 GUID 0개, 모든 수신자에 일치하는 결과 1건. 기존 소유·인벤토리 회귀 통과.
 
@@ -338,13 +329,13 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 **Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 비동기 실패·외부 제거 확인 후 시험 Pet 연결.
 
-#### P03 — 시험 Pet의 단일 StateTree 실행과 Idle
+#### P03 — 시험 Pet의 단일 StateTree 실행기와 전환
 
 **Status:** PLANNED
 
-**Objective**　시험 Pet 한 마리에서 준비 완료 후 실행·강제 종료·재소유의 단일성을 증명한다.
+**Objective**　시험 DA에서 활성 Brain의 단일성, 행동 전환, 같은 Leaf의 의도 변경과 수명을 증명한다.
 
-**Requirements**　R02, R06, F01 수명
+**Requirements**　R02, R06, F01, H01–H02, H07–H08, M01–M03, M05
 
 **Prerequisites**　P02, 시험 에셋과 BT 참조 목록 확보.
 
@@ -357,50 +348,68 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 | Modify | BornToEndure.Build.cs | PrivateDependencyModuleNames | GameplayStateTreeModule 명시, 공개 헤더에는 전방 선언 사용 | 설치 엔진 AI 컴포넌트 링크 |
 | Modify | Data/PetBaseDataAsset.h | BehaviorTree, AI 실행 선택·StateTree soft reference (Proposed) | 기존 직렬화 기본 BT, 새 명시 선택만 StateTree | DA 단위 롤백 |
 | Modify | Component/PetManagerComponent.cpp, Character/Pet/PetCompanionCharacter.cpp | RequestSpawnAndAddPet, CompletePendingPetSpawn, TryInitializePet, SetFollowOwner | 동기·비동기에서 선택된 한 실행기 자산만 로드·재검증 | 새 Pet가 BT 누락으로 거절되는 문제 방지 |
-| Modify | Character/Pet/PetCompanionAIController.h/.cpp | TryStartPetAI, SetPlayerTarget, SetAndRunBehaviorTree, StopForDowned, OnPossess, OnUnPossess | 선택 실행기만 생성·시작·정지, Possess 세대 관리 | 기본 Brain 자동 선택/시작 방지 |
-| Add | Proposed AI/Pet/PetStateTreeTasks.h/.cpp | Idle 태스크와 행동 재평가 연결 (Proposed) | 현재 위치 대기, 종료 시 자기 구독 해제 | Idle 확장 위치 |
-| Add | Proposed /Game/AI/Pet/ST_PetCommand, Proposed /Game/Data/Pets/DA_Pet_AI_Pilot | AI schema, 시험용 DA | Idle leaf 구성, 시험 DA만 ST 선택 | 운영 참조와 분리 |
+| Modify | Character/Pet/PetCompanionAIController.h/.cpp | BrainComponent, StateTreeAIComponent (Proposed), TryStartPetAI, SetPlayerTarget, SetAndRunBehaviorTree, StopForDowned, OnPossess, OnUnPossess, EndPlay | Controller 소유 UStateTreeAIComponent를 단일 활성 Brain으로 연결하고 시작·정지·Possess 세대 관리 | 실행기 중복 방지 및 수명 보장 |
+| Add | Proposed AI/Pet/PetStateTreeTasks.h/.cpp | 운영 호환 Idle/재평가 연결 (Proposed) | 공통 실행 계약 및 소유 구독 해제 | 운영 트리에서 재사용 |
+| Add | Proposed Source/BornToEndurePetAITests/StateTreeTransitionProbeTask.h/.cpp (대역이 필요한 경우) | Probe Task (Proposed) | 조기 완료·실패·실행 교체를 시험 에셋에서만 주입 | Runtime 및 운영 DA/ST 참조 차단 |
+| Add | Proposed /Game/Tests/PetAI/ST_PetTransitionProbe, /Game/Data/Pets/DA_Pet_AI_Pilot | AI schema·Probe·시험 DA | 최소 전환 검증에만 Probe 사용, 전환 후 Pilot DA 재연결 | 테스트 전용 Task 참조 격리 |
 | Modify | Tests/PetLifecycleTests.cpp | FPetLifecycleTest | 기존 BT 사례 유지, ST 시험 DA 별도 생성/종료 사례 추가 | 이중 실행 검출 |
-| Add | Proposed Tests/PetAIWorldScenario.h/.cpp | APetAIWorldScenario (Proposed) | 준비·발령·조건 관찰·기한·정리·결과 반환, BP 호출 가능 | Automation·Functional·ImGui의 공통 판정 |
+| Add | Proposed Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp | APetAIWorldScenario (Proposed) | 에디터 시험 전용 BP 어댑터와 공통 준비·발령·판정·정리 | 테스트 반영 타입의 Shipping 미포함 |
+| Add | Proposed Source/BornToEndurePetAITests/BornToEndurePetAITests.Build.cs (분리 기본안 채택 시) | 시험 모듈 (Proposed) | BornToEndure 및 필요한 FunctionalTesting을 에디터 모듈에서만 의존 | Runtime 모듈로 Developer 의존 전파 방지 |
+| Modify | BornToEndure.uproject, Source/BornToEndureEditor.Target.cs (분리 기본안 채택 시) | Editor 전용 시험 모듈 등록 (Proposed) | 기존 Game 타깃과 독립 링크 | Shipping 경계 확보 |
 | Add | Proposed /Game/Tests/PetAI/BP_FT_PetCommands, Proposed /Game/Tests/PetAI/L_PetCommands | AFunctionalTest 기반 BP와 격리 월드 | 단일 실행기 사례부터 공통 러너 구동 | P04 이후 월드 시험 진입점 |
+| Add | Proposed Source/BornToEndurePetAITests/PetStateTreeExecutionTests.cpp | 실행 키·결과 시험 (Proposed) | 같은 트리 네 Pawn, 종결 결과 및 재진입을 Test Double로 구동 | 후속 전투 없이 전환 계약 증명 |
 
 **Implementation Details**
 
-- 엔진 AAIController는 Brain을 검색하고 RunBehaviorTree는 BTComp를 BrainComponent로 채택한다. 기존 BT Pet에는 ST 컴포넌트를 만들지 않는다. 시험 Pet은 데이터 확정 뒤 Controller 소유 ST 컴포넌트를 생성하고 등록 전에 자동 시작 해제, AI schema 자산 지정, Brain 연결 후 Ready·Alive·Owner 검증과 함께 명시 시작한다. 설치 헤더에 맞춰 등록·재소유 순서를 시험한다.
-- ST 선택 시 BB OwnerActor를 요구하지 않는다. FollowPawn은 Character 원본에서 읽는다. 중복 시작은 같은 Pawn·세대·자산이면 no-op. SetAndRunBehaviorTree는 ST Pet에서 거부. Ready인 Downed는 등록만 성공. Owner 상실·UnPossess·EndPlay에서 Brain/경로·구독 정리.
-- 새로운 Idle 확장은 leaf 안에서만 처리한다. 유효 명령/경계 변화가 없으면 이동·공격 호출 0회. 미구현 종류는 Unsupported로 즉시 반환한다.
-- StateTree 바인딩은 schema의 AIController → GetPawn으로 얻은 현재 Pet → 읽기 전용 정책 결과 순이다. 각 leaf의 Enter 조건은 다음 행동과 해당 수명 세대를 검사한다. 이동·시전 완료나 명령 적용은 Controller가 한 번으로 모아 공통 재선택 이벤트로 전달한다. 설치 API는 UStateTreeComponent::SendStateTreeEvent이며 이벤트 태그 하나를 알림용으로 제안한다. 전술별 태그를 상태 원본으로 복제하지 않는다. 각 leaf의 Exit는 소유한 핸들만 정리하고, 에디터에서 동일 leaf 재선택 시 불필요한 요청 재시작이 없는지 확인한다.
-- World Automation은 격리 월드에서 러너를 직접 생성하고, FunctionalTest BP는 StartTest에서 호출하며, P08 ImGui는 시험 월드에서만 호출한다. 실행 ID로 중복 시작을 거부하고 완료/실패/timeout에서 자신이 만든 Pet·적·핸들을 정리한다. 월드 종료 시 통지 없이 취소한다. 운영 레벨에 자동 생성하지 않으며 Shipping에서는 실행 경로를 제외한다. BP 부모만 FunctionalTesting을 사용하므로 게임 모듈에 Developer 모듈을 공개 의존시키지 않는다.
+- 엔진 `AAIController`는 Brain을 검색하고 `RunBehaviorTree`는 BTComp를 `BrainComponent`로 채택한다. 기존 BT Pet은 기존 실행 경로를 유지하며 ST 컴포넌트 생성은 시험 Pet의 ST 경로에서만 수행한다. 시험 Pet은 Controller 소유의 `UStateTreeAIComponent`를 사용한다. 기존 Brain이 있으면 먼저 정지하고 정리한 뒤 새 실행기를 연결한다.
+- `UStateTreeAIComponent` 생성 시 자동 실행을 비활성화한 뒤 등록한다. StateTree 에셋과 AI Schema의 컨텍스트 및 Controller 호환성을 검증하고 `AAIController::BrainComponent`가 이 컴포넌트를 가리키는지 확인한다. Ready·Alive이고 Owner가 유효할 때만 `StartLogic()`을 호출한다.
+- ST 선택 시 BB OwnerActor 요구를 제거하고 FollowPawn은 Character 원본에서 읽는다. 동일 Pawn·Possess 세대·StateTree 에셋의 재시작 요청은 중복 실행하지 않는다. ST Pet에서 `SetAndRunBehaviorTree`를 거부한다. Ready인 Downed Pet은 등록 상태를 유지하고 실행하지 않는다.
+- Owner 상실과 UnPossess 시 이동 요청 및 비동기 세대를 먼저 무효화한 뒤 실행을 정지하고 이전 Pawn의 실행 데이터와 구독을 정리한다. Controller 재사용 시 새 Pawn 기준으로 초기화한다. EndPlay에서 실행기를 정지하고 Controller 소유 컴포넌트 및 Delegate를 정리한다.
+- AI Schema의 AIController → `GetPawn()` → 현재 Pet → 읽기 전용 정책 결과 순으로 바인딩한다. Parent State는 공통 조건과 읽기 전용 데이터만 제공한다. 이동·공격·시전은 각각 상호 배타적인 Leaf에서만 실행한다. Idle도 Leaf에서 처리하며, 유효 명령이나 경계 변화가 없으면 이동·공격 호출은 0회다. 미구현 명령은 Unsupported로 반환한다.
+- 각 Leaf의 진입 조건은 다음 행동과 수명 세대를 검사한다. 각 Task의 `ExitState`는 자신이 생성한 요청과 Delegate만 정리한다. 동일 Leaf 재선택 시 불필요한 요청 재시작 여부를 에디터에서 확인한다.
+- 이동·시전 완료와 명령 적용을 Controller에서 모아 `SendStateTreeEvent()`로 행동 재평가를 알린다. 명령과 전술 데이터는 Character 원본에서 읽는다.
+- World Automation은 격리 월드에서 러너를 직접 생성하고, FunctionalTest BP는 StartTest에서 호출하며, P08 ImGui는 PetTest에서 시작할 수 있으며 격리가 필요한 실행은 승인된 시험 월드로 연결한다. 실행 ID로 중복 시작을 거부하고 완료·실패·Timeout에서 자신이 만든 Pet·적·핸들을 정리한다. 월드 종료 시 새 행동을 막고 정리한다. Proposed 에디터 전용 모듈은 반영된 시험 타입과 BP 어댑터를 소유한다. ImGui는 P08에서 개발용 등록 경로로 공통 러너를 호출하며 운영 Runtime의 역방향 링크를 만들지 않는다. 시험 BP와 레벨은 /Game/Tests/PetAI 아래에 두고 운영 에셋에서 참조하지 않는다.
+
+- §8의 명령·환경 이벤트와 완료/실패 전환을 Probe에서 검증한다. 시험 전용 Task를 사용하는 경우 시험 타입/모듈에 배치하고 Probe 외 에셋의 참조를 금지한다. 다음 선택·Idle 복귀·실행 횟수·취소 식별자를 관찰한다.
+- 같은 Leaf의 키 비교와 실행 갱신 경로를 시험한다. 공유 ST를 쓰는 네 Pawn의 Instance Data, 실행 키, 요청 토큰이 독립인지 검증한다. Bridge의 StateTree 도구가 제한되면 승인된 Editor UI로 노드·Condition·Transition을 설정한다.
+- `bStartAILogicOnPossess`와 컴포넌트 자동 시작을 각각 확인한다. Brain 연결·정리는 Pawn Context가 유효한 시점에 수행한다. 시험 전용 Leaf 또는 Task는 Probe와 검증용 DA에서만 참조한다. P04 이후 Runtime 호환 실행 트리는 공통 Task와 실제 행동을 사용한다. 운영 DA를 전환하기 전 테스트 경로·Editor 클래스의 직접 및 전이 참조 0건을 검증한다.
 
 **Editor and Asset Tasks**　UHT/UBT 후 에디터 재시작, StateTreeAIComponentSchema로 Root/Alive/Autonomous/Idle 생성, Context의 AIController→현재 Pet 검증. 시험 DA는 기존 검증된 Mesh·무기·스킬 참조를 복사한다. UI 메뉴명·MCP StateTree 편집 지원은 Unverified. 수동 편집 후 Compile/Save/재로드.
 
 **Tests**
 
-| Test ID | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
-| --- | --- | --- | --- | --- | --- |
-| T03a | BT/ST 공존 | 한 월드에 기존 DA와 시험 DA | 준비 전/Owner 공급/재호출/UnPossess→재소유 | Pet별 실행 Brain 0→1, 재호출 중복 0, 구세대 이벤트 무효 | World Automation |
-| T03b | Idle·Downed | 시험 Pet, 명령·적 없음 / 초기 HP 0 | 현재 위치 관찰→피해→명령→제거 | 살아 있으면 Idle·변위 허용오차 이내, Downed는 경로·공격·구독 0 | Functional |
-| T03c | 선로딩 실패 | BT 누락 구형 DA, ST 누락 신형 DA | 동기/비동기로 각각 생성 | 선택 자산 누락 시 등록/Added 0, 예약·무기 lease 회수 | World Automation |
+| Test ID | Requirement | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
+|---|---|---|---|---|---|---|
+| T03a | M02 | BT/ST 공존 | 한 월드에 기존 DA와 시험 DA | 준비 전/Owner 공급/재호출/UnPossess→재소유 | Pet별 실행 Brain 0→1, 재호출 중복 0, 구세대 이벤트 무효 | World Automation |
+| T03b | R02 R06 | Idle·Downed | 시험 Pet, 명령·적 없음 / 초기 HP 0 | 현재 위치 관찰→피해→명령→제거 | 살아 있으면 Idle·변위 허용오차 이내, Downed는 경로·공격·구독 0 | Functional |
+| T03c | M02 | 선로딩 실패 | BT 누락 구형 DA, ST 누락 신형 DA | 동기/비동기로 각각 생성 | 선택 자산 누락 시 등록/Added 0, 예약·무기 lease 회수 | World Automation |
+| T03d | M02 H08 | Brain 소유권 및 수명 | StateTree 시험 Pet, 기존 BT Pet, 동일 AIController 클래스 | ST 생성→Register→Possess→Start→Stop→UnPossess→재소유→EndPlay | GetBrainComponent가 ST 컴포넌트를 반환. 동일 Controller에 활성 Brain 중복 0. BT/ST 동시 실행 0. 이전 세대 이벤트 영향 0 | World Automation |
+| T03e | H01 H02 H07 M01 | 이벤트와 동일 Leaf | Probe 및 상태/환경 이벤트 대역 | 의도 전환, 환경 이벤트 중복·동일 키, 목적 변경, 성공·실패 주입 | 같은 키 재시작 0, 변경 실행은 1회 교체. 실제 탐지·Nav는 P04–P05에서 별도 검증 | World Automation |
+| T03f | H02 M02 M03 | 네 Pet Instance Data | 공유 ST, 독립 토큰 네 개 | 두 Pawn만 키 교체, 다른 한 Pawn UnPossess 후 이전 이벤트 발행 | 실행 키와 요청 정리가 소유 Pawn에만 적용되고 새 소유 세대 오염 0 | World Automation |
 
-**Acceptance Criteria**　BT와 ST가 같은 Pawn에서 동시에 running인 관찰 0회. 기존 BT Owner 테스트 및 새 ST 시험 모두 통과.
+**Acceptance Criteria**
 
-**Build and Validation**　공통 빌드, schema/태스크 바인딩 컴파일·재로드, P01.Lifecycle와 T03a–c.
+- 시험 Pet에서 `GetBrainComponent()`가 Controller 소유 `UStateTreeAIComponent`를 반환한다. 한 AIController의 활성 Brain은 최대 하나이며, 동일 Pawn의 BT/ST 동시 실행은 0회다.
+- StateTree 정지 및 재소유 후 이전 Pawn의 이동·Delegate·이벤트로 새 행동이 실행되거나 종료되는 사례가 0회다.
+- Parent와 Leaf의 중복 행동 실행이 0회다. 기존 BT Owner 테스트와 새 ST 시험이 모두 통과한다.
+
+**Build and Validation**　GameplayStateTreeModule 링크·UHT/UBT, AI Schema·StateTree 저장·재로드, 기존 P01.Lifecycle 및 T03a–T03f. Editor Development와 Game Development에서 시험 타입 포함 범위와 모듈 의존 방향을 비교한다. Functional Test의 발견과 실행 결과는 따로 기록한다.
 
 **Compatibility and Risks**　컨트롤러 재생성·자동 시작·BP 기본값이 실행을 앞당길 수 있음. 직렬화된 기존 DA를 일괄 저장하지 않는다.
 
-**Rollback Boundary**　시험 DA/ST 참조 해제 후 신규 실행기 경로 회수. 기존 BT 경로 그대로 재실행 가능.
+**Rollback Boundary**　시험 DA/ST와 시험 에셋 참조를 먼저 해제하고 신규 실행기와 에디터 시험 모듈 등록·타깃 의존을 함께 회수한다. 기존 BT 경로로 복귀해 수명 기준선을 재검증한다.
 
 **Non-Goals**　이 단계에서 전체 Pet를 ST로 변환하거나 공격/이동 구현.
 
-**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 시험 DA가 단독 실행·정지되는 증거가 P04 전제.
+**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 시험 DA 단일 Brain·전이·동일 Leaf 갱신·격리 증거가 P04 전제.
 
-#### P04 — Anchor, 이동, Recall과 전술 복귀
+#### P04 — 공통 이동, Anchor 및 접근 계약
 
 **Status:** PLANNED
 
 **Objective**　Follow·Guard·Free가 같은 위치 판정과 경로 수명 계약을 사용하게 한다.
 
-**Requirements**　R02, R03, R07–R10, R12, F01·F03 경계
+**Requirements**　R02–R05, R07–R10, R12–R13, F01·F03, H02 H06 H07
 
 **Prerequisites**　P03 단일 실행, NavMesh가 있는 격리 구역, 복귀 정책 승인.
 
@@ -412,28 +421,35 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 | --- | --- | --- | --- | --- |
 | Modify | Data/PetBaseDataAsset.h, Character/Pet/PetCompanionCharacter.h/.cpp | AI 설정과 Guard 위치 (Proposed) | 활동·복귀·재요청·오프셋 조정값과 지점 검증 결과 적용 | 경계 동작을 데이터로 조정 |
 | Modify | AI/Pet/PetStateTreeTasks.h/.cpp (P03 Proposed), Character/Pet/PetCompanionAIController.h/.cpp | Returning, OnMoveCompleted, 이동 기록 (Proposed) | 소유 세대와 요청 ID가 맞는 이동만 종료 | 실패와 뒤늦은 성공 구분 |
-| Modify | /Game/AI/Pet/ST_PetCommand, /Game/Data/Pets/DA_Pet_AI_Pilot (P03 Proposed) | Returning, Idle, Anchor 설정 | 전이와 완료/재계획 조건 연결, 시험 값 저장 | 경계 왕복 확인 |
+| Add | Proposed /Game/AI/Pet/ST_PetCommand | Runtime 호환 공통 ST | Idle·Returning과 공통 이동을 연결하고 이후 단계에서 확장 | 전환 Probe와 운영 참조 분리 |
+| Modify | /Game/Data/Pets/DA_Pet_AI_Pilot (P03 Proposed) | 공통 ST·Anchor 설정 | Pilot DA를 Runtime 호환 트리에 연결 | 실제 경계 왕복 확인 |
 | Add | Proposed Tests/PetAINavigationTests.cpp | Anchor·경로 결과 (Proposed) | 투영 전후와 이동 상태를 각각 검사 | 경계 떨림 재현 |
-| Modify | Tests/PetAIWorldScenario.h/.cpp, /Game/Tests/PetAI/L_PetCommands (P03 Proposed) | 복귀·경로 ID·경계 | 단계별 시나리오와 필요한 격리 배치 추가 | 실제 월드에서 종료 조건 판정 |
+| Modify | Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp, /Game/Tests/PetAI/L_PetCommands (P03 Proposed) | 복귀·경로 ID·경계 | 단계별 시나리오와 필요한 격리 배치 추가 | 실제 월드에서 종료 조건 판정 |
+| Modify | Character/Pet/PetCompanionAIController.h/.cpp, AI/Pet/PetStateTreeTasks.h/.cpp (P03 Proposed) | ApproachPurpose, MoveRequestRecord, Candidate Provider (Proposed) | 공통 이동과 조기 완료 대조, 다섯 목적의 도착 콜백 및 배회 후보 공급 연결 | 후속 행동별 MoveTo·Abort 중복 방지 |
 
 **Implementation Details**
 
-- Follow의 대기는 범위 안 현재 위치, 이동은 Player가 시작 반경을 넘을 때 슬롯 대형 지점으로 복귀. Free는 자동 복귀가 없고 Guard는 고정 좌표 기준으로 동일 알고리즘 적용. Guard 발령은 Nav 투영·접근 가능 확인 뒤 원자적 교체.
-- MoveTo 즉시 Failed/AlreadyAtGoal/진행을 구분한다. 진행만 ID 보관. 이미 도착이면 현재 Anchor·반경 확인 후 완료. 완료 콜백은 요청 ID·소유 세대·목표 리비전·실제 위치 검증. Abort와 부분 경로를 성공으로 세지 않는다. 새 목적지로 바꿀 때 기존 ID를 먼저 해제한다.
-- 경로 실패는 다른 유효 오프셋으로 제한 재시도. 기한 소진 시 명시 Recall은 Failed, 보류 의도는 사유와 함께 종료. 경계 밖 자율 복귀는 Idle 대기 중 전투 차단을 유지하고 Anchor/Nav 유의 변화나 재시도 간격에서 재평가. Guard 좌표 영구 무효는 §8 fallback. 도달 불가에서 매틱 재발행 금지.
+- Follow는 이동 Player의 슬롯 오프셋으로, Guard는 고정 투영점으로 복귀한다. Free 자동 반환 없음. Recall만 임시 Player Anchor를 사용한다. Guard 지정은 Nav 투영·경로 검증 후 교체한다. 반경, 다른 층의 Nav 연결 및 유효 도착을 검사한다. 외부에서 들어가는 반환 경로의 권한과 Guard 내부 전투 이동을 구분한다.
+- Controller 이동 실행 기록과 공통 종료 처리는 §8 순서를 따른다. Start 전 구독 및 발행 맥락을 만들고, 반환 전 완료는 임시 보관한다. 반환 ID가 나온 뒤 완료를 합쳐 한 번 반영한다. Abort와 낡은 ExitState는 새 요청이 확정되기 전에 옛 소유권을 무효화하여 새 요청을 정리할 수 없게 한다.
+- NormalAttack, ActiveSkill, Interaction, Return, Roam의 도착 조건은 실행자에서 주입한 검사로 연결한다. 시험에서는 가짜 거리/시야/상호작용 조건으로 P05–P07 의존성을 제거한다.
+- 기본 반경 관계는 `0 ≤ 완료 < 복귀 시작 ≤ 활동`이다. 투영한 슬롯 오프셋은 완료 반경 안에 두고, 못 찾으면 제한된 대체점 검사 후 실패로 처리한다. 활동 반경은 위치·경로의 외곽 상한이고 복귀 시작/완료는 상태 전환과 해제 기준이다. 자율 공격 후보는 검증 오차를 빼고 복귀 시작 경계 안에 공급하여 반환 직후 재이탈을 줄인다. Guard 직접 공격은 자체 유효 영역과 직접 지시 우선권을 적용한다. 이동 Anchor 및 Pet의 실제 위치는 유지 검사에서 다시 확인한다.
+- 부분 경로는 도착 성공과 구분한다. 명시 Recall은 제한 재시도 소진 시 명령을 Failed로 종결한다. 자율 Returning은 유예 뒤 Idle에서도 경계 차단을 계속 적용한다. 완료 반경 재진입, Anchor·경로 조건 변화, 유예 만료로 재평가한다. 유효한 직접 지시는 그 행동의 이동·경계 권한으로 처리한다. 전술 변경은 새 Anchor로 재판정하고 Downed는 이동·유예를 정리한다.
+- 배회 위치 공급은 Nav agent에 맞는 도달점·최소 거리·쿼리 상한을 검증한다. Roaming 전이는 P05에 연결한다.
 
 **Editor and Asset Tasks**　시작·완료·활동 반경은 P00에서 읽은 기존 유효 거리로 시작해 시험 DA에 명시 저장. 4개 오프셋, 투영, 장애물, 경계 밖 다층 위치를 확인. 좌표 진실값은 Character, 게임 표식 연결은 P08.
 
 **Tests**
 
-| Test ID | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
-| --- | --- | --- | --- | --- | --- |
-| T04a | 경계·대형 | 서로 다른 슬롯 4개, 이동 Player | 시작 반경 안팎과 완료 반경 사이 왕복, Anchor 이동 | 히스테리시스 유지, 도달 가능한 서로 다른 목표, 안정 시 추가 요청 0 | Functional |
-| T04b | Free/Guard와 Stop | Player와 Guard점 분리 | Free→Stop, Guard→Stop에서 외부 이탈, Recall 후 도착 | Free는 제자리, Guard는 Guard로, Recall 후 기존 Guard 재평가 | Functional |
-| T04c | 경로 실패·오래된 완료 | 단절 Nav·새 명령·부분 경로 | 이동 대체 후 옛 ID 완료, 투영 실패·부분 도착 전달 | 옛 완료 무시, 허위 성공 0, 기한 내 실패 사유 기록 | Automation/Functional |
-| T04d | 설정 유효성 | 시험 AI 설정 복제 | 0·NaN 주기·역전 반경·과대 오프셋 입력 | 부적합 값 거부, 마지막 유효 상태 보존 | Automation |
+| Test ID | Requirement | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
+|---|---|---|---|---|---|---|
+| T04a | R03 R09 | 대형·반경 히스테리시스 | 이동 Player와 슬롯 4개 | 시작 반경 바깥부터 완료 반경 안으로 이동, 투영과 Anchor 이동 검사 | 완료 전 왕복 전환 없음, 슬롯 목표는 완료 반경 안, 유지 중 불필요한 재요청 0 | Functional |
+| T04b | R03 R07 R10 R12 | 복귀 정책과 Stop | 실제 Guard 이동, Free 정책 대역 | Free+Stop의 이동 허용 판정, Guard+Stop 외부 복귀 후 Recall | Free는 이동 권한 0. Guard 복귀 및 Recall 뒤 원래 Guard 유지. 실제 배회 중단은 T05e | Policy Automation/Functional |
+| T04c | R03 F01 H06 | 복귀 실패·늦은 완료 | 단절 Nav, 신규 지시 및 부분 경로 | 명시 Recall과 자율 반환을 각각 실패시킨 뒤 Player 접근/경로 회복·낡은 완료를 주입 | Recall은 Failed 1회. 자율 대기 중 경계 밖 자율 전투 허가 0, 관련 조건 회복 시 재평가. 낡은 ID 무효 | World Automation/Functional |
+| T04d | R03 R08 R10 | 반경과 오프셋 설정 | 시험 AI 설정 복제 | 0·NaN 주기, 역전 반경, Nav 투영 후 완료 반경 밖 오프셋 | 부적합 값 거부 또는 유효 대체점, 원래 Anchor 보존 | Automation |
+| T04e | H02 H06 R03 | 조기 통지 대조와 실제 즉시 완료 | 가짜 실행기 및 실제 AAIController 격리 Fixture | 대역으로 반환 전후·동기 Abort 순서를 단언. 실제 MoveTo에서 AlreadyAtGoal 및 유효 실패/교체의 반환 코드와 통지 ID 대조 | 대역과 엔진 관찰을 분리 기록. 요청별 종결 1회, 이전 Abort/ExitState로 신규 ID 취소 0 | Automation/World Automation |
+| T04f | R04 R05 R08 R10 R13 H07 | 목적별 검증과 반환 경로 | Nav 단절/외부 Guard Pet 및 가짜 도착 조건 | Guard 밖에서 안으로 복귀. 같은 점을 공격·스킬·상호작용 목적별로 평가. 배회 후보 상한 검사 | 복귀 허용·내부 전투 제한 구분, 목적별 도착 결과 차이와 제한된 Nav 질의 입증 | Functional/Automation |
 
-**Acceptance Criteria**　도착 판정은 반경과 유효 경로를 모두 만족한다. 복귀 중 탐색·신규 공격 0, 무효 Guard로 기존 Anchor 손실 0.
+**Acceptance Criteria**　도착 판정은 반경과 유효 경로를 모두 만족한다. 복귀 중 자율 탐색·신규 공격 0, 무효 Guard로 기존 Anchor 손실 0. 직접 공격으로 복귀가 실제 교체되는 검증은 P07에서 수행한다.
 
 **Build and Validation**　UHT/UBT, 에셋 Compile/Save/재로드, T04와 재소유 회귀. 정밀도 허용치는 시험 DA·Nav agent 기준으로 기록.
 
@@ -445,13 +461,13 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 **Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 복귀 실패/경계 제한이 관측된 뒤 전투 진입 허용.
 
-#### P05 — Pet 중심 탐지·표적 유지·일반 전투
+#### P05 — Pet 중심 일반 전투 및 Free 배회
 
 **Status:** PLANNED
 
-**Objective**　전술 경계 안의 실제 공격 지점으로 이동해 기존 전투 시스템을 호출한다.
+**Objective**　공통 공격 실행과 Pet 중심 표적 유지, Free의 전투·배회 전환을 검증한다.
 
-**Requirements**　R02, R04, R07–R10, F02·F03 준비
+**Requirements**　R02, R04, R07–R10, F02–F05, D04, H05 H07, M07
 
 **Prerequisites**　P04 이동·실패 사유 계약.
 
@@ -461,12 +477,13 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 | Action | File or Asset | Symbol | Change | Reason |
 | --- | --- | --- | --- | --- |
-| Modify | Character/Pet/PetCompanionAIController.h/.cpp, AI/Pet/PetStateTreeTasks.h/.cpp (태스크는 P03 Proposed) | Chasing, Attacking, 후보 선택·공격점 (Proposed) | 자격·획득·경로·발사 판정 분리 | 가까운 신규 적 때문에 표적을 바꾸지 않음 |
+| Modify | Character/Pet/PetCompanionAIController.h/.cpp, AI/Pet/PetStateTreeTasks.h/.cpp (태스크는 P03 Proposed) | Approaching, Attacking, 후보 선택·공격점 (Proposed) | 자격·획득·경로·발사 판정 분리 | 가까운 신규 적 때문에 표적을 바꾸지 않음 |
 | Modify | Component/PetCombatComponent.h/.cpp | SetAttackTarget, StartAttack, ExecuteAttack, OnAttack, BuildAttackInfo, GetCurrentTarget | 받은 세대를 유지하고 발사 권한·유효성을 모든 재시작/발사 경로에서 검사 | 풀 재활성·Stop 직후 오발 차단 |
 | Keep | Data/CombatDamageEvent.h/.cpp, Component/EnemyDetectorComponent.h/.cpp | FCombatTargetRef, GetCachedEnemies | 대상 참조 계약과 기존 BT 소비 경로 유지 | 피해 및 구·신 실행기 호환 |
-| Modify | /Game/AI/Pet/ST_PetCommand (P03 Proposed) | Chasing/Attacking | 사거리·도달·실패 전이 구성 | 새 행동만 Combat에 권한 부여 |
+| Modify | /Game/AI/Pet/ST_PetCommand (P04 Proposed) | Approaching/Attacking | 사거리·도달·실패 전이 구성 | 새 행동만 Combat에 권한 부여 |
 | Add | Proposed Tests/PetAITargetTests.cpp | 탐지·추적·발사 자격 (Proposed) | 적 생명 세대와 목적지 검증 | 표적 뒤바뀜 회귀 방지 |
-| Modify | Tests/PetAIWorldScenario.h/.cpp, /Game/Tests/PetAI/L_PetCommands (P03 Proposed) | 적 후보·풀 세대·공격 | 단계별 시나리오와 필요한 격리 배치 추가 | 실제 월드에서 종료 조건 판정 |
+| Modify | Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp, /Game/Tests/PetAI/L_PetCommands (P03 Proposed) | 적 후보·풀 세대·공격 | 단계별 시나리오와 필요한 격리 배치 추가 | 실제 월드에서 종료 조건 판정 |
+| Modify | Data/PetBaseDataAsset.h, AI/Pet/PetStateTreeTasks.h/.cpp, /Game/AI/Pet/ST_PetCommand (P04 Proposed) | RoamSearchRadius, MinRoamDistance, RoamRetryInterval, MaxRoamAttempts, Roaming (Proposed) | 배회 설정·실행과 전투/Stop 전이 연결 | Free 배회 수명 명시 |
 
 **Implementation Details**
 
@@ -474,19 +491,27 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 - 사거리 밖 적에게는 SetAttackTarget을 호출하지 않는다. 무기/Stat 사거리와 후보 위치에서 §8 검증을 수행해 목적지로 이동한다. 공격 진입 시 세대가 고정된 표적을 Combat에 위임한다. 장비 변경·공격 속도 변경·시전 종료·타이머/외부 OnAttack도 현재 권한과 세대를 재검사한다. 사거리 이탈 시 Attacking 종료→재접근, Stop은 표적과 타이머 해제.
 - 기존 AActor* 호출자는 SetAttackTarget 시점에 Capture하는 호환 진입점을 유지한다. 신규 AI는 이미 획득한 FCombatTargetRef를 전달한다. GetCurrentTarget의 Actor 조회와 기존 테스트를 보존하고, 발사체 호밍·무기 문맥에는 동일 검증 대상을 전달한다. Enemy 사망/Destroy/풀 전환을 재평가 신호 또는 주기 검사에서 잡고 각 발사 직전에도 확인한다.
 
-**Editor and Asset Tasks**　ST의 Chasing/Attacking 태스크에 현재 Controller/Pet 읽기만 바인딩. 실제 Enemy 충돌 오브젝트형, 사거리 경계·시야 채널/피격 지점은 PetTest의 무기·장애물로 확인 후 고정. 신규 자율 탐지 대상으로 장치를 포함하지 않는다.
+- §9에 따라 P04 공통 검증을 사용하는 일반 공격 위치 공급을 제공한다. P05 단독으로 Guard 내부 자율 접근·발사와 실패를 실제 Nav에서 검증한다. P07 직접 지시는 이 공급과 같은 후보 검증을 재사용하며 검사 배치 수와 종료만 제한한다.
+- Free는 전투 후보가 없으면 P04 공급자를 사용해 Roaming을 시작한다. 현재 도달 후보가 유효하면 요청을 유지한다. 배회 중 감지한 적에 대해 전투 접근이 적격이면 기존 이동을 회수하고, 전투 종료 후 배회 자격을 재평가한다.
+- Stop, Recall 및 승인된 직접 의도에 대한 배회 회수는 실행 키 변경으로 검사한다. 이 단계에서 없는 직접 스킬·공격 실행은 정책 입력 Test Double로 확인하고 실제 연결은 P06–P07의 테스트로 검증한다.
+- 실패 대상의 세대별 재시도 유예와 배회 후보 상한을 별도로 적용한다. 도달점이 없으면 Idle, 유효한 재시도 계기에서만 새 질의를 낸다. 미래 자율 상호작용의 순위는 시험 후보로만 확인한다.
+
+**Editor and Asset Tasks**　ST의 Approaching/Attacking 태스크에 현재 Controller/Pet 읽기만 바인딩. 실제 Enemy 충돌 오브젝트형, 사거리 경계·시야 채널/피격 지점은 PetTest의 무기·장애물로 확인 후 고정. 신규 자율 탐지 대상으로 장치를 포함하지 않는다.
 
 **Tests**
 
-| Test ID | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
-| --- | --- | --- | --- | --- | --- |
-| T05a | 표적 유지·탐지 범위 | 원래 적이 유효, 더 가까운 적 추가 | Follow와 Player에서 먼 Free/Guard로 탐색→원래 적 제거 | 기존 표적 유지 후 유효 후보 재선택, 먼 Pet도 자기 주변 탐지 | Functional |
-| T05b | 사거리·경계·Stop | 서로 다른 사거리와 경계 밖 적 | 범위 출입·벽/경계 접근→Stop→스탯 변경 | 허용 공격점에서만 발사, Stop 후 신규 공격/스킬 0 | Functional |
-| T05c | 풀 재사용과 범위 밖 추적 | A를 획득한 뒤 같은 Actor를 다른 세대로 재활성 | 오래된 이동/공격 타이머 실행, 새 세대로 재획득 | 이전 세대 발사 0, 새 명시 획득만 성공 | World Automation |
-| T05d | 실패 후보 격리 | 도달 불가 적과 도달 가능 적 공존 | 후보 실패·유예 만료·유효 표적 유지 평가 | 실패 적 무한 재요청 0, 다른 적 정상 선택 | Automation |
-| T05m | 장치와 일반 적 구분 | 피해 가능한 일반 Actor와 준비 Enemy를 같은 반경에 배치 | 자동 획득과 명시 대상 자격 함수를 호출, P07에 실제 Focus로 재실행 | 자동 후보는 Enemy만, 현재 장치 명시는 UnsupportedTarget, 상호작용 0 | Automation/Functional |
+| Test ID | Requirement | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
+|---|---|---|---|---|---|---|
+| T05a | R04 R08–R10 | 표적 유지·탐지 범위 | 원래 적이 유효, 더 가까운 적 추가 | Follow와 Player에서 먼 Free/Guard로 탐색→원래 적 제거 | 기존 표적 유지 후 유효 후보 재선택, 먼 Pet도 자기 주변 탐지 | Functional |
+| T05b | R04 R07 R09 R10 H05 | 사거리·Guard 자율 이동·Stop | Guard 안/밖 후보, 단절 Nav와 서로 다른 무기 사거리 | P05 공급으로 벽·경계·실제 Nav 실패, 복귀 전후 공격과 Stop 이후 발사 기록 검사 | 유효 경로·공격점에서만 발사. 반환↔공격 반복과 Stop 후 새 자율 발사 0. 실제 스킬은 P06에서 확인 | Functional |
+| T05c | R04 H05 | 풀 재사용과 범위 밖 추적 | A를 획득한 뒤 같은 Actor를 다른 세대로 재활성 | 오래된 이동/공격 타이머 실행, 새 세대로 재획득 | 이전 세대 발사 0, 새 명시 획득만 성공 | World Automation |
+| T05d | R04 R08 | 실패 후보와 유예 | 모의 경로 결과 및 시계 | 동일 세대 실패→유예→관련 변화·새 대상 → 재평가 | 실패 적 반복 요청 0. 다른 적 선택; 실제 Nav 실패는 T05b | Policy Automation |
+| T05m | F02 M07 | 장치와 적 자격 구분 | 피해 가능한 일반 Actor와 준비 Enemy | 자동 획득 및 명시 공격 정책의 자격 함수 호출 | 자동 후보는 Enemy만, 일반 Actor의 명시 공격 자격은 UnsupportedTarget. 실제 발령은 T07f | Automation |
+| T05e | R08 D04 H05 M07 | Free 배회와 전투 전환 | Nav 영역 및 이동 가능점, 웨이브 OFF | 배회 시작→유효 Enemy 활성→교전 후 제거→배회→Stop→Recall, 별도 실행에 직접 의도 주입 | 실제 도달 후보·이동 기록, 배회 요청 교체·전투 후 재개, Stop Idle, Recall/직접 의도 우선 | Functional |
+| T05f | R02 R04 R08 M07 | 배회 실패와 새 기회 | 단절 Nav, 새 적과 미래 후보 대역 | 배회 한도→Idle→유예 만료/후보 변화. 별도 진행 중 Stop·직접 지시·Downed | 한도·유예 준수, 조건 변경 시 재개 가능, 권한 해제 후 낡은 재시도 0, 전투 우선 | World Automation |
+| T05g | R04 R07 H05 | Stop 이전 발사체 수명 | 발사체가 비행 중인 시험 Pet | 발사 직후 Stop 또는 새 실행 권한 회수 | 새 발사 0. 기존 탄의 유효 적중은 기존 수명·피해 규칙대로 처리 | World Automation |
 
-**Acceptance Criteria**　사거리 밖 후보는 추적 가능하며 실제 발사는 기존 Combat의 유효 범위에서만 발생. 세대 교체·Stop 직후 신규 타격 0.
+**Acceptance Criteria**　일반 공격은 유효한 표적 세대와 발사 권한에서만 새로 나감. Stop 이후 신규 발사 0회와 이미 발사한 탄의 후속 적중을 구분함. Free는 유효점으로 배회하고 적 발견·전투 종료·Stop·Recall에서 요청 교체와 도착 위치를 검증함.
 
 **Build and Validation**　UHT/UBT, T05와 P02.ItemTransaction/P03.ProjectilePool/P07.WeaponAttackLease 회귀. 무기 발사·효과는 월드에서 확인.
 
@@ -498,15 +523,15 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 **Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 공격 중지와 재시작이 단일 권한으로 동작한 뒤 P06.
 
-#### P06 — 시전 보호와 수동·자동 사용
+#### P06 — 수동 스킬 접근, 시전 보호 및 자동 스킬
 
 **Status:** PLANNED
 
-**Objective**　즉시/지연 시전 및 모든 종료 사유에서 최신 명령을 정확히 한 번 재평가한다.
+**Objective**　스킬별 접근과 실제 시전을 구분하고 세대별 종료 및 후속 의도를 검증한다.
 
-**Requirements**　R03, R05–R07, R12
+**Requirements**　R03–R07, R10–R12, D02 D03 D07 D08, H03 H05–H07
 
-**Prerequisites**　P05, 시전 중 교체·Stop/수동 정책 확정.
+**Prerequisites**　P04 공통 목적 이동, P05 실제 일반 공격, P02 스냅샷. P07 직접 공격은 승인된 정책 상태 Test Double로 대체한다.
 
 **Current Implementation**　TryUseActiveSkill은 시전 스냅샷과 세대 보유. CompleteActiveSkillCast와 CancelActiveSkill에는 StartAttack 재개 경로가 있다. Effective skill 및 lease 로드 세대는 Combat 소유다.
 
@@ -516,29 +541,35 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 | --- | --- | --- | --- | --- |
 | Modify | Component/PetCombatComponent.h/.cpp | TryUseActiveSkill, CompleteActiveSkillCast, CancelActiveSkill, ShutdownCombat | 종료 사유·시전 세대 통지(제안), 공통 정리 후 권한 기반 재개 | 동기 완료·취소·실패 분기 일치 |
 | Modify | Character/Pet/PetCompanionCharacter.cpp, Character/Pet/PetCompanionAIController.h/.cpp | EnterDowned, 설정 적용, 시전 종료 수신 (Proposed) | 생존 게이트 후 대기 의도 재평가·콜백 해제 | Downed/제거 후 재시작 차단 |
-| Modify | AI/Pet/PetStateTreeTasks.h/.cpp, /Game/AI/Pet/ST_PetCommand (P03 Proposed) | Casting | 진입 전 지시 예약, 시전 중 이동·일반 공격 소유권 회수 | 일반 명령이 진행 중 시전을 끊지 않게 함 |
+| Modify | AI/Pet/PetStateTreeTasks.h/.cpp, /Game/AI/Pet/ST_PetCommand (P04 Proposed) | Casting | 진입 전 지시 예약, 시전 중 이동·일반 공격 소유권 회수 | 일반 명령이 진행 중 시전을 끊지 않게 함 |
 | Keep | Data/PetActiveSkillDataAsset.h, Combat/PetActiveSkillAssetPreloader.cpp | 스킬 정의·lease | 기존 Self/Enemy·아이템 override·쿨다운 유지 | 데이터 호환 |
-| Modify | Tests/PetActiveSkillTests.cpp | 시전 종료 시나리오 (Proposed) | 정의 검증에 실행 계약 테스트 추가 | 정상·비정상 종료 구분 |
-| Modify | Tests/PetAIWorldScenario.h/.cpp, /Game/Tests/PetAI/L_PetCommands (P03 Proposed) | 즉시/지연 시전 및 중단 | 단계별 시나리오와 필요한 격리 배치 추가 | 실제 월드에서 종료 조건 판정 |
+| Keep | Tests/PetActiveSkillTests.cpp | FPetActiveSkillDefinitionTest | 기존 정의 검증 유지 | 스킬 정의 호환 |
+| Add | Proposed Source/BornToEndurePetAITests/PetAISkillExecutionTests.cpp | 시전 접근·종료 시나리오 (Proposed) | 시험 모듈에서 실제 월드 및 실행 대역 사용 | 시험 모듈에서 Runtime으로만 의존 유지 |
+| Modify | Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp, /Game/Tests/PetAI/L_PetCommands (P03 Proposed) | 즉시/지연 시전 및 중단 | 단계별 시나리오와 필요한 격리 배치 추가 | 실제 월드에서 종료 조건 판정 |
+| Modify | AI/Pet/PetCommandPolicy.h/.cpp, Character/Pet/PetCompanionAIController.h/.cpp, AI/Pet/PetStateTreeTasks.h/.cpp (Proposed) | UseSkill 접근·재검증·후속 정책 | ActiveSkill 이동 목적, 제한 권한, 완료 시 Follow/재개/보존 연결 | D02–D03 및 D07–D08 일치 |
 
 **Implementation Details**
 
-- 자동 스킬은 Alive·자율전투 허용·AutoSkill·비복귀·유효 조건에서만 평가. 수동 UseSkill은 AutoSkill/Stop을 우회하지만 대상/로딩/쿨다운/시전 가능 조건은 동일. 요청 당시 유효 후보가 없고 Self형이라도 기존 Combat 자격 검사를 그대로 통과해야 한다.
-- 리스너·요청 식별자를 TryUseActiveSkill 전에 연결한다. 0초 스킬은 호출 스택 안에서 끝날 수 있다. 종료를 기록한 뒤 이미 끝난 시전에 Casting leaf를 남기지 않는다. 타이머 해제·시전 기록 해제·종료 통지는 세대별 1회. ExitState가 보통 명령 때문에 Combat::CancelActiveSkill을 부르지 않게 한다.
-- 완료·대상재검사 실패·효과 실패·강제 취소·로드 교체를 구분한다. 이미 시작된 시전은 캡처한 스킬/lease로 끝낸다. 대상 사망이면 효과 생략 후 풀기. Downed/제거는 의도 무효화부터 수행. ST 모드에서는 종료 후 §8 재평가를 통해서만 일반 공격 재개, 레거시에서는 기존 재개 경로 유지.
+- 자동 스킬은 Alive·AutoSkill·자율전투 허용과 기존 조건을 만족할 때에만 평가한다. 직접 스킬은 유효 정의 식별·자격과 자원 정보를 스냅샷한다. Enemy형은 현재 목표 세대를 담고 실제 스킬 시전 범위·시야에 도달할 때까지 스킬 접근 권한만 부여한다. Self 효과는 기존 부상 아군/적 후보 조건을 따르고 불필요한 적 접근을 발행하지 않는다.
+- Enemy형 수동 스킬은 미지정 Focus를 InvalidTarget으로, 이미 포착한 대상의 소실·재활성화는 TargetLost로 처리하는 기본안이다. 현재 범위 안·밖은 일반 공격의 XY AttackRange와 별개로 스킬의 실제 CastRangeCm 및 시야를 사용한다. 전투 허용 Guard는 경계를 지키며, 내부 스킬 위치가 없으면 전술을 보존하고 실패한다. Guard+Stop의 D02 예외는 스킬 접근·1회 시전에만 적용한다. 이동 도중 Stop은 유지하며 신규 일반 공격·자동 스킬은 차단한다. 실제 시전 직전 소유·생명·표적·사거리·시야·쿨다운·스킬 정의와 로드 완료를 재검증한다. 접근 버전과 효과 자산이 교체됐으면 요청의 의도와 일치하는지 판정하고 임의로 다른 스킬을 실행하지 않는다.
+- 이동 시 쿨다운을 소비하지 않는다. 검증된 시전 개시에 기존 Combat 계약대로 시작한다. 리스너와 세대 접수를 TryUseActiveSkill 전에 준비하고 0초 종료는 반환과 한 번 대조한다. 실제 시전은 캡처한 효과 문맥 및 lease를 유지한다. 현재 데이터 모델의 OwnerPlayer 열거값은 Combat 적격성 분기에서 거부된다. 회복·명시 지원 효과의 기존 조건을 유지하고 미지원 효과는 값 정책만 검증한다.
+- 정상 완료, 실패, 취소, 대상 세대 소실, 제거를 각각 원래 주문에 연결한다. D02–D03·D07 후속 효과와 D08 재개 자격은 §7에 따라 최신 의도와 비교한다. ST Pet의 Complete/Cancel·장비 변경 경로는 이전 발사 타이머를 임의 재시작하지 않는다. 현재 BT의 독립 실행 경로는 유지한다.
 
 **Editor and Asset Tasks**　기존 DA_Skill_TestPowerShot, DA_Skill_TestHealingField 등은 재사용. 시험용 메모리 복제본으로 0초/지연, 쿨다운, 실패를 설정한다. ST의 Casting은 Combat 사실을 읽고 일반 전술 전이로 중단하지 않는다.
 
 **Tests**
 
-| Test ID | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
-| --- | --- | --- | --- | --- | --- |
-| T06a | 자동 끔·수동 일회 | 두 Pet의 AutoSkill 설정 다름, 적/부상 아군/쿨다운 준비 | 전체 UseSkill→즉시 재입력, Stop 이후 명시 수동 | Pet별 결과, 적격 Pet만 1회 시전, 부적격 사유 식별 | Functional |
-| T06b | 시전 보호·연속 명령 | 지연 시전 중 | Stop→Guard→Focus→Recall, 수동 한 건 추가→완료 | 원 시전 1회 종료, 최신 의도 적용, 복귀 중 새 발사 0 | Functional |
-| T06c | 비정상 종료와 동기 완료 | 0초, 표적 소실, Downed, 제거, 효과 실패 각각 | 종료 중 재진입·옛 타이머도 호출 | 시전/잠금/타이머 잔류 0, 중복 통지·사후 발사 0 | World Automation |
-| T06d | 스킬 교체 중 시전 | override A 시전, B 로드 지연 | 무기/스킬 교체 후 A 완료, 지연 로드 도착 | A는 캡처된 효과만 수행, 이후 요청은 현재 유효 B 검증 | World Automation |
+| Test ID | Requirement | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
+|---|---|---|---|---|---|---|
+| T06a | R05 R07 H05 | Focus 자격과 자동 재평가 | 유효·미지정·재활성 Focus, 쿨다운과 Self 조건 | 매개변수별 수동 요청 및 쿨다운/유효 스킬 변화에서 자율 평가 | Enemy 유효 스냅샷만 시전, 미지정·소실은 이유 기록. Self는 기존 조건. 같은 실행 중복 0 | Automation/Functional |
+| T06b | R03 R05 R12 H03 H05 | 시전 보호와 최신 지시 | 지연 시전, 기존 Guard | Stop→Guard 변경→Recall, 별도 실행에 시전 전 접근→Recall | 시전 중 1회 정상 종료 뒤 Recall. 접근 중에는 시전·쿨다운 0회로 취소. 설정 최신값 보존 | Functional |
+| T06c | R05 R06 H03 | 비정상 종료와 동기 완료 | 0초, 표적 소실, Downed, 제거, 효과 실패 각각 | 종료 중 재진입·옛 타이머도 호출 | 시전/잠금/타이머 잔류 0, 중복 통지·사후 발사 0 | World Automation |
+| T06d | R05 | 스킬 교체 중 시전 | override A 시전, B 로드 지연 | 무기/스킬 교체 후 A 완료, 지연 로드 도착 | A는 캡처된 효과만 수행, 이후 요청은 현재 유효 B 검증 | World Automation |
+| T06e | R05 R07 R10 D02 D07 H05 | 모든 전술의 Stop 적 스킬 | Follow·Free·Guard + Stop, 실제 스킬 사거리와 일반 공격 범위가 다름 | 정책 표를 매개변수화하고 대표 Guard 외부 접근 및 전투 허용 Guard·실패·최신 설정의 기본 경계를 확인 | Stop 셋 모두 정상 Follow·전투 허용. D02에서만 Guard 예외. 접근 쿨다운·새 발사 0, 실패·최신 설정 보존 | Policy Automation/Functional |
+| T06f | R05 R07 D03 D08 H03 H07 | Self 완료 및 이전 공격 재개 | 기존 회복과 P05 일반 공격, 직접 Attack 순번은 정책 대역 | 회복·지원 버프, 공격→스킬 성공/실패, 대상 소실 또는 새 지시 주입 | 지원 Self는 기존 설정 유지. 유효한 공격만 재개. 직접 주문의 순번·종결과 실제 발사 재개 증거를 구분 | World Automation |
+| T06g | R05 D07 H05 | 접근 중 유효 스킬 교체 | 적 대상 수동 스킬 접근, override B 지연 로드 | 접근 중 A 제거 또는 교체, 사거리·LOS와 표적 세대 각각 무효화 | 다른 스킬 발동 0, 의도 사유 기록, 쿨다운·기존 설정 유지 | Functional |
 
-**Acceptance Criteria**　종료 케이스별 수신/종료 결과와 시전 세대가 대응한다. 수동 거부가 쿨다운을 새로 시작하지 않고 Downed Pet은 공격을 재개하지 않는다.
+**Acceptance Criteria**　접근 중 쿨다운 소비·신규 일반 공격 0회. 시전 결과는 효과·세대 기준으로 한 번 확정. 신규 사용자 의도가 없을 때만 D02를 적용하고 D03/D07은 기존 설정 보존. D08의 유효 대상만 재개함.
 
 **Build and Validation**　UHT/UBT, ST Compile, ActiveSkill.Definition/P04.Health/T06, 효과·투사체 실행은 월드 검증.
 
@@ -548,58 +579,65 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 **Non-Goals**　스킬 종류 추가, 이미 발사된 탄환 강제 소멸, 부활.
 
-**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 보류 지시가 안전하게 실행되는 증거 후 Focus 확장.
+**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 스킬 접근·정상/실패 종결·최신 의도 검증 후 P07.
 
-#### P07 — Focus와 전술별 공격점 판정
+#### P07 — 직접 공격, Guard 검사 및 직접 탐색 통합
 
 **Status:** PLANNED
 
-**Objective**　명시 표적을 끝까지 식별하고 Follow·Free·Guard의 후속 전술을 결정한다.
+**Objective**　AttackTarget의 전술별 행동과 검증용 InteractTarget을 공통 권한·이동·결과 수명에 연결한다.
 
-**Requirements**　R03–R05, R07–R12, F02·F03 준비
+**Requirements**　R03–R05, R07–R13, D01–D02 D05–D08, F02–F05, H03–H07, M07
 
-**Prerequisites**　P04–P06, Follow 경계 예외와 Guard 정책 확정.
+**Prerequisites**　P02 대상 스냅샷, P04 공통 이동, P05 일반 공격, P06 스킬 접근·종료를 검증한 시험 DA.
 
 **Current Implementation**　Combat의 SetFocus는 조준 회전이다. Radar의 후보 클램핑은 Guard 내부 실사격/도달 가능 판정으로 쓸 수 없다.
 
 **Implementation Changes**
 
 | Action | File or Asset | Symbol | Change | Reason |
-| --- | --- | --- | --- | --- |
-| Modify | Character/Pet/PetCompanionCharacter.h/.cpp, AI/Pet/PetCommandPolicy.h/.cpp (정책은 P01 Proposed) | Focus/Recall 결과, Guard 후속 전술 (Proposed) | 대상 세대와 순번을 유지하고 전술 전환을 원자 처리 | Focus 종료 후 올바른 전술 복원 |
-| Modify | Character/Pet/PetCompanionAIController.h/.cpp, AI/Pet/PetStateTreeTasks.h/.cpp (태스크는 P03 Proposed) | 공격 가능 위치 평가 (Proposed) | 경계 내 공격점·경로·시야를 판정해 조건부 Follow 적용 | 적 중심점만으로 판단하는 오류 방지 |
-| Modify | /Game/AI/Pet/ST_PetCommand (P03 Proposed), Tests/PetAITargetTests.cpp (P05 Proposed) | Chasing, Attacking, Returning | 같은 leaf에서 명시 대상 우선, 종료 시 기존 정책 재평가 | 별도 Focus 행동 트리 중복 방지 |
-| Modify | Tests/PetAIWorldScenario.h/.cpp, /Game/Tests/PetAI/L_PetCommands (P03 Proposed) | Focus 내부/외부/불명 지형 | 단계별 시나리오와 필요한 격리 배치 추가 | 실제 월드에서 종료 조건 판정 |
+|---|---|---|---|---|
+| Modify | Character/Pet/PetCompanionCharacter.h/.cpp, AI/Pet/PetCommandPolicy.h/.cpp (P01 Proposed) | AttackTarget, InteractTarget, Recall | 하나의 직접 실행 권한 및 종결 계약 연결 | 스냅샷·순번을 보존하고 전술 재평가 |
+| Modify | Character/Pet/PetCompanionAIController.h/.cpp, AI/Pet/PetStateTreeTasks.h/.cpp, /Game/AI/Pet/ST_PetCommand (P04 Proposed) | Approaching, Attacking, Interacting, Guard 검사 | 제한 후보 배치와 기존 Combat·검증용 상호작용 Task 연결 | 공격 접근/스킬 접근/상호작용 이동 공유 |
+| Add | Runtime의 Pet 상호작용 계약 (Proposed, 위치는 P07에서 선택) | 자격·시작·종료·예약 경계 | 검증 Actor를 계약을 구현하는 한 소비처로 연결 | Runtime의 시험 구체 클래스 의존 차단 |
+| Keep | Component/InteractionComponent.cpp, Interface/Interactable.h | PerformInteractionTrace, Interact | 플레이어 조준 및 상호작용 계약 조사·보존 | 상점·플레이어 입력 회귀 차단 |
+| Modify | Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp, Tests/PetAITargetTests.cpp, /Game/Tests/PetAI/L_PetCommands (Proposed) | 검증용 대상·Guard 지형·권한 교차 사례 | 테스트 전용 Actor 또는 Test Double로 자격·예약·결과·실패 주입 | 운영 상자·기믹 없이 결과 검증 |
 
 **Implementation Details**
 
-- Focus 수신은 전투 준비된 적·세대·동일 월드·피해 가능 여부를 확인한다. 현재 사거리 밖도 후보로 받는다. 기존 자동 대상의 발사 권한은 해제, Casting 중이면 완료 뒤 시작. 기존 Focus에 새 유효 Focus가 오면 이전 순번은 Superseded.
-- Guard에서 현재 위치/허용 Nav와 사거리 교집합을 §8 방식으로 확인한다. Guard 내부 공격점이 있으면 Guard 경계 제한을 계속 적용한다. 내부 불가가 확정되어 Follow로 바뀐 경우 새 Focus가 이후 실패해도 Follow 유지. 불명 또는 시간 초과이면 기존 Guard를 유지한 채 실패.
-- 성공적으로 유지된 Focus는 표적 죽음/소실·경로 실패·취소까지 지속. 공격 1회로 자동 해제하지 않는다. 재계획 시 표적 세대와 이동 권한 재검사. Focus 동안 새 자동 대상 획득 차단. 수동 스킬 1회 종료 뒤 기존 Focus 유효하면 재개.
-- 사망 확정과 단순 소실을 구분한다. 현재 HandleDeath의 OnEnemyKilled는 보상 조건부이며 OnEnemyDeactivated는 선언만으로 방송을 보장하지 않는다. 해당 표적·세대의 확인된 치명타 결과가 있으면 Completed, 다른 경로에서 표적 자격만 사라졌으면 TargetLost로 기록한다. 두 결과 모두 명령을 끝내며 재생성된 Actor를 이어서 쫓지 않는다. 종료 원인을 확인할 수 없는 죽음을 처치 성공으로 추정하지 않는다.
+- P02 스냅샷을 AttackTarget의 유효 대상·생명 세대에 연결한다. 방해되지 않은 자동 복귀는 유효 AttackTarget으로 교체 가능하며, Recall은 직접 지시 순번으로 교체한다. Focus 지정·해제는 실행에 영향이 없다.
+- Guard 일반 공격은 명령당 §9의 제한된 검사 배치 1회. 현재 위치 및 투영된 후보의 실제 사거리·시야·경계·완전 경로를 검사한다. `ProvenOutside`, `SearchExhausted` 및 `NavUnavailable`에서 기존 Guard와 표시를 유지하고 종료한다. 실행 중 후보 또는 표적이 무효하면 최소 유효성 검사 후 종결하고 같은 명령에서 새 탐색 배치를 열지 않는다. 새로운 지시는 새 배치를 허용한다.
+- Follow는 직접 공격 중 경계 예외를 부여한다. 더 가까운 적이 나타나도 유효한 표적을 유지한다. 살해가 확인되면 Completed, 대상 Destroy·세대 불일치는 TargetLost, 경로 무효는 Unreachable로 처리한다. 보상 조건부 OnEnemyKilled만으로 처치를 추정하지 않는다. 결과 확정 뒤 최신 전술을 재평가한다.
+- InteractTarget은 검증용 Actor의 약참조·자격·수명 토큰·예약·접근점을 사용한다. 위치 도착과 예약을 재검증하고 같은 실행 ID에서 한 번 시작한다. 테스트 대상은 완료·실패·소실·취소 가능 여부와 늦은 통지를 주입한다. 접근부터 종료까지 적 발견에 따른 자동 전투 및 모든 자동 스킬을 막되 피해와 Downed는 정상 처리한다.
+- §9의 보호 구간을 적용한다. 취소 가능하면 이전 이동/실행을 무효화한 뒤 대상의 확인으로 예약을 정리한다. 취소 불가라면 지시를 보류하며 Downed·제거는 Pet 쪽 권한만 즉시 회수한다. 대상이 실제 종결 시 예약을 해제하는 것과 늦은 결과가 새 Pet에 반영되지 않는 것을 각각 시험한다.
 
-**Editor and Asset Tasks**　PetTest에서 경계 밖이지만 안에서 사격 가능한 배치, 벽으로 시야 차단, 내부 경로 단절, 외부에서만 접근 가능한 배치, 움직이는 표적을 재현한다. 전술 전환과 Guard 표식 통지는 같은 명령 ID로 대조한다.
+**Editor and Asset Tasks**　격리 레벨에 내부 사격점/기하학적 비겹침/후보 소진/단절·미구성 Nav를 배치한다. Interacting의 Approach→Start→Result 전이를 구성하고 접근점과 예약이 있는 검증용 대상을 배치한다. PetTest에서는 기존 사용과 비교하며 운영 Actor 제작은 후속 콘텐츠 범위로 둔다.
 
 **Tests**
 
-| Test ID | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
-| --- | --- | --- | --- | --- | --- |
-| T07a | Follow/Free·Focus | 자동 표적 A, 지정 B가 Follow 경계 밖 | Focus B→더 가까운 C 등장→B 사망 | B 우선, Follow는 이후 복귀, Free는 제자리 재평가 | Functional |
-| T07b | Guard 공격점 3값 | 내부 사격 가능/불가능 확정/탐색 불명 | 같은 경계 밖 적에 각각 Focus, 벽과 경로 변경 | 차례로 Guard 유지/Follow 영구 전환/Guard 유지+실패 | Functional |
-| T07c | 사라진 표적·오래된 경로 | 시전 중 Focus 대기/이동 중 풀 재사용 | 대상 Destroy·재활성·단절, 옛 완료 뒤 새 명령 | 낡은 Focus·이동으로 공격 0, 실패 사유·전술 정확 | World Automation |
-| T07d | 복귀·Stop·Focus·수동 경합 | Recall 중 Stop 켜짐, AutoSkill 켬 | Focus와 수동 발령→복귀 완료→수동/쿨다운→Focus 종료 | 복귀 중 보류, 명시 행동만 수행, Stop 계속 유지 | Functional |
+| Test ID | Requirement | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
+|---|---|---|---|---|---|---|
+| T07a | R04 R09 R11 | Follow와 Free 직접 공격 | 자동 대상 A, B는 Follow 경계 밖 | AttackTarget B→더 가까운 C 등장→B 처치 | B에 실제 발사·피해. 종료 후 Follow 경계/Free 배회 재평가 | Functional |
+| T07b | R10 R11 H04 | Guard 배치 실패·재획득 | 내부점/비겹침/후보 소진/미구성 Nav | 각 Attack 후 같은 세대 자동 재탐지, Nav·사거리 변화, 새 명시 Attack | 유효 위치만 공격. 실패 뒤 Guard·표식 유지와 동일 후보 유예. 새 명시 요청은 새 배치 1회 | Functional |
+| T07c | R04 R06 R11 H02 H06 | 대상 소실·오래된 경로 | 시전 중 공격 대기, 이동 중 풀 재사용 | Destroy·재활성·단절, 옛 완료 후 새 명령 | 낡은 표적 피해 0, 사유 구분. 새 명령의 요청은 계속 | World Automation |
+| T07d | R03 R05 R07 R11–R12 D01 D02 D08 | Recall 교체 및 스킬 수행 | Stop 활성, 명시 Recall 및 적 A/B | Focus 변경→AttackTarget A→UseSkill B→완료. 별도 실행에 Attack A만 완료 | Focus 변경은 Recall 유지, Attack이 Recall 대체. 수동 스킬 완료는 D02·D08 평가. 별도 직접 일반 공격만 완료하면 Stop 유지 | Functional |
+| T07e | R03 R09 R11 H06 | 자동 Returning 중 공격 | Follow Pet 경계 밖에서 복귀 중 | AttackTarget B→이전 이동 완료 통지→B 공격 종료 | 이전 이동 취소 및 요청 무효. 종료 뒤 Follow 경계 평가 후 필요 시 복귀 | Functional |
+| T07f | R11 F02 | 지원하지 않는 공격 대상 | 일반 Enemy와 피해 가능한 일반 Actor | 자동 탐지 및 일반 Actor에 AttackTarget 발령 | 자동 후보는 Enemy만. 명시 공격은 UnsupportedTarget. 일반 Actor에 대한 공격·상호작용 0 | World Automation |
+| T07g | R13 D05 D06 H05 M07 | 직접 탐색 우선 및 경계 예외 | Follow/Guard 밖 검증용 대상, 적과 Stop 혼합 | InteractTarget→기존 공격 회수→접근 중 피해→상호작용 성공 | 상호작용 실제 시작·완료 1회, 자동 스킬·신규 자율 발사 0, 피해 적용, 기존 전술·Stop 보존 | Functional |
+| T07h | R06 R13 D07 H03 H06 M07 | 취소 가능·불가 상호작용 | 실행·예약·취소를 계측하는 검증 Actor와 두 Pet | 접근 교체, 취소 가능, 취소 불가 중 새 명령·Downed/제거, 대상 소실과 늦은 완료를 대조 | 접근은 교체, 보호 중 신규 행동 보류, 권한 즉시 무효화, 실행 종결이나 안전한 취소 확인에 예약 1회 해제, 오래된 결과 영향 0 | World Automation/Functional |
+| T07i | R05 R10 R13 D02 D07 D08 | 스킬·Guard 및 직접 탐색 교차 | Guard+Stop, 밖의 적과 검증 대상, 실제 직접 공격 지원 | 스킬 중 새 Interact 발령, 별도 실행에 접근 실패 및 스킬 종료 후 이전 Attack 재개 검사 | 시전 보호 및 최신 탐색 우선. 실패 시 Guard 유지. 유효한 이전 Attack만 재개 | Functional |
 
-**Acceptance Criteria**　같은 적 좌표에서 지형/사거리만 바꿔 서로 다른 Guard 판정이 재현된다. Focus 종료 후 예상 전술·Anchor·허용 정책 일치.
+**Acceptance Criteria**　Guard 검사는 명령당 한 배치, 실패 후 Guard·Anchor·표식 보존. Focus만 변경할 때 이동·공격 전환 0회. 기존 이동 세대가 새 요청에 영향 0회. 직접 탐색 중 자율 발사·스킬 0, 대상 실행과 피해/Downed·예약 해제를 실제로 검증.
 
-**Build and Validation**　공통 빌드·T07, P05/T06 회귀. 미확인 Nav 상황에서 자동 Follow 오전환 0.
+**Build and Validation**　공통 빌드 및 T07a–T07i, T05·T06 회귀. 시나리오별 후보 배치 횟수, 대상 세대, 이전 Abort와 결과 ID를 기록.
 
 **Compatibility and Risks**　후보 수 한계가 지오메트리 불가능 판정으로 잘못 변환될 위험. 검증 예산 소진은 불명으로 남긴다.
 
-**Rollback Boundary**　Focus 분기와 Guard→Follow 전환만 회수, 기본 경계·일반전투 유지.
+**Rollback Boundary**　AttackTarget·Guard 검사·InteractTarget 연결과 시험 Fixture를 회수하고 P05 일반 전투·P06 수동 스킬 경로를 복원한다.
 
 **Non-Goals**　장치 피해 실제 구현, EQS 활성화.
 
-**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 전술 규칙과 사유가 확정되면 사용자 입력에 공개.
+**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 다음 단계 조건: 직접 공격·Guard·상호작용 결과가 검증되면 P08 입력에 연결.
 
 #### P08 — 게임 입력·표식·관찰 화면과 통합 조작
 
@@ -607,7 +645,7 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 **Objective**　키보드와 HUD로 실제 명령을 보내고, Pet별 수신 사유와 진행 상태를 볼 수 있게 한다.
 
-**Requirements**　R01–R12 사용자 진입점과 월드 검증
+**Requirements**　R01–R13 사용자 조작, H07–H08, M04–M06
 
 **Prerequisites**　P02–P07, 입력·표식 표시 방식 확정. 기능이 검증된 시험 편성 사용.
 
@@ -617,38 +655,47 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 | Action | File or Asset | Symbol | Change | Reason |
 | --- | --- | --- | --- | --- |
-| Modify | Character/Player/PlayerCharacter.h/.cpp, Core/DefaultPlayerController.h/.cpp | SetupPlayerInputComponent, SetUpPlayerInputMode, UI 모드 전환 | 선택·명령 입력, 현재 조준점의 적/지면 판독과 UI 포커스 검사 | 게임 플레이 입력 경로 제공 |
-| Add | Proposed /Game/EnhacedInput/InputAction/ 아래의 IA_PetSelect1–4, IA_PetSelectAll, IA_PetFollow, IA_PetFree, IA_PetGuard, IA_PetStop, IA_PetAutoSkill, IA_PetFocus, IA_PetRecall, IA_PetUseSkill, IA_PetReset | Digital InputActions (Proposed) | 각 액션의 Started를 동일 명령 API에 연결 | 다른 키를 누른 채 입력해도 새 선택과 명령을 식별 |
+| Modify | Character/Player/PlayerCharacter.h/.cpp, Core/DefaultPlayerController.h/.cpp | SetupPlayerInputComponent, SetUpPlayerInputMode, UI 모드 전환 | 선택·명령 입력, Focus 설정·해제 및 Attack 발령, 지정 결과 스냅샷과 UI 포커스 검사 | 게임 플레이 입력 경로 제공 |
+| Add | Proposed /Game/EnhacedInput/InputAction/ 아래의 IA_PetSelect1–4, IA_PetSelectAll, IA_PetFollow, IA_PetFree, IA_PetGuard, IA_PetStop, IA_PetAutoSkill, IA_PetSetFocus, IA_PetClearFocus, IA_PetAttack, IA_PetRecall, IA_PetUseSkill, IA_PetReset | Digital InputActions (Proposed) | 각 액션의 Started를 동일 명령 API에 연결 | 다른 키를 누른 채 입력해도 새 선택과 명령을 식별 |
 | Modify | /Game/EnhacedInput/IMC_PlayerInputMappingContext, /Game/Bluepinrts/BP_PlayerCharacter | 매핑·InputAction 기본값 | 개별/전체 선택과 명령 키 연결 | 실제 게임에서 실행 |
 | Modify | UI/PlayerHUDWidget.h/.cpp, /Game/UI/Main/WBP_PlayerHUDWidget | 전투 슬롯·명령 결과·Guard 표시 (Proposed) | 선택, 수신자별 사유, Guard 좌표의 화면 표시 | ImGui가 꺼진 게임에서도 피드백 |
 | Modify | DebugCode/PetDebugComponent.h/.cpp | DrawManagementTab, DrawSelectedPet, ApplyPendingAction | 조회·명령·회귀 시나리오 실행 및 결과 표시 | 기존 디버그 창 재사용 |
-| Modify | /Game/Tests/PetAI/BP_FT_PetCommands, /Game/Tests/PetAI/L_PetCommands, Tests/PetAIWorldScenario.h/.cpp (P03 Proposed) | FunctionalTest, 공통 러너 | 장애물·Nav·다중 Pet 입력·통합 시나리오를 추가 | 원본 PetTest와 웨이브 보존 |
+| Modify | Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp (P03 Proposed) | Scenario Registry, RunAll, Batch Runner (Proposed) | 등록된 시나리오를 지정 순서로 실행하고 결과 집계 | 일괄 테스트 자동화 |
+| Modify | DebugCode/PetDebugComponent.h/.cpp | DrawManagementTab, Run All 버튼, Batch Status (Proposed) | 공통 러너 호출 및 진행률·개별 결과·전체 결과 표시 | ImGui 테스트 조작 |
+| Modify | Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp (P03 Proposed) | Prepare, Execute, Cleanup (Proposed) | 시나리오별 초기화·실행·정리·Timeout 공통 처리 | 테스트 간 상태 오염 방지 |
+| Modify | /Game/Tests/PetAI/BP_FT_PetCommands, /Game/Tests/PetAI/L_PetCommands, Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp (P03 Proposed) | FunctionalTest, 공통 러너 | 장애물·Nav·다중 Pet 입력·통합 시나리오를 추가 | 원본 PetTest와 웨이브 보존 |
 
 **Implementation Details**
 
-- 키 1–4 단일 선택, 0 전체 선택(제안). 개별 Digital Action의 Started 한 번을 처리한다. 입력안은 숫자패드 1 Follow, 2 Free, 3 Guard, 4 Stop 전환, 5 AutoSkill 전환, 6 Focus, 7 Recall, 8 UseSkill, 9 Reset이다. 게임/PIE/ImGui 예약 키와 충돌하는 키는 P00에서 대체 키를 확정한 후 매핑한다. 전체 토글은 선택된 생존 Pet 중 하나라도 해당 설정(전투 허용 또는 AutoSkill)이 켜져 있으면 모두 끄기, 전부 꺼져 있으면 모두 켜기의 절대 설정으로 보낸다.
-- Focus는 카메라 중앙 조준점의 유효 적, Guard는 지면 충돌점을 권한 측에서 Nav 재검증 후 제출한다. Trace 실패시 InvalidTarget/InvalidAnchor를 표시하고 과거 대상 재사용 금지. HUD에서도 버튼을 노출할 경우 동일 Manager dispatch 호출. 상점·보상·일시정지·텍스트 입력에서 게임 명령과 기존 좌클릭이 같이 실행되지 않게 입력 모드를 검사한다.
-- Guard 표식은 Pet GUID별 투영된 월드 좌표를 HUD에 표시한다. 새 좌표 수락 때만 갱신, 화면 밖/카메라 뒤면 숨김, Reset·전술 해제·Downed·제거·월드 종료에서 해제. 같은 지점의 단체 Guard는 아이콘과 슬롯 번호를 묶는다. 위젯 재생성 시 Manager 스냅샷으로 복원, 중복 구독 해제.
-- ImGui는 gameplay 선택과 검사 중인 Pet을 각각 표시한다. 생존·전술·행동·제어권·전투 허용·AutoSkill·현재/Focus 대상과 세대·Anchor/거리·탐지/사거리·Move ID/결과·시전 세대·현재/대기 지시·마지막 결과를 노출한다. Pet별 개수 상한을 둔 순번 이력에서 상태 전이·거절 사유·시나리오 PASS/FAIL/TIMEOUT 조회. UI 렌더 중 즉시 Destroy/변이시키지 않고 기존 지연 처리에서 요청한다.
+- 키 1–4/전체 0은 제안으로 두고 P00 충돌 검사 후 확정한다. 별도 Focus 지정·해제와 Attack 발령, 적 UseSkill, 전술·Recall·Reset을 Enhanced Input Started에서 동일 명령 계약에 연결한다. 결합 조작은 이번 Focus 지정 결과를 사용한다. Guard 지점은 Nav 검증을 거친다. 상점·보상·텍스트·ImGui 포커스에서는 명령 충돌을 시험한다.
+- HUD는 전투 슬롯과 Player Focus, 각 명령의 대상·결과, Guard 표식을 원본 스냅샷으로 표시한다. 위젯 재생성 시 현재 값으로 복원하고 Delegate를 해제한다. InteractTarget은 운영 대상이 생기기 전 검증용 진입점을 사용한다.
+- ImGui는 Player Focus, Pet별 표적·생명 세대, 실행 목적·순번·행동 세대·Move ID, 스킬 단계, 배회 위치, Guard 검사와 종결 사유를 표시한다. 기존 지연 액션에서 개별/Run All/Abort를 전달한다. 시험 모듈이 개발용 디버그 진입점에 실행 콜백을 등록하고 종료 시 해제하는 방식을 제안한다. 등록이 없으면 시험 실행 버튼을 숨긴다.
+- PetTest의 ImGui에서 시나리오 선택·환경 준비·개별 실행·Run All·실패 사유 조회를 제공한다. 현재 월드에서 안전한 항목만 실행한다. 나머지는 필요 조건을 표시하고 개발자가 격리 레벨을 열어 같은 실행 흐름을 이어가게 한다. 맵 이동 시 기존 실행이 종료되고 정리가 확인된 뒤 다음 Fixture를 시작한다.
+- Prepare→Execute→조건/이벤트/Timeout→Cleanup 검증→다음 순으로 실행한다. 점유와 비동기 스폰, Enemy 세대·웨이브·풀, 공격/시전 타이머, Delegate/경로/지속 효과/자산 로드, Subsystem과 예약까지 전후 비교한다. 완전 초기화가 필요하면 독립 월드나 레벨 재실행을 요구한다.
+- 실패·Timeout은 정리 성공 시 계속한다. 정리 실패는 배치를 중단하며 재초기화할 때까지 다음 실행을 막는다. 중복 배치는 거부한다. Abort는 현재 실행을 정리하고 새 실행 없이 CANCELLED로 기록한다. SKIPPED는 실행 환경 미지원 또는 선행 조건 미충족 사유와 연결한다. 시나리오 ID, 경과 시간, 순번, GUID·요청·실행 ID, 결과·실패 사유와 집계를 표시한다.
 
 **Editor and Asset Tasks**　원본 PetTest에서 UI와 ImGui를 확인한다. 독립 시험 맵에는 출발점·연속/단절 NavMesh·시야 벽·표적·4개 스폰 지점과 AFunctionalTest 기반 BP를 둔다. BP는 P03 공통 러너 시작/결과 통지→FinishTest만 담당한다. WBP 수정 전 실제 부모·트리·BindWidget과 입력 소비를 읽고 컴파일/저장/재로드한다. 구체적인 액션 키는 P00 충돌 조사 후 아래 조작안과 함께 확정.
 
 **Tests**
 
-| Test ID | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
-| --- | --- | --- | --- | --- | --- |
-| T08a | 키 1–4/전체·혼합 결과 | 4마리 중 1 Downed, 1 스킬 불가 | 게임 키로 개별/전체 UseSkill, 빈 슬롯 선택 | 요청 수신자·Accepted/Deferred/Rejected가 HUD와 실행 결과에 일치 | PIE/Functional |
-| T08b | Guard 표식 수명 | 2마리 같은 지점 Guard | 좌표 변경→위젯 재생성→Reset/제거, 지면 없는 곳 지정 | 표식 수·좌표·슬롯 일치, 실패는 기존 표식 유지, 잔류 0 | Functional/PIE |
-| T08c | 입력 격리·표시 동등 | 상점/상세/보상 화면과 ImGui on/off | 같은 단축키·기존 이동/기본 공격/상호작용 시험 | UI에서 게임 명령 0, 게임에서 1회, HUD/ImGui/러너의 결과 ID 일치 | PIE |
-| T08d | 독립 Functional 실행 | 격리 레벨 새로 열고 ImGui 끔 | 동일 시나리오 2회, 두 번째에 타임아웃도 유도 | 첫 실행 리소스 잔류 0, 실패가 개별 진단과 함께 종료 | Functional |
+| Test ID | Requirement | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
+|---|---|---|---|---|---|---|
+| T08a | R01 R05 | 키 1–4/전체·혼합 결과 | 4마리 중 1 Downed, 1 스킬 불가 | 게임 키로 개별/전체 UseSkill, 빈 슬롯 선택 | 요청 수신자·Accepted/Deferred/Rejected가 HUD와 실행 결과에 일치 | PIE/Functional |
+| T08b | R10 R12 | Guard 표식 수명 | 2마리 같은 지점 Guard | 좌표 변경→위젯 재생성→Reset/제거, 지면 없는 곳 지정 | 표식 수·좌표·슬롯 일치, 실패는 기존 표식 유지, 잔류 0 | Functional/PIE |
+| T08c | R01 R11 | 입력 격리·표시 동등 | 상점/상세/보상 화면과 ImGui on/off | 같은 단축키·기존 이동/기본 공격/상호작용 시험 | UI에서 게임 명령 0, 게임에서 1회, HUD/ImGui/러너의 결과 ID 일치 | PIE |
+| T08d | H08 M05 | Functional Fixture 재사용 | 격리 레벨, ImGui 끔 | 같은 World에서 두 Fixture와 Timeout 실행, 정리 실패 주입 또는 새 레벨에서 복원 | 검증된 정리 후에만 다음 실행. 복원 불가 시 안전한 재초기화 필요 | Functional |
+| T08e | H08 M04 | PetTest에서 일괄 실행 접근 | PetTest에서 지원·격리 필요·실패·Timeout 사례 | 개별 실행과 Run All 접근, 필요 시 안내된 격리 레벨에서 진행 | PetTest에 시작/결과 접근 가능. 실행 환경과 실제 순서/집계 일치. 정리 확인 후 다음 실행 | ImGui/Automation |
+| T08f | H08 M04 | 일괄 실행 중단 | Run All 실행 중인 시나리오 | 실행 중 Abort 요청→현재 테스트 정리→전체 종료 | 진행 중 요청과 Actor 정리. 다음 시나리오 실행 0. 중단 결과 기록 | ImGui/Functional |
+| T08g | R11 H03 | Focus·Attack 입력 분리 | 두 Pets와 Enemy A/B, 조준 실패 지점 | A 지정→A 공격, B로 지정만 변경→다른 Pet B 스킬, 실패 결합 입력 | 기존 A 행동 유지, B Payload 분리, 실패 결합 입력의 신규 발사 0, HUD/ImGui 결과 일치 | PIE |
+| T08h | H08 M04 M05 | Cleanup 실패·환경 필터 | 미지원 환경 및 Cleanup 실패 주입 | 지원 시나리오 필터→Run All→중복 요청→Cleanup 실패 | 미지원 SKIPPED, 중복 거부. Cleanup 실패 후 다음 실행 0. 재초기화 전 상태 유지 | ImGui/Automation |
 
-**Acceptance Criteria**　ImGui 없이 모든 명령을 게임에서 발령 가능하고 수신 Pet을 식별할 수 있다. 시나리오 러너를 Automation/Functional/ImGui에서 호출할 때 같은 사유를 관찰한다.
+**Acceptance Criteria**　실제 조작으로 Focus와 Attack의 독립성 및 UI 포커스 격리를 확인함. 각 Fixture 정리 이후에만 다음 테스트가 시작함. 실패·Timeout은 집계, Cleanup 실패와 Abort는 다음 시작 0회, ImGui 비활성 상태에도 공통 테스트 실행 가능.
 
-**Build and Validation**　UHT/UBT, BP·WBP·IMC·맵 재로드, 게임/에디터 포커스·시야·입력 4슬롯 실조작. 자동 입력만으로 UI 판정을 대체하지 않는다.
+**Build and Validation**　UHT/UBT, BP·WBP·IMC·맵 재로드, 실제 입력·시각 검증, T08a–T08h 및 기존 상세/상점/보상 선택 회귀를 실행한다.
 
 **Compatibility and Risks**　기존 Pet 상세 선택과 명령 선택이 결합되면 상점 수신자가 바뀔 수 있다. HUD가 시뮬레이션 상태를 수정하지 않게 한다.
 
-**Rollback Boundary**　입력 매핑·HUD·표식과 시험 BP/맵을 회수. 명령 계약과 자동 테스트 유지.
+**Rollback Boundary**　입력 매핑·HUD·표식·Batch UI 및 시험 Fixture 확장을 회수하고 P03 개별 러너와 명령 계약을 유지한다.
 
 **Non-Goals**　운영 맵 배치, 새 입력 프레임워크, 일반 UI 개편.
 
@@ -660,11 +707,11 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 **Objective**　참조를 확인한 Pet부터 전환하고 최종 통합 증거로 기존 경로의 은퇴 여부를 결정한다.
 
-**Requirements**　R01–R12 통합, F01–F03 경계 회귀
+**Requirements**　R01–R13, D01–D08 통합, F01–F05 경계 회귀, H07 H08 M05 M06
 
 **Prerequisites**　P00–P08 통과. 해당 DA·BP·테스트별 참조 목록과 복구 기준점 확보.
 
-**Current Implementation**　DA_Pet_Test_01·02와 BP_PetCompanionAIController 패키지에 BT_Pet 참조 이름이 있다. P01.Lifecycle은 BB OwnerActor와 누락 BT 실패를 직접 검사한다. 별도 BP 성능 시험 자산도 있다.
+**Current Implementation**　라이브 저장 레지스트리에서 DA_Pet_Test_01·02 및 BP_PetCompanionAIController의 BT_Pet 역참조와 성능 시험 BT의 BB_Pet 역참조를 확인했다. P01.Lifecycle은 BB OwnerActor와 누락 BT 실패를 직접 검사한다. 별도 BP 성능 시험 자산도 있다.
 
 **Implementation Changes**
 
@@ -677,26 +724,31 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 | Replace | /Game/AI/Pet/BT_Pet, /Game/AI/Pet/BB_Pet | 운영 행동·파생 BB | 전환한 Pet의 실행 참조를 ST와 C++ 원본 조회로 교체 | 정책·대상 중복 제거 |
 | Remove | Character/Pet/PetCompanionAIController.h/.cpp, Data/PetBaseDataAsset.h | 구 BT 시작/BehaviorTree 필드 (조건부) | 모든 참조·이전 저장 데이터 지원 종료 시 별도 승인으로 제거 | 남은 사용 시 deprecated 보존 |
 | Remove | AI/Pet/BTTask_MoveToAttackPosition.h/.cpp, AI/Pet/BTService_DetectEnemy.h/.cpp (조건부) | 구 태스크·서비스 | 네이티브/Content/시험 참조가 모두 0일 때만 제거 | 참조 중인 BP 로드 실패 방지 |
+| Keep | BornToEndure.Target.cs, BornToEndureEditor.Target.cs, Config/DefaultGame.ini | Game/Editor 타깃·Cook 설정 감사 | Shipping 모듈 목록과 Cook 결과를 먼저 대조 | 실제 이슈가 있을 때 해당 설정 변경을 별도 승인 |
+| Modify | Config/DefaultGame.ini (조건부) | Packaging Cook 제외 (Proposed) | 기본 Cook 규칙에서 시험 경로가 포함되는 경우에만 시험 경로 제외 검증 | 개발용 레벨 배포 차단 |
 
 **Implementation Details**
 
-- 1차는 기존 운영 DA 중 하나만 이행, 새 프로세스에서 시작 무기·스킬·장비·초기 Owner·UI·웨이브를 검증한다. 2차는 다른 DA, 다른 장비, 네 슬롯 혼합을 재검증한다. 실제 추가 DA와 파생 BP가 있으면 P00 목록에 이름별로 추가하고 승인 후 다음 묶음으로 진행한다.
+- 1차는 기존 운영 DA 중 하나만 이행, 새 프로세스에서 시작 무기·스킬·장비·초기 Owner·UI·웨이브를 검증한다. 2차는 다른 DA, 다른 장비, 네 슬롯 혼합을 재검증한다. 추가 DA나 파생 BP가 있으면 P00 목록과 P09 범위를 대조하고 현재 승인 범위를 적용한다.
 - 일반 회귀는 Stat/Item·시너지·상태이상·풀 공유·투사체·기본/override 스킬·적 피해·보상·상점·상세·ImGui 및 Nav를 포함한다. 기존 콜백 경로와 데이터 로딩 실패 사례를 보존한다.
 - 기존 BT/BB, Radar/Attack/Skill 서비스·태스크는 미이행 DA, 성능 테스트용 BP, 이전 저장 패키지의 참조를 별도 검사한다. 삭제 가능 집합과 보존 집합을 구체 파일별로 기록한다. 삭제는 기능 출시의 전제 조건이 아니다. 번들 전부가 레거시를 졸업한 경우에만 선로딩·컨트롤러·테스트의 구 분기와 필드를 같은 변경에서 제거한다.
+
+- 전환 전 운영 맵·DA·BP 및 Runtime 호환 ST의 저장·간접 참조를 감사한다. Probe·에디터 전용 Task·시험 클래스/레벨의 재귀 참조가 0인 ST만 운영 DA에 연결한다. P08의 운영 UI와 테스트 코드는 타깃별로 분리한다. Shipping UBT와 승인된 Cook을 실행하고 로그·AssetRegistry/패키지 목록과 모듈 의존성을 대조한다. 제외 규칙은 실제 Target/Packaging 설정을 조사한 뒤 P09 변경 계획에 명시한다.
 
 **Editor and Asset Tasks**　Reference Viewer, BP 컴파일·저장·재로드, 테스트 맵과 시작 맵 로드, 선택 실행기 확인. `/Game/AI/Pet/BP_PetCompanionAIController` 기본값에 살아 있는 BT 참조가 있으면 역할과 파생 사용처부터 확인해 별도 계획에 포함한다. 핵심 에셋을 파일 시스템으로 이동·삭제하지 않는다.
 
 **Tests**
 
-| Test ID | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
-| --- | --- | --- | --- | --- | --- |
-| T09a | 실제 데이터 두 종류 전환 | 보호한 이전 DA와 운영 DT/시작 Player | 각 DA별 재시작·스폰·장비 교환·스킬·제거, P00 결과 비교 | 실행기 하나, 시작 장비·스킬·HP·알림·풀 사용권 정상 | World Automation/PIE |
-| T09b | 네 Pet 최종 통합 | 다른 전술·스킬·속도, 적과 벽이 있는 월드 | Part III 통합 절차 실행, 교차 시전/제거 후 재소환 | 각 GUID별 기대 행동, 기존 수신자/세대 오염 0 | Functional |
-| T09c | 성능·참조·복구 | 같은 월드·시드·웨이브·계측 설정 | 1/4마리 반복 측정, 이전 DA로 되돌려 재로드 | §10 지표 기준 충족, 구 참조 보존 또는 0 증명, 복귀 시 기존 BT 실행 | 성능/자산/PIE |
+| Test ID | Requirement | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
+|---|---|---|---|---|---|---|
+| T09a | R01 R04–R06 M02 | 실제 데이터 두 종류 전환 | 보호한 이전 DA와 운영 DT/시작 Player | 각 DA별 재시작·스폰·장비 교환·스킬·제거, P00 결과 비교 | 실행기 하나, 시작 장비·스킬·HP·알림·풀 사용권 정상 | World Automation/PIE |
+| T09b | R01–R13 D01–D08 | 네 Pet 최종 통합 | 다른 전술·스킬·속도, 적과 벽이 있는 월드 | I01–I04, I07–I08을 시험 월드에서 실행하고 교차 시전/제거 후 재소환 | 각 GUID별 기대 행동, 기존 수신자/세대 오염 0 | Functional |
+| T09c | F03 M02 | 성능·참조·복구 | 측정 조건이 기록된 1/4마리 환경 | 동등 기능 BT/ST와 신규 기능 부하를 분리 측정, DA 원복·재로드 | §10의 각 측정 결과와 비교 제약, 구 참조 보존/0 증거, 기존 BT 복구 | 성능/자산/PIE |
+| T09d | M06 H08 | 시험 참조 분리와 Shipping/Cook | Probe, 에디터 시험 타입, Runtime ST 및 운영 DA 공존 | DA 전환 전 재귀 참조 감사, Game Development 및 Shipping 빌드·Cook 결과 비교 | 운영 DA/ST에 Probe·Editor Task 전이 참조 0, 시험 코드·에셋 Cook 유입 0 | UBT/Cook/Asset Audit |
 
-**Acceptance Criteria**　요구사항별 실제 테스트와 증거를 연결하며 에셋 저장·재로드, 단일 Brain, 사용자 조작과 세대 격리를 모두 입증한다. 기존 baseline 실패·성능 예산은 소유자가 합의한 기준으로 판정한다.
+**Acceptance Criteria**　R01–R13과 Part III 통합 통과, DA별 저장·재로드 및 단일 Brain, 사용자 조작·세대 격리, 기존 회귀, 복구, Shipping/Cook 테스트 분리 증거 확보.
 
-**Build and Validation**　공통 UBT 및 전체 BornToEndure.Pet, 신규 정책·월드·Functional 그룹, 대표 BP/맵 로드와 시각/입력 확인. 통과·실패·미실행을 별도 집계.
+**Build and Validation**　공통 UBT 및 기존 BornToEndure.Pet, 신규 정책·월드·Functional 그룹과 I01–I09. 별도 승인한 Shipping UBT·Cook 후 운영 에셋 로드·패키지 목록·테스트 코드 제외·레거시 참조를 확인한다.
 
 **Compatibility and Risks**　BP 직렬화와 태스크 에셋은 소스 참조 검색만으로 파악할 수 없다. 제거 가능한 파일과 동작 전환을 구분한다.
 
@@ -710,35 +762,117 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 
 ### 요구사항 → 단계 → 테스트
 
-| 요구 | 책임 단계 | 확인할 증거 | 필수 테스트 |
-|---|---|---|---|
-| R01 4슬롯·개별/전체 | P01, P02, P08 | 번호 고정, 그룹 일부 거절 사유와 실제 성공 수 일치 | T02a, T02b, T02c, T08a |
-| R02 Idle | P03, P04 | 행동 없음에서 위치 유지, 다른 leaf가 종료됐을 때 1회 진입 | T03a, T03b, T04b |
-| R03 Returning | P04, P06, P07 | 경계 복귀와 명시 복귀, 시전 보호, 도착 재평가 | T04a, T04c, T06b, T07d |
-| R04 일반 전투 | P04, P05 | 탐지·표적 유지, 실제 사거리·경로, 사망/재사용 처리 | T05a, T05b, T05c, T05d |
-| R05 능동 스킬 | P01, P06, P08 | 자동·수동 독립, 적격 여부, 즉시·지연 시전과 실패·취소 | T01a, T06a, T06b, T06c, T06d, T08a |
-| R06 Downed | P02, P03, P06 | HP 0에서 강제 정리, 부활 없음, 명령 거부와 그룹 격리 | T02b, T03b, T06c, T09b |
-| R07 Stop | P01, P04–P07 | 세 전술의 경계는 유지하고 자율 공격·스킬 정지, 명시 예외 | T01a, T04b, T05b, T06b, T07d |
-| R08 Free | P04, P05, P07 | 플레이어를 멀리 이동시켜도 Pet 주변 탐지, 대상 없을 때 Idle | T04b, T05a, T07a |
-| R09 Follow | P03–P05, P07 | 기본 전술, 대형 귀환, 히스테리시스, Focus 예외 종료 | T04a, T04c, T05b, T07a |
-| R10 Guard | P04, P05, P07, P08 | 지정점 검증·표식·범위·자율 복귀/Stop 조합 | T04b, T04c, T05a, T07b, T08b |
-| R11 Focus | P05–P07 | 보류·교체, 실제 공격점에 따른 Guard 유지/전환, 세대 상실 | T07a, T07b, T07c, T07d |
-| R12 Reset/Recall | P01, P04, P06–P08 | Reset 전후 순번·설정, 일시 Player 복귀 뒤 Guard 복원 | T01b, T04b, T06b, T07d, T08b |
-| F01 Mounted 경계 | P01, P03, P04 | 모의 Player 이동 권한에서 AI 이동 발행 0, 재소유 후 이전 ID 폐기 | T01m, T03a, T04c |
-| F02 장치 경계 | P05, P07 | 피해 가능한 일반 Actor는 자동 표적 제외, 현재 미지원 명시 대상 거부 | T05m, T07c |
-| F03 EQS 경계 | P04, P05, P07, P09 | 후보 공급 방식에 무관한 경계·도달 검증, 늦은 결과 폐기, 기준 비용 | T04c, T05d, T07b, T09c |
+아래 파일은 책임 위치다. 신규 파일은 Part II의 Proposed 표기를 따른다. 기존 R01–R12 ID를 유지하고 직접 탐색에 R13을 추가했다. 증거는 각 테스트의 실제 결과·로그·요청 ID를 실행 후 연결한다.
 
-**의존 순서**는 P00 기준선 → P01 정책 → P02 슬롯 → P03 시험 실행기 → P04 복귀·이동 → P05 표적·공격 → P06 시전 → P07 Focus → P08 게임 조작 → P09 데이터 전환이다. 정책은 에셋보다 먼저 빌드한다. 시험 DA는 네이티브 선언과 시험 ST 컴파일 후 연결한다. 각 기능은 시험 ST에서 검증하고, 플레이어 입력과 표시가 완성된 뒤 기존 DA를 바꾼다.
+| Requirement | Decision ID | Responsible Phase | Related Files | Required Tests | Acceptance Evidence |
+|---|---|---|---|---|---|
+| R01 고정 슬롯 | — | P02, P08 | PetManagerComponent, PlayerHUDWidget | T02a, T02b, T02c, T02e, T08a | 슬롯/수신자 GUID·부분 결과·UI 일치 |
+| R02 Idle | D04 | P03–P05 | PetStateTreeTasks, PetCompanionAIController | T03b, T03e, T05f | 조건 없을 때 변위·신규 요청 없음 |
+| R03 Returning | — | P04, P07 | PetCompanionAIController, ST_PetCommand | T04a, T04c, T04e, T07e | 복귀 도착 및 세대 취소, 새 의도 전환 |
+| R04 일반 전투 | D01, D08 | P05–P07 | PetCombatComponent, PetCompanionAIController | T05a, T05b, T05c, T05d, T05g, T07a | 세대별 표적, 실 발사/피해와 신규 권한 |
+| R05 능동 스킬 | D02, D03, D07, D08 | P01, P06–P08 | PetCombatComponent, PetCommandPolicy, ST_PetCommand | T01d, T06a, T06b, T06c, T06d, T06e, T06f, T06g, T07i | 권한·접근·효과·쿨다운과 후속 전술 |
+| R06 Downed | — | P01–P03, P06–P07 | PetCompanionCharacter, PetCompanionAIController | T01b, T02b, T03b, T06c, T07h, T09b | 이전 이동·시전·예약 회수와 거절 |
+| R07 Stop | D01–D05, D07 | P01, P04–P07 | PetCommandPolicy, PetCombatComponent | T01b, T04b, T05b, T05e, T05g, T06e, T06f, T07d, T07g | 자율 권한 차단과 명시 권한 범위 |
+| R08 Free | D04 | P04–P05, P07 | PetBaseDataAsset, PetCompanionAIController | T04f, T05a, T05e, T05f, T07a | 도달 가능한 배회·전투 전환·재개 |
+| R09 Follow | D06 | P04, P07 | PetCompanionAIController, ST_PetCommand | T04a, T07a, T07e, T07g | 대형·경계 히스테리시스 및 예외 해제 |
+| R10 Guard | D02, D06, D07 | P04, P06–P08 | PetCompanionCharacter, PetAITargetTests, PlayerHUDWidget | T04b, T04f, T06e, T07b, T07g, T07i, T08b | 한 배치·사유별 실패, Guard·표식·Anchor 보존 |
+| R11 Focus 및 직접 공격 | D01, D08 | P01–P02, P05, P07–P08 | DefaultPlayerController, PetManagerComponent, PetCombatComponent | T02d, T07a, T07b, T07c, T07d, T07e, T07f, T08g | Focus 독립, 실제 발사 대상·스냅샷·권한 |
+| R12 Reset 및 Recall | — | P01–P02, P04, P06–P08 | PetCommandPolicy, PetCompanionAIController | T01b, T01e, T02e, T04b, T06b, T07d, T08b | Reset 순번, 설정 보존, Recall 교체와 도착 |
+| R13 직접 탐색 | D05–D07 | P01, P04, P07–P08 | PetCommandPolicy, PetStateTreeTasks, PetAIWorldScenario | T01d, T01e, T04f, T07g, T07h, T07i | 검증 대상 실행·피해·예약, 적 무시, 실패 후 전술 |
+| F01 Mounted | — | P01, P03–P04 | PetCommandPolicy, PetCompanionAIController | T01m, T03d, T04c | 이동 지시 거부 및 재소유 세대 검증 |
+| F02 장치 | — | P05, P07 | PetAITargetTests, PetAIWorldScenario | T05m, T07f | 자동 적 제한과 UnsupportedTarget |
+| F03 EQS | — | P04–P05, P09 | PetAINavigationTests, PetCompanionAIController | T04e, T04f, T09c | 공급자 경계와 낡은 결과 차단, 비용 기록 |
+| F04 미래 상호작용 | D05–D07 | P05, P07 | PetAIWorldScenario, PetStateTreeTasks | T05f, T07g, T07h | 모의 우선순위와 자격·예약·수명 |
+| F05 탐색 평가·실패 반응 | — | P04–P07 | PetCompanionAIController, PetCommandPolicy | T04f, T05f, T07b | 후보 근거 및 실패 사유 관찰 |
+
+### D01–D08 적용
+
+| ID | 책임 단계 | 실제 검증 | 계획 반영 |
+|---|---|---|---|
+| D01 | P01, P07 | T01d, T07d | 직접 일반 공격 완료 후 Stop 유지 |
+| D02 | P01, P06–P07 | T01d, T06e, T07i | Guard 스킬 경계 예외, 정상 완료 Follow·Stop 해제 |
+| D03 | P01, P06 | T01d, T06f | 회복·버프 완료 후 Stop 및 전술 유지 |
+| D04 | P01, P05 | T01d, T05e | Free+Stop에서 배회 해제·Idle |
+| D05 | P01, P07 | T01d, T07g | 직접 탐색 완료 후 기존 전술·Stop |
+| D06 | P01, P04, P07 | T01d, T04f, T07g | 직접 탐색 이동의 일시적 경계 해제 |
+| D07 | P01, P06–P07 | T01d, T06e, T06g, T07h | 실패 시 기존 전술·Stop 유지 |
+| D08 | P01, P06–P07 | T01d, T06f, T07i | 이전 공격 유효성과 최신 의도 재검증 후 재개 |
+
+### H01–H08, M01–M07 적용
+
+| ID | 기존 문제 | 수정 섹션 | 책임 단계 | 검증 테스트 | 반영 상태 |
+|---|---|---|---|---|---|
+| H01 | StateTree 실행 계약 | §8 이벤트·전환 | P03 | T03e | 계획 반영 |
+| H02 | 같은 Leaf에서 의도 변경 | §8 실행 키·재선택 | P03–P04 | T03e, T03f, T04e | 계획 반영 |
+| H03 | 입력 인과와 재진입 | §7 순번·종결 | P01–P02, P06–P07 | T01d, T01e, T02e, T06b, T07h | 계획 반영 |
+| H04 | Guard 불가 판정 | §9 유한 배치 및 보존 | P07 | T07b | 계획 반영 |
+| H05 | Stop 및 스킬 개별 권한 | §7, §9 | P01, P05–P07 | T05g, T06e, T06f, T07g | 계획 반영 |
+| H06 | 이동 즉시 완료 | §8 조기 통지·Abort | P04, P07 | T04e, T07c | 계획 반영 |
+| H07 | 후속 기능에 의존하는 검증 | Part II 선행 조건·대역 | P00–P09 | T01d, T02d, T03e, T04f, T06f | 계획 반영 |
+| H08 | 환경 격리 및 오염 | P08 Fixture와 Cleanup | P03, P08–P09 | T03f, T08d, T08e, T08h, T09d | 계획 반영 |
+| M01 | Task 종결 처리 | §8 Running·Completed | P03 | T03e | 계획 반영 |
+| M02 | Brain 수명 | §8 소유·자동 시작·재소유 | P03 | T03a, T03d, T03f | 계획 반영 |
+| M03 | Instance Data | §8 키 격리·Context 수명 | P03 | T03f | 계획 반영 |
+| M04 | Run All 범위 | P08 환경 필터·중단 | P08 | T08e, T08f, T08h | 계획 반영 |
+| M05 | 테스트 레벨 역할 | §2, P00/P03/P08 | P00, P03, P08 | T00c, T03b, T08d | 계획 반영 |
+| M06 | Shipping 분리 | P08 Fixture, P09 Cook | P00, P08–P09 | T00c, T09d | 계획 반영 |
+| M07 | 자율 상호작용 확장 | §9, §11 | P05, P07 | T05f, T07g, T07h | 계획 반영 |
+
+### 최종 설계 검토 A01–A15
+
+상태는 이번 문서 개정 판정이다. 실행 증거는 책임 단계에서 별도로 기록한다.
+
+| ID | 판정 | 근거 및 검증 |
+|---|---|---|
+| A01 | Resolved | §7에서 일시 중단과 최종 종결을 분리. P01 T01d와 P06 T06f에서 원래 순번·새 실행 세대·종결 1회 확인 |
+| A02 | Resolved | §8 감지 주체와 계기 지정. P03 T03e에서 이벤트·동일 키, P04 T04a, P05 T05a/T05b/T05f, P06 T06a에서 실제 변화 검증 |
+| A03 | Resolved | P04 공통 위치 검증, P05 자율 공격점, P06 스킬 접근, P07 직접 주문의 검사·종결로 분리. T05b/T07b에서 재사용 확인 |
+| A04 | Resolved | §9에서 Guard 실패 이유를 자율 유예와 공유. P05 T05d, P07 T07b에서 직후 재획득과 명시 재지시 검증 |
+| A05 | Deferred to phase validation | 현재 타깃과 핵심 export 확인. Editor 모듈은 DEFAULT. P03 링크 및 Development 타깃 분리, P07/P08 계약·등록 수명, P09 T09d Shipping/Cook 검증 |
+| A06 | Resolved | P03 Probe와 P04 Runtime 트리의 참조를 분리하는 기본안. P09 T09d에 운영 DA/ST 전이 참조 0건과 Cook 확인 |
+| A07 | Resolved | §9에서 취소 가능·불가 및 대상의 예약 종결 책임 구분. P07 T07h |
+| A08 | Resolved | 가이드 R05의 전술 공통 완료 정책, P06의 비Stop Guard·Focus·스킬 정의 재검사. T06a/T06e/T06f/T06g |
+| A09 | Resolved | P04 자율 실패 후 경계 제한 유지와 유예·재평가, 명시 Recall 실패 구분. T04c |
+| A10 | Resolved | P04 반경·투영 오프셋과 복귀 열림/닫힘, 전투 유지 조건. T04a/T04d/T05b에서 검증 |
+| A11 | Resolved | §10 유한 배회와 유예 후 새 기회 감지, 권한 해제 시 정리. P05 T05e/T05f |
+| A12 | Resolved | 공통 검증의 World 금지 문구를 실행 방식별 격리로 교체. P08 T08d/T08h |
+| A13 | Resolved | PetTest에서 개별/Run All을 시작하고 필요할 때 격리 환경으로 안내. P08 T08e/T08h |
+| A14 | Resolved | §10 동등 기능 비교와 신규 부하를 구분. P00 기준선, P09 T09c/I05 실측 |
+| A15 | Resolved | P04–P07 기존 ID의 대역·실제 실행 범위를 구분하고 P06 과제는 P05에서 제외. T04b/T04e/T05b/T05d/T06a/T06e/T07b/T07h |
+
+**자체 리뷰.** 확정 사양은 가이드 R/D/F에 두고 이 계획에는 원인·수명·단계·증거를 연결했다. H/M 추적표는 유지한다. P00의 읽기 및 기준선 준비에 추가 설계 결정은 없으며 실제 단계 수행에는 AGENTS.md를 적용한다. 런타임 전환, 이동 콜백·Nav, 시험 모듈 링크 및 성능은 해당 단계에서 확인한다.
+
+### 단계별 기능 지원
+
+P01은 순수 정책, P02는 소유·대상 배분까지 제공한다. 아래 표의 통합은 P08 운영 진입점과 P09 DA별 롤아웃 검증을 전제로 한다.
+
+| 기능 | 정책·대역 | 첫 기본 실행 | 통합·운영 적용 |
+|---|---|---|---|
+| Idle·단일 Brain | P01 생존, P03 시험 상태 | P03 | P08 관찰, P09 DA 전환 |
+| Follow·Guard·Recall | P01 정책 | P04 | P07 직접 지시 교체, P08–P09 |
+| Free·Roaming | P01/P04 자율 후보 | P05 | P07 직접 지시·전투 교차, P08–P09 |
+| Stop | P01 권한 | P04 복귀, P05 일반 공격·배회 | P06 스킬, P07 직접 요청, P08–P09 |
+| Focus 지정 | P01 분리, P02 스냅샷 | P02 C++ | P08 입력, P09 |
+| AttackTarget | P01·P02 정책/배분, P05 일반 공격 재사용 | P07 | P08–P09 |
+| 자동·직접 스킬 | P01 의도, P04 목적 이동 | P06 | P07 실제 Attack/Interact 교차, P08–P09 |
+| Guard 공격점 검사 | P01 판정 효과, P04 공통 검증 | P05 자율 위치 공급, P07 직접 명령 검사 한도·실패 정책 | P08–P09 |
+| 직접 탐색·미래 상호작용 | P01 정책·P05 미래 후보 대역 | P07 검증 대상 | P08 검증용 화면, P09 계약 회귀 |
+| 입력·HUD | P02 C++ 배분 | P08 | P09 |
+| ImGui 개별·일괄 | P03 공통 판정 | P08 | P09 시험/운영 분리 |
 
 ### 최종 통합 절차
 
 | 시험 | 초기 조건과 조작 | 합격 기준 |
 |---|---|---|
-| I01 네 마리 혼합 명령 | 서로 다른 GUID로 Follow·Free·Guard·Downed 편성. 전체 선택→UseSkill→개별 Focus→전체 Recall. 진행 중 한 마리 제거·같은 슬롯 재등록 | 슬롯별 수신 결과, 실행 횟수, 종료 사유 일치. Downed/신규 GUID에 과거 지시 0. 생존 Pet의 행동 지속 |
-| I02 시전·경계·표적 교차 | Guard Pet이 지연 시전 중 Focus A→Stop→Focus B. B는 경계 밖에서 안쪽 사격점 존재. 다음 시도엔 안쪽 경로 제거. 적 사망 또는 동일 Actor 재활성 | 시전은 한 번만 끝나고 B만 평가. 첫 시도는 Guard, 두 번째는 불가 확정 뒤 Follow. 늦은 타이머와 이동 ID로 신규 세대 피해 0 |
-| I03 복귀·Reset·표시 | 네 Pet을 분산, Guard 지점을 지정하고 Stop·AutoSkill 끔. 전체 Recall 도착, 이후 처리 중 Reset, UI 닫기/열기 | Recall 뒤 기존 전술·표식 복원, Reset 뒤 Follow·전투 허용·AutoSkill 끔·낡은 보류 없음. HUD와 ImGui 스냅샷 일치 |
-| I04 게임 수명과 회귀 | 시작 스폰→상점/보상 장비 교체→스킬·시너지·상태이상→피해/Downed→제거→레벨 종료. 같은 조건 반복 | 기존 금액·장비·HP·풀/lease·소유 통지 계약 유지. 종료 후 명령·효과의 새 시작, 미해제 요청·월드 구독 0 |
-| I05 성능·실행기 | 같은 웨이브/장애물/설정으로 기존 BT와 전환 Pet을 별도 실행. 스폰 수, 프레임 구간, 장비를 기록 | 실행기 중복 0. 탐색·재경로·대상 전환 수와 프레임 지표를 P00 합의 예산과 비교. 성능 주장에는 측정 로그 첨부 |
+| I01 네 Pet과 스냅샷 | 서로 다른 GUID·전술·적 A/B. Pet 1 Attack A→Focus B→Pet 2 Attack/UseSkill B→전체 Recall. 한 마리 제거·빈 슬롯 재등록 | A/B 동시 의도 독립, 기존 표적 변경 0. 수신 결과와 실제 효과 일치, Downed·신규 GUID로 이전 실행 0 |
+| I02 Guard 검사와 이동 세대 | 내부점 가능·비겹침·후보 소진·Nav 불가에서 Attack. 이동 중 표적 세대 또는 경로 변경 | 명령당 한 배치, 실패별 이유 기록. 실패에서 Guard·표식 보존 및 필요한 복귀. 옛 요청 피해 0 |
+| I03 Recall·Reset·화면 | 네 Pet 분산, Guard·Stop·AutoSkill 끔. Recall 동안 Focus 변경 후 도착. 이후 Reset 전후 입력, UI 재생성 | Focus만 바꾸면 Recall 계속. 도착 뒤 원래 전술·표식, Reset 뒤 Follow·전투 허용과 AutoSkill 유지. HUD/ImGui 일치 |
+| I04 게임 수명·회귀 | 스폰→상점/보상 장비→스킬/시너지/상태이상→시전 중 사망·Downed·제거 및 풀 재사용·레벨 종료. 즉시 콜백 포함 | 기존 HP·장비·보상·풀·lease 계약 일치. 오래된 세대의 피해·구독·예약 및 새 발사 0 |
+| I05 성능과 실행기 | 동등 기능 BT/ST 비교와 신규 기능 부하를 1/4마리에서 별도 측정, DA 복구 시도 | 실행기 중복 0, 두 측정의 조건·지표와 비교 한계 기록, 원래 BT 복구 확인 |
+| I06 일괄 오케스트레이션 | 정상·실패·Timeout·SKIPPED와 Abort 및 Cleanup 실패를 각각 검증 | 지정 순서와 결과 집계 일치, 정리 성공 뒤에만 진행. Abort·Cleanup 실패 후 신규 실행 0 |
+| I07 Free 배회·직접 탐색 | Free 배회→적 발견→교전 끝→배회. Follow/Guard 밖 검증 대상으로 Interact하며 근처 적 및 피해 주입 | 목적지·전투·배회 전환 확인. 탐색 우선, 자동 전투와 자동 스킬 0, 피해 적용, 결과·예약 해제 및 전술 유지 |
+| I08 Stop 스킬과 재개 | Stop·Guard 밖 Enemy 스킬, 회복, 접근 실패, 최신 전술 변경, 공격 A 중 스킬 B를 각각 실행 | 접근 중 스킬 권한만, 정상 적 스킬 후 Follow·Stop 해제, 회복·실패는 보존. 이후 최신 의도와 일치하는 A만 재개 |
+| I09 Shipping·Cook | 시험·운영 에셋이 공존하는 P09 후보에서 Shipping 빌드와 Cook | 운영만 로드, 시험 전용 코드·에셋 유입과 운영 상호 참조 0. 빌드/Cook/참조 증거 별도 보관 |
 
 ### 레거시 제거 목록과 최종 합격선
 
@@ -749,6 +883,6 @@ $projectFile = 'D:/UnrealEngineProject/BornToEndure/BornToEndure.uproject'
 | BTTask_MoveToAttackPosition, BTService_DetectEnemy | 실제 참조자를 에디터에서 식별. DetectEnemy 소스는 ABaseEnemy 기준, 새 경로는 ABaseEnemyCharacter 기준 | 이름 유사성을 사용 근거로 삼지 않는다. 무참조 증거와 시험 에셋 로드 성공 때만 제거 |
 | Player의 EnemyDetectorComponent, Pet의 DetectionSphere, 기존 상세/보상 선택 | 다른 게임·BP 소비처 확인 | 신규 경로가 사용하지 않아도 독립 사용처가 있으면 유지. 장비·Stat·적 AI·데이터 행은 이행 대상 밖 |
 
-최종 합격은 R01–R12의 표에 연결된 시험 통과, I01–I05 증거, 사용 중인 BP·ST의 컴파일/저장·재로드, 실제 키 입력과 시각 확인을 모두 요구한다. Shipping 외 테스트 코드와 에셋은 패키징 포함 여부를 확인한다. F01–F03의 합격은 현재 동작과 확장 경계의 검증까지다. 탑승 조작·장치 피해·실제 EQS 평가를 추가하려면 별도 요구사항과 검증 단계가 필요하다.
+최종 합격은 R01–R13과 D01–D08 시험, I01–I09 증거, BP/ST 컴파일·저장·재로드, 실제 키 입력과 시각 확인, Shipping 빌드·Cook 분리를 요구한다. H/M 보완은 위 표의 실행 근거로 확인한다. F01–F05는 확장 경계까지만 검증한다. BT/BB·BP 참조가 남아 있는 데이터와 시험은 보호한다. 실제 레거시 삭제는 참조 감사 및 별도 승인 후 시행한다. P00 기준선의 빌드·Automation·PIE 결과는 P00 진행 기록에 있다. P01 이후 단계의 구현·빌드·게임 테스트는 미실행이다.
 
-[쉽게 말하면] 첫 단계는 PetTest에서 지금의 두 Pet이 어떻게 움직이고 공격하는지 기록하는 일이다. 이후 시험 Pet에서 명령과 이동을 하나씩 검증한다. 네 마리에게 같은 명령을 줬을 때 누가 왜 움직였거나 거절했는지 확인할 수 있게 되면 기존 Pet 데이터를 차례로 전환한다. 현재 결과물은 계획서이며 구현·게임 테스트는 시작 전이다.
+[쉽게 말하면] 플레이어가 대상을 바꿔도 이미 공격 중인 Pet은 기존 지시를 이어갑니다. Guard 공격점이 없으면 자리를 지키고, Free는 적이 없으면 갈 수 있는 곳을 찾아 돌아다닙니다. 시험 Pet에서 명령과 실행기를 확인한 뒤 기존 Pet 데이터를 하나씩 전환하는 계획이며, 이번에는 문서만 개정했습니다.

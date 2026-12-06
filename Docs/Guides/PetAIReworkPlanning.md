@@ -16,7 +16,7 @@ This is not an implementation task. The objective is to produce a design and exe
 - Verify the current Git branch, working tree status, project engine version, and whether relevant plugins are enabled.
 - Use the current implementation in the repository as the starting point for all design decisions.
 - Do not modify existing C++ source code, Blueprints, StateTrees, Behavior Trees, DataTables, DataAssets, or project settings.
-- Only the creation of analysis and planning documents is permitted during this task.
+- Keep project-wide approval and editing rules in AGENTS.md. The guide owns Pet AI gameplay requirements and safety invariants.
 - Do not remove or revert user changes.
 - Do not switch Git branches, commit, or push.
 - Do not assume that unverified classes, functions, properties, assets, engine APIs, or MCP capabilities exist.
@@ -96,697 +96,112 @@ Use official UE documentation, installed engine source code, plugin source code,
 
 ## 5. Final Functional Specification
 
-The following requirements define the target behavior that Pet AI must provide after the rework.
+This section is the source of truth for gameplay policy. The [implementation plan](../Plans/PetAIRework.md) records engine choices, phase scope, and evidence. Names for new APIs and values are proposed.
 
 ### R01. Pet Selection and Command Dispatch
 
-- Manage up to four Pets in individual slots.
-- Allow individual Pet selection using keyboard keys 1, 2, 3, and 4.
-- Allow tactics, direct orders, and skill-use commands to be dispatched only to selected Pets.
-- Allow all Pets to be selected and the same command to be dispatched to all of them.
-- Use the same command-processing path for individual and group commands wherever possible.
-- When some Pets cannot execute a group command, allow the remaining Pets to execute it normally.
-- Make each Pet's command acceptance result and rejection reason observable.
+Give up to four owned Pets stable slots 1–4. Reserve a slot before asynchronous creation, commit it on readiness, and release it on failure or removal. Surviving Pets keep their numbers. Select a single slot or all currently occupied slots. Select the first eligible Pet automatically. Preserve the separate inspection, shop, and reward selections. Snapshot recipient slot and GUID, then revalidate ownership, world, readiness, life, and sequence before each recipient call. Return per-recipient results for partial success.
 
 ### R02. Idle
 
-- Enter the Idle state when there is no action to perform.
-- Initially, remain at the current location.
-- Allow Idle animations, autonomous behaviors, and interactions with the player to be added in the future.
-- Design Idle extensions so that they do not require modifications to existing movement, combat, or command-processing logic.
+Idle keeps the current position when no action is eligible. Free with Stop enabled idles immediately. Autonomous Free tries combat, eligible future interaction, then reachable roaming before falling back to Idle. Re-evaluate on a relevant event or a bounded retry.
 
 ### R03. Returning
 
-- Return when leaving the activity boundary defined by the current tactic or when receiving a direct return order.
-- Do not initiate new attacks, automatic skills, or other autonomous behaviors while returning.
-- Once the return is complete, reevaluate behavior according to the current tactic and valid commands.
-- If a skill is already being cast, return after the cast completes normally.
-- Handle forced interruption conditions such as Downed separately.
+Follow and Guard return to their respective anchors using distinct entry and arrival thresholds. An unsuccessful autonomous return leaves the boundary restriction in force even while the Pet waits in Idle. A valid direct order may preempt it under its movement and boundary permissions.
 
 ### R04. Normal Combat
 
-- While autonomous combat is permitted, search for valid enemies within the detection range.
-- If a valid attack target is outside attack range, move to an appropriate attack position.
-- When attack conditions are satisfied, attack through the existing Combat system.
-- Handle target death, Destroy, unreachable targets, and targets that cannot be attacked.
-- Do not unnecessarily switch existing attack targets merely because a new enemy has been detected.
-- Account for tactic-specific activity boundaries when selecting attack positions.
+Detect combat-ready enemies around the Pet. Retain a valid target across nearer candidates and reject stale activation generations. Approach actual firing range and line of sight on a valid path, respecting the tactic unless the accepted order grants an exception. Reuse current weapon, damage, projectile, status-effect, and pool contracts. Revoking permission blocks new shots. In-flight projectiles and emitted effects retain their existing lifetime.
 
 ### R05. Active Skill
 
-- By default, use active skills automatically when cooldowns and usage conditions are satisfied.
-- Allow automatic skill usage to be enabled or disabled individually for each Pet.
-- Even when automatic usage is disabled, allow skills to be used through explicit player orders.
-- Allow manual skill-use commands to be dispatched to individual Pets or all Pets.
-- Do not interrupt an already-started skill because of ordinary tactic changes or direct orders.
-- Preserve commands received during casting in a valid form and process them after casting completes.
-- Safely terminate casting in exceptional circumstances such as Downed, removal, or forced termination.
-- Clear the casting state and associated action restrictions across normal completion, abnormal termination, and cancellation paths.
+AutoSkill gates eligible autonomous casts together with combat permission. A manual skill uses the captured enemy target for an Enemy skill or the existing eligibility and target rules for a Self/support skill. Require a valid skill identity and available resources on acceptance. If approach is needed, use the actual skill range and relevant sight conditions without consuming cooldown. Revalidate the target generation, skill identity, resources, life, cooldown, range, and sight just before casting. A replaced skill invalidates the approach if the requested identity cannot be used. An already started cast keeps its captured definition and lease. Ordinary inputs leave the cast in progress and compete for the pending intent. Downed and removal terminate it. Treat synchronous completion, delayed completion, failed effects, and cancellation as distinct outcomes.
+
+A direct Enemy skill requires a valid captured Focus. When issued under Stop, it grants only skill approach and cast permission. Normal completion returns any of Follow, Free, and Guard to Follow and clears Stop, subject to newer user intent. D02 is the scoped Guard exception. Recovery, buffs, and failed or cancelled attempts preserve tactic and Stop. During combat permission, manual skill completion preserves tactic and can resume a valid attack under D08. Keep AutoSkill unless explicitly set.
 
 ### R06. Downed
 
-- Enter the Downed state when Pet HP reaches zero or below.
-- Interrupt ongoing movement, attacks, skills, and interactions.
-- Do not execute new tactics, direct orders, or skill-use commands.
-- Safely clear previous attack targets and pending commands.
-- If an existing Pet recovery or revival system exists, consider integration with that system.
-- Do not arbitrarily introduce a new revival system into the current requirements.
+The Pet Character owns life state. At zero HP, invalidate active, pending, and resume intent before stopping movement, attack, cast and subscriptions, and revoking Pet interaction authority. Resolve target-owned reservations according to R13. Refuse new actions and stale completions. Ownership and existing equipment follow the current life contract.
 
 ### R07. Stop
 
-Stop disables autonomous combat while preserving the existing tactic.
-
-- Stop automatic enemy detection, pursuit, and normal attacks.
-- Stop automatic skills and other autonomous combat behaviors.
-- Under Follow, preserve player tracking and boundary-based returning.
-- Under Free, remain idle at the current location.
-- Clearly define the combination with Guard and its priority relative to direct orders as separate design rules.
-- If a skill is already being cast, apply ordinary Stop commands after the cast completes.
-
-Compare implementing Stop as an independent tactic versus implementing it as a combat permission policy, prioritizing the latter for consideration.
+Stop preserves tactic and anchor. Block new autonomous acquisition, firing, casts, roaming, and future autonomous acquisition of items or interactions. Follow and Guard still maintain their anchors. Free idles. Stop received after Attack cancels it and invalidates older manual skill approach or pending intents. A later direct Attack, UseSkill, or InteractTarget has its own narrow permission. A running cast is protected, while newer Stop prevents an older completion effect from clearing it. D01–D08 govern completion.
 
 ### R08. Free
 
-- Act independently of the player's position and distance.
-- Search for, pursue, and attack valid enemies within detection range.
-- Transition to Idle when no attack target exists.
-- Do not automatically return to the player even when far away.
-- Allow future additions such as item collection, map mechanisms, and autonomous interactions.
+Free has no Player activity anchor. Autonomous priority is eligible enemy combat, future autonomous interaction, reachable roaming, then Idle. This release implements Pet-centered combat and roaming. Select bounded reachable NavMesh points using Pet-relative radius, minimum displacement, pacing, and capped retries. Detect enemies while roaming, cancel roaming on combat, eligible command or Recall, and resume it after combat if eligible. Defer failed targets so they cannot starve roaming. Future autonomous interaction approach yields to combat. The target-specific contract controls cancellation once its action has started.
 
 ### R09. Follow
 
-- This is the default tactic.
-- Use the player as the activity anchor.
-- Return when the distance from the player exceeds the permitted range.
-- Do not initiate new combat behaviors while returning.
-- If a skill is being cast, return after casting completes.
-- Within the activity range, search for enemies, approach appropriate attack positions, and attack.
-- Prevent the Pet from unnecessarily leaving its permitted activity range during normal autonomous combat.
-- Transition to Idle when no attack target exists.
-- Account for multiple Pets crowding the same return location.
+Follow uses the live Player anchor and slot formation. A direct attack may temporarily exceed its boundary. Apply only the order-specific exemptions stated here for skill and interaction. On termination, re-evaluate the current tactic and anchor, returning if required.
 
 ### R10. Guard
 
-- Use a player-designated world position as the activity anchor.
-- Search for, pursue, and attack enemies within the permitted range of the designated position.
-- When leaving the boundary, return to within the activity range of the designated position.
-- Do not automatically return to the player even when far away.
-- Consider Guard Marker creation, updates, removal, and valid position checks.
-- Prioritize evaluating shared activity anchor and returning logic that can also be used by Follow.
+Guard stores a validated projected position and derives its marker from that position. For each direct normal attack allow one bounded position-search batch. Use actual firing and movement eligibility and report distinct failure reasons. A fresh explicit order permits a new batch. Autonomous reacquisition honors existing failure and retry conditions for the same target life. When the attack fails, retain Guard, anchor, and marker, then return inside as necessary. Revalidate an accepted position during execution. Guard return can enter from outside, while ordinary Guard combat movement remains inside. D02 and D06 define scoped exceptions.
 
-### R11. Focus
+### R11. Focus Selection and Direct Attack
 
-- Prioritize attacking a target explicitly designated by the player.
-- Prioritize the Focus target over existing automatic attack targets.
-- If outside attack range, approach a position from which the target can be attacked.
-- If a skill is being cast, execute Focus after casting completes.
-- Handle Focus target death, Destroy, inability to attack, and path access failure.
+`SetFocusTarget` and `ClearFocusTarget` act on the Player's selection. They leave Pet movement, tactic, attack, cast, and direct orders unaffected. Attack and enemy-targeted UseSkill copy the current valid selection into their payload at issue time. InteractTarget similarly carries a validated interaction target. A stale or failed selection produces explicit failure. For a combined select-and-attack input, dispatch only from the successful selection result of that same input.
 
-Tactic-specific requirements:
-
-- Follow: Preserve the base tactic while prioritizing the Focus target. Resume Follow after processing the target is complete.
-- Free: Preserve the base tactic while prioritizing the Focus target. Resume Free after processing the target is complete.
-- Guard: Preserve Guard if the target can be attacked from within the Guard range.
-- Guard: If the target cannot be attacked from within the Guard range, change the tactic to Follow and execute Focus.
-- If Guard changes to Follow, retain Follow after Focus completes.
-
-Do not determine whether an attack is possible within the Guard range solely from the enemy's position. Consider actual valid attack positions, attack range, paths, and line of sight when necessary.
-
-Propose a resolution to conflicts between the Follow boundary and Focus commands according to the command arbitration rules below.
+`AttackTarget` approaches and uses normal Combat against its captured enemy, taking priority over autonomous acquisition. Keep attacking through nearer candidates until death, loss, activation change, path failure, cancellation, or replacement. Report confirmed completion and distinguish target loss from path failure. Focus changes act independently of each Pet's accepted target. A valid AttackTarget may replace Recall or auto-return, while Focus selection leaves both running. Apply the boundary rules in R09 and R10.
 
 ### R12. Reset and Recall
 
-- When resetting the tactic, change it to the default tactic, Follow.
-- Consider Recall as a temporary direct order that forces the current Pet to return to within the player's range.
-- Do not confuse the roles of Reset and Recall.
-- Clearly define whether existing Focus, Guard Marker, Stop, automatic skill settings, and pending commands should each be retained or reset.
+Reset restores Follow and combat permission, removes Guard anchor and marker, and clears older pending, active continuation, and resume intent. Retain AutoSkill and newer valid input. Protect a running cast except for terminal life events. Recall is a single direct return to Player, preserving tactic, Guard, Stop, and AutoSkill. Re-evaluate the original tactic on arrival. A newer eligible direct order can replace Recall and vice versa.
+
+### R13. Direct Interaction
+
+`InteractTarget` works in any tactic. Snapshot and validate the target and Pet capability, approach an approved interaction position, revalidate range, authorization and reservation, invoke the target, and return its completion or failure. D06 permits temporary boundary bypass. Suppress autonomous targeting, fire, and all auto skills while the direct order is active. Incoming damage remains effective. A newer eligible order can replace approach or safely cancellable execution. While a committed execution cannot be cancelled, defer the latest eligible order. Downed or removal revokes the Pet's authority immediately. The target owns settlement of a committed effect and releases its reservation on confirmed termination or safe cancellation. Stale results cannot change newer Pet intent. Normal completion and failure preserve tactic and Stop. Deliver the initial contract with a test actor or test double. Production chests, pickup, digging, destruction, and map devices remain future work.
+
+### Approved Gameplay Decisions
+
+| ID | Condition | Required Result |
+|---|---|---|
+| D01 | Direct normal attack completes during Stop | Keep Stop |
+| D02 | Guard + Stop, manual Enemy skill against a target outside Guard | Temporarily bypass Guard for skill access and cast only. Normal completion restores default Follow and clears Stop, subject to newer input |
+| D03 | Recovery or buff completes during Stop | Keep Stop and the existing tactic |
+| D04 | Free + Stop | Cancel roaming and idle at the current position |
+| D05 | Direct interaction completes | Keep tactic and Stop |
+| D06 | Direct interaction is outside Follow or Guard bounds | Temporarily bypass the boundary for that order |
+| D07 | Direct skill or interaction fails | Keep tactic and Stop, applying any newer explicit settings |
+| D08 | Manual skill interrupts normal attack | Re-evaluate and resume the previous target only if it remains valid and consistent with newer intent, tactic, permission, and life. A suspended direct attack retains its order identity and receives one terminal result |
 
 ## 6. Future Extension Requirements
 
-The following features are not part of the current full implementation scope. However, design extension points so that they can be added later without reworking the entire existing AI system again.
-
 ### F01. Mounted
 
-- Only certain Pets can be used as mounts.
-- Transfer movement control to the player when mounted.
-- Disable autonomous movement associated with Follow, Free, and Guard while mounted.
-- Allow attacks against enemies within attack range while mounted.
-- Allow Focus target designation while mounted.
-- Prevent AI path-following movement from conflicting with player movement input.
-- Consider how Possession changes affect the AIController and the AI execution lifetime.
-- Consider control transitions during dismounting and Downed situations.
+Only eligible Pets can mount. Player movement ownership suppresses AI movement, tactic movement, and Recall. A permitted in-place Attack or skill may run with valid range and sight. Reject movement-required commands with `MovementOwnedByPlayer`. Allow Player Focus selection. On dismount re-evaluate tactic and latest intent. Downed forcibly terminates action and mount. Decide actual possession mechanics in the future feature.
 
 ### F02. Map Mechanism
 
-- Normal Enemies can be selected as automatic attack targets.
-- Do not select specific map Actors or mechanism devices as automatic attack targets.
-- Allow attacks against these targets only when an explicit Focus order is received.
-- Avoid excessive coupling between attack target types and a specific Enemy class.
-- Prioritize reuse if a common target Interface or damage-handling contract already exists in the project.
-- Distinguish attacks from general interactions.
+Separate auto-attack, direct attack, autonomous interaction, and direct interaction eligibility. A damageable Actor alone does not qualify as Enemy or as a supported device. Teach production devices an explicit capability when designed.
 
 ### F03. EQS and Tactical Decision-Making
 
-Establish the following extension points in consideration of introducing EQS:
+Future EQS can supply candidates for combat, skill range, roaming, or interaction through the same input, projection, validation, result, and cancellation contract. Pair query ID with action generation. Leave EQS execution disabled in this release.
 
-- Appropriate attack positions for melee and ranged Pets
-- Obstacles and attack line of sight
-- Reachable positions
-- Follow and Guard activity boundaries
-- Position overlap with other Pets
-- Hazard avoidance
-- Optimal positions for support and area-of-effect Pets
+### F04. Autonomous Interaction and Reservations
 
-Avoid unnecessary EQS execution in the initial implementation. Propose an adoption phase that considers actual functional benefits and execution costs.
+A future provider can expose Pet capabilities, target lifetime, candidate points, range, concurrency or reservation, start, completion, and cancellation. Reuse target-specific systems when compatible. The R13 test target proves their smallest contract. Keep production content, a general manager, and autonomous transactions deferred.
 
-## 7. Architectural Design Direction
+### F05. Exploration and Failure Feedback
 
-The following are initial design hypotheses to validate, not a finalized class structure.
+Keep future visit memory and candidate scoring behind the roaming provider. Deliver reason codes such as `ProvenOutside`, `SearchExhausted`, and `Unreachable` for future emotes, markers, sounds or animation. Those presentation systems remain deferred.
 
-### 7.1 AI Execution Approach
+## 7. Architectural Invariants and Implementation Freedom
 
-Compare the following implementation approaches against the actual project:
+| Classification | Scope |
+|---|---|
+| REQUIRED | R01–R13, D01–D08, F01–F05 scope, one active Brain, independent Pet execution data, single ownership of command and action authority, safe cancellation and preserved combat contracts |
+| DEFAULT | C++ decision policy, Character-owned intent, Controller execution record, shared StateTree, bounded queries, test isolation and per-DA rollout |
+| DELEGATED | Concrete names, record shape, engine or custom Tasks, event/Timer/Tick mix, fixture layout, test module choice and internal helper boundaries |
+| DEFERRED | Numeric tuning and measured cost, production interaction content, Mounted and EQS implementation, editor/runtime validation tracked by phase |
 
-- Retain and improve the existing Behavior Tree.
-- Migrate to StateTree.
-- Implement a C++ hierarchical state machine.
-- Use a limited hybrid architecture if necessary.
+C++ owns authoritative decisions and StateTree executes the selected action. Update execution when the effective target, purpose or owner changes. Protect a running cast and validate async identity before applying any result. Invalidate displaced execution before cancellation and process synchronous and delayed completions once. The [implementation plan](../Plans/PetAIRework.md) records technical defaults, order and execution lifetimes, phase dependencies and verification.
 
-Consider StateTree as the leading candidate, but do not adopt it unconditionally.
+## 8. Migration and Validation
 
-Comparison criteria:
+Keep legacy BT assets and existing data contracts through per-DA rollout. Use isolated values for policy tests, independent worlds for World Automation by default, and reset-verified Fixtures for Functional and ImGui. Use a fresh world or level when state cannot be restored. PetTest is the developer's entry point for supported individual scenarios and Run All, with a route to isolated fixtures when needed. Ordinary failure or Timeout can continue after verified cleanup. Cleanup failure stops the batch.
 
-- Command and tactic transitions
-- Action protection during skill casting
-- Forced termination on Downed
-- Asynchronous movement and attack handling
-- Reuse of existing code
-- Scope of asset changes
-- Debugging and automated testing
-- EQS integration
-- Future Mounted and Map Mechanism extensions
-- Maintenance and runtime costs
-
-Select the final recommended approach and document the rationale and disadvantages of the alternatives.
-
-If the existing AI uses Behavior Tree, propose the safest approach among complete replacement, incremental migration, and partial reuse.
-
-### 7.2 Separation of Data Responsibilities
-
-Do not combine the following concepts into a single monolithic state Enum:
-
-- Tactic: Follow, Free, Guard
-- Life State: Alive, Downed
-- Action State: Idle, Returning, Chasing, Attacking, Casting, Interacting
-- Control Mode: Autonomous, Mounted
-- Combat Permission: Enabled, Disabled
-- Skill Policy: Automatic, Manual
-- Direct Order: Focus, Recall, UseSkill
-
-Clearly define the owning class, modification authority, lifetime, and access path for each piece of data.
-
-Do not independently maintain duplicate representations of the same state across Components, AIControllers, Blackboards, StateTrees, and Gameplay Tags.
-
-Establish a Single Source of Truth and use other representations as derived data when necessary.
-
-If an existing class or Component already fulfills a responsibility appropriately, do not unconditionally introduce a new class.
-
-### 7.3 Command Arbitration
-
-Separate command receipt, validation, preservation, actual execution, and completion handling.
-
-Include the following:
-
-- Command data and Payload structure
-- Validation for each command type
-- Individual and group dispatch
-- Results such as Accepted, Deferred, and Rejected
-- Command deferral and replacement policies
-- Command cancellation and completion conditions
-- Protection against stale asynchronous callbacks
-- Lifetime validation of command recipients and targets
-
-Rather than storing every command in a FIFO Queue, prioritize evaluating an approach that distinguishes tactic settings from temporary action orders and preserves the player's latest intent.
-
-### 7.4 Action Priorities and Conflict Rules
-
-The current specification leaves some command priorities undefined.
-
-Establish explicit rules and state transition conditions for the following conflicts:
-
-- Downed during Casting
-- Stop during Casting
-- Focus during Casting
-- Recall during Casting
-- Tactic changes during Casting
-- Multiple consecutive commands during Casting
-- Manual skill use during Returning
-- Focus during Returning
-- Focus during Stop
-- Manual skill use during Stop
-- Combination of Stop and Guard
-- Focus targets outside the Follow boundary
-- Focus targets outside the Guard boundary
-- Automatic skill use during Focus
-- Manual skill use during Focus
-- Focus target death or Destroy
-- Failure to reach a Focus target
-- Invalid Guard Marker
-- Group commands while Downed
-- Existing Focus, Stop, Guard Marker, and AutoSkill settings when Reset is issued
-- Conflicts among movement, attacks, skills, and direct orders while mounted
-
-Prioritize evaluating the following principles:
-
-- Downed takes precedence over ordinary action protection.
-- Already-started skills are not interrupted by ordinary commands.
-- Control Mode determines movement authority.
-- Stop is treated as a combat permission policy.
-- Focus takes precedence over normal autonomous combat target selection.
-- New autonomous combat actions are prohibited during forced returning.
-- Consider allowing an explicit Focus during Follow to temporarily override normal Follow boundary restrictions.
-- Arbitrate manual skill orders separately from normal combat actions, including Focus.
-
-These rules are initial design hypotheses. Distinguish behaviors explicitly established by the user's specification from additional design policies, and separately document decisions requiring user confirmation.
-
-Do not resolve every concept through a single linear priority list. Resolve conflicts by distinguishing life state, control authority, action restrictions, command priorities, and action selection.
-
-### 7.5 Anchor-Based Activity Boundaries
-
-Evaluate an activity anchor abstraction based on the common characteristics of Follow and Guard.
-
-- Follow: Moving Player Actor
-- Guard: Fixed world position
-- Free: No activity anchor
-
-Consider the following:
-
-- Activity range
-- Return initiation range
-- Return completion range
-- Prevention of repeated state transitions at boundaries
-- Boundary restrictions on valid attack positions
-- Changes to the anchor during movement
-- NavMesh projection and unreachable positions
-- Formation Offsets for multiple Pets
-
-Do not hardcode initial values. Use appropriate existing data or configuration structures.
-
-### 7.6 Enemy Detection and Target Selection
-
-Analyze the current combat structure and expected enemy density to select an appropriate approach.
-
-Approaches to compare:
-
-- Collision Overlap Query
-- Overlap Component
-- AI Perception
-- Existing Enemy Registry
-- EQS
-- Spatial partitioning-based detection, if necessary
-
-Consider the following:
-
-- Detection intervals and event-driven updates
-- Enemy detection costs
-- Retention of valid targets
-- Target switching frequency
-- Attack range checks
-- Target death and Destroy
-- Pathfinding failure
-- Distinction between normal Enemies and explicit Focus-only targets
-- Future target scoring or Utility-based evaluation
-
-Account for the current scale of up to four Pets. Do not implement complex optimization systems in advance based on unmeasured performance problems.
-
-### 7.7 Data-Driven Extensibility
-
-Evaluate whether the following settings can be integrated into the existing Pet data system:
-
-- Detection range
-- Attack range
-- Preferred attack distance
-- Follow and Guard activity ranges
-- Return initiation and completion ranges
-- Target selection weights
-- AI update intervals
-- Whether EQS is enabled
-- Whether the Pet is mountable
-- Pet-specific behaviors
-
-Do not duplicate values already managed by weapon or skill data.
-
-Distinguish the common AI architecture from Pet-specific data variations.
-
-### 7.8 Object Lifetime and Asynchronous Handling
-
-Explicitly analyze the following:
-
-- Pet Actor and AIController lifetimes
-- Initialization and cleanup during Pet spawning and removal
-- UObject references and ownership
-- Appropriate use of TObjectPtr and TWeakObjectPtr
-- Delegate registration and unregistration
-- Timer registration and cleanup
-- StateTree or Behavior Tree execution lifetime
-- Asynchronous MoveTo, EQS, and skill callbacks
-- Stale callbacks arriving after command or target changes
-- Resource cleanup during Downed and EndPlay
-
-Evaluate a structure that can identify whether a movement request or skill completion event belongs to a previous command.
-
-## 8. Existing System Preservation and Migration Principles
-
-Investigate existing Pet functionality and classify it into the following categories:
-
-- Keep: Retain without modification.
-- Modify: Modify the existing implementation.
-- Move: Relocate a responsibility or implementation.
-- Replace: Replace with the new architecture.
-- Remove: Remove after replacement and reference cleanup.
-- Add: Introduce a new implementation.
-
-When changing existing functions, member variables, Delegates, Blueprints, or DataAssets, trace their callers and references.
-
-Consider the following in particular:
-
-- Blueprint compatibility when changing UPROPERTY and UFUNCTION declarations
-- Existing serialized data when changing Enums and structs
-- Asset references and class renaming
-- Preservation of existing Pet Stat, Item, Weapon, and Skill functionality
-- Preservation of existing UI and ImGui functionality
-- Compatibility between existing and new tests
-- Prevention of duplicate AI execution during migration
-- Timing of legacy implementation removal
-- Core Redirects or asset data migration when necessary
-
-Design each phase to remain independently buildable and verifiable wherever possible.
-
-If the old and new architectures must coexist during intermediate phases, document their integration approach, usage paths, removal timing, and rules for preventing duplicate execution.
-
-## 9. Automated Testing and Validation Plan
-
-Investigate the existing PetTest Level and ImGui-based testing architecture and reuse them wherever possible.
-
-Do not make test logic dependent on ImGui itself. Where possible, design common test logic that can be reused by Automation Tests, Functional Tests, and ImGui.
-
-### Automation Test
-
-Prioritize validating logic with low dependency on world execution, including:
-
-- Command validity
-- Individual and group command dispatch
-- Tactic changes
-- Command conflicts and priorities
-- Command deferral and replacement
-- Command rejection while Downed
-- Target validity
-- Anchor boundaries and returning conditions
-- Target selection evaluation
-- Configuration data validity
-
-### Functional Test
-
-Validate the following behaviors in an actual world:
-
-- Pet spawning and initialization
-- Follow movement and returning
-- Independent activity under Free
-- Guard boundary maintenance
-- Stop application
-- Enemy detection and attacks
-- Tactic-specific Focus behavior
-- Recall
-- Automatic skill use
-- Manual skill use
-- Command changes during casting
-- Downed during casting
-- Attack target death and Destroy
-- Movement failure and recovery
-- Concurrent behavior of multiple Pets
-
-### ImGui
-
-Develop an extension plan that makes the following information observable and allows the necessary tests to be executed in the existing PetTest environment:
-
-- Selected Pet
-- Life State
-- Tactic
-- Action State
-- Control Mode
-- Combat Permission
-- AutoSkill setting
-- Current Target
-- Focus Target
-- Anchor position and distance
-- Attack and detection ranges
-- Movement request status
-- Skill casting status
-- Active direct order
-- Pending commands
-- Latest command-processing result
-- State transition and command history
-- Execution results for each test scenario
-
-Each automated test must initialize its required environment before starting and clean up resources after completion.
-
-Do not rely excessively on fixed Sleep durations for asynchronous movement, skills, or AI transitions. Use completion events, condition checks, and explicit Timeouts.
-
-Include implementation and validation in each phase rather than postponing all tests until the final phase.
-
-## 10. Analysis and Planning Procedure
-
-### A. Current Architecture Analysis
-
-Analyze the following flows in the current implementation using actual code evidence:
-
-- Pet spawning → initialization → AI execution
-- Player input → Pet selection → command dispatch
-- Enemy detection → target selection → movement → attack
-- Skill use → casting → completion
-- Damage received → HP changes → Downed
-- Pet removal → asynchronous task and reference cleanup
-
-Identify the actual file paths, classes, functions, and data owners involved in each flow.
-
-Where possible, cite function names and relevant code locations as evidence.
-
-### B. Gap Analysis
-
-Evaluate the current implementation against R01–R12 and F01–F03 using the following statuses:
-
-- Implemented
-- Partially Implemented
-- Missing
-- Conflicting
-- Unverified
-
-Clearly identify where the current implementation differs from the target specification.
-
-### C. Target Architecture
-
-Compare the existing architecture with the target architecture.
-
-Include the following:
-
-- Recommended AI execution approach and selection rationale
-- Responsibilities of each class
-- Dependencies between Components
-- Data ownership
-- Command dispatch flow
-- Action decision flow
-- State transition structure
-- Action restrictions and command arbitration
-- Asynchronous task lifetimes
-- Separation of responsibilities between C++ and editor assets
-- Future extension points
-
-Use Mermaid diagrams or clear text-based architecture diagrams when necessary.
-
-### D. Migration Plan
-
-Divide the entire task into independent implementation phases P00–PN, ordered by dependencies.
-
-Do not predetermine the number of phases.
-
-Each phase should be independently implementable, buildable, and verifiable wherever possible.
-
-Minimize disruption to existing functionality and divide high-risk changes into smaller phases.
-
-### E. Validation Plan
-
-Document the requirements, test cases, validation methods, expected failure cases, and acceptance criteria for each phase.
-
-Investigate build and test commands that can be executed in the current environment.
-
-Do not record tests that have not been executed or commands that have not been verified as successful.
-
-## 11. Deliverables
-
-Prioritize the repository's existing planning document conventions and paths.
-
-If no separate convention exists, create the following document:
-
-`Docs/Plans/PetAIRework.md`
-
-Avoid unnecessarily splitting planning documents. Clearly separate the overall design and phased execution plan within a single document.
-
-Use the following document structure.
-
-### Part I. Overall Architecture Plan
-
-1. Executive Summary
-2. Repository and Environment Baseline
-3. Current Implementation Analysis
-4. Requirement Gap Matrix
-5. Architecture Alternatives
-6. Selected Target Architecture
-7. Data Ownership and Dependencies
-8. Command and State Transition Rules
-9. Migration and Compatibility Strategy
-10. Performance Strategy
-11. Future Extension Points
-12. Risks and Open Decisions
-
-### Part II. Phase-by-Phase Implementation Plan
-
-Document each development phase using the following format.
-
-#### PXX — Phase Name
-
-**Status:** PLANNED
-
-**Objective**
-
-The problem to resolve and the implementation objective for this phase.
-
-**Requirements**
-
-Requirement IDs satisfied by this phase.
-
-**Prerequisites**
-
-Preceding phases and required implementation states.
-
-**Current Implementation**
-
-Current code and asset states and supporting evidence.
-
-**Implementation Changes**
-
-| Action | File or Asset | Symbol | Change | Reason |
-|---|---|---|---|---|
-
-Use one of Keep, Add, Modify, Move, Replace, or Remove for Action.
-
-Use verified paths for existing files and assets. Explicitly mark new files and assets as Proposed.
-
-**Implementation Details**
-
-- Classes, functions, member variables, and Delegates to change
-- Data structures and ownership
-- Main algorithms and state transitions
-- Call order and data flow
-- Object lifetime and asynchronous task handling
-- Failure cases and exceptions
-- Integration with existing functionality
-- Required Blueprint and editor settings
-
-Do not write the complete implementation code. Provide sufficient detail so that subsequent implementers do not need to infer the intended meaning.
-
-**Editor and Asset Tasks**
-
-Specify the following when necessary:
-
-- Asset paths
-- Modification targets and parent classes
-- StateTree or Behavior Tree hierarchy
-- Tasks and Conditions
-- Transitions and events
-- Data bindings
-- Actual required configuration values
-- Tasks verified as supported by ue-mcp
-- Items requiring manual work or alternative approaches
-
-Mark exact APIs and setting names as Unverified if they cannot be confirmed.
-
-**Tests**
-
-| Test ID | Scenario | Initial Conditions | Procedure | Expected Result | Test Type |
-|---|---|---|---|---|---|
-
-**Acceptance Criteria**
-
-Completion conditions that are measurable or verifiable through actual execution.
-
-**Build and Validation**
-
-Builds, automated tests, asset validation, and any necessary manual verification to perform.
-
-**Compatibility and Risks**
-
-Impact on existing functionality and major failure risks.
-
-**Rollback Boundary**
-
-The affected scope and data if changes from this phase must be rolled back.
-
-**Non-Goals**
-
-Features not to be implemented during this phase.
-
-**Progress Record**
-
-- Implementation status
-- Changed files and assets
-- Validation evidence
-- Outstanding issues
-- Decisions made
-- Next phase readiness
-
-When creating the initial plan, record implementation and test results as NOT RUN.
-
-### Part III. Integration and Traceability
-
-- Mapping between all requirements and implementation phases
-- Mapping between all requirements and tests
-- Phase dependencies
-- Final integration tests
-- List of legacy structures to remove
-- Final acceptance criteria
-- Future extension items
-
-## 12. Final Plan Quality Criteria
-
-The plan must satisfy the following conditions:
-
-- It must be grounded in actual code and assets.
-- Every core requirement must map to a specific implementation phase and test.
-- The scope and acceptance criteria of each phase must be clear.
-- Existing functionality preservation and migration approaches must be concrete.
-- An implementer must be able to start a phase without reanalyzing the entire project from the beginning.
-- The dependency order between asset changes and C++ changes must be explicit.
-- Command conflicts and state transitions must not contain undefined behavior.
-- Current feature requirements must be distinguished from architectural provisions for future extensions.
-- Unnecessary additions of classes, Components, Enums, Tags, and frameworks must be minimized.
-- A successful build alone must not be treated as proof of feature completion.
-- Unverified APIs, assets, and test results must not be recorded as facts.
-
-Do not conceal unresolved conflicts between requirements and the design. Record them as Open Decisions with recommended resolutions.
-
-## 13. Final Response
-
-After completing the planning document, report the following concisely:
-
-1. Path of the generated document
-2. Core problems in the current Pet AI implementation
-3. Recommended target architecture and selection rationale
-4. All implementation phases and their objectives
-5. Major modification, addition, and removal targets
-6. Design decisions requiring user confirmation
-7. ue-mcp and engine verification limitations
-8. First implementable phase
-
-Do not modify existing C++ code, editor assets, or project settings.
-
-Terminate after completing and reporting the planning document. Do not automatically proceed to the implementation phase.
+A phase needs its own reachable validation path. Use parameterized policy cases and representative engine scenarios, explicitly recording what a test double proves. Keep test-only classes and asset dependencies outside production Cook. Track actual evidence, unknowns and rollback in the implementation plan. Follow AGENTS.md for phase approval. Proposed details can be refined against code and engine evidence within its approval rules.
