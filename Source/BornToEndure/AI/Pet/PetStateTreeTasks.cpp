@@ -157,6 +157,131 @@ bool EvaluatePetGuardBoundary(EPetAIApproachPurpose Purpose, bool bCurrentlyInsi
 	}
 }
 
+EPetAutonomousChoice EvaluatePetAutonomousPriority(const FPetAutonomousPriorityInput& Input)
+{
+	if (Input.bStop || Input.bHasDirectOrder)
+	{
+		return EPetAutonomousChoice::Idle;
+	}
+
+	if (Input.bNeedsReturn)
+	{
+		return EPetAutonomousChoice::Return;
+	}
+
+	if (Input.bHasCombatCandidate)
+	{
+		return EPetAutonomousChoice::Combat;
+	}
+
+	if (Input.bHasFutureInteractionCandidate)
+	{
+		return EPetAutonomousChoice::FutureInteraction;
+	}
+
+	if (Input.bAllowRoam && Input.bHasRoamCandidate)
+	{
+		return EPetAutonomousChoice::Roam;
+	}
+
+	return EPetAutonomousChoice::Idle;
+}
+
+void FPetFailedTargetBackoffTable::RecordFailure(const FCombatTargetRef& TargetRef, EPetAttackPointFailureReason Reason,
+	double NowSeconds, float RetrySeconds, const FVector& Anchor, float AttackRange, const FVector& TargetLocation)
+{
+	AActor* TargetActor = TargetRef.Actor.Get();
+	if (!TargetActor)
+	{
+		return;
+	}
+
+	const int32 ExistingIndex = Entries.IndexOfByPredicate([TargetActor](const FPetFailedTargetBackoff& Entry)
+	{
+		return Entry.TargetActor.Get() == TargetActor;
+	});
+
+	// 대상 상실 또는 정상 완료는 기존 유예 기록 제거
+	if (Reason == EPetAttackPointFailureReason::TargetLost || Reason == EPetAttackPointFailureReason::None)
+	{
+		if (ExistingIndex != INDEX_NONE)
+		{
+			Entries.RemoveAtSwap(ExistingIndex);
+		}
+		return;
+	}
+
+	FPetFailedTargetBackoff& Entry = (ExistingIndex != INDEX_NONE) ? Entries[ExistingIndex] : Entries.AddDefaulted_GetRef();
+	Entry.TargetActor = TargetRef.Actor;
+	Entry.ActivationGeneration = TargetRef.ActivationGeneration;
+	Entry.Reason = Reason;
+	Entry.RetryAfterSeconds = NowSeconds + FMath::Max(0.f, RetrySeconds);
+	Entry.RecordedAnchor = Anchor;
+	Entry.RecordedAttackRange = AttackRange;
+	Entry.RecordedTargetLocation = TargetLocation;
+}
+
+bool FPetFailedTargetBackoffTable::IsSuppressed(const FCombatTargetRef& TargetRef, double NowSeconds,
+	const FVector& CurrentAnchor, float CurrentAttackRange, const FVector& CurrentTargetLocation, bool bNavAvailable) const
+{
+	const AActor* TargetActor = TargetRef.Actor.Get();
+	if (!TargetActor)
+	{
+		return false;
+	}
+
+	const FPetFailedTargetBackoff* Entry = Entries.FindByPredicate([TargetActor](const FPetFailedTargetBackoff& Candidate)
+	{
+		return Candidate.TargetActor.Get() == TargetActor;
+	});
+	if (!Entry)
+	{
+		return false;
+	}
+
+	// 세대가 바뀌면 재활성화 대상으로 간주해 즉시 재평가 허용
+	if (Entry->ActivationGeneration != TargetRef.ActivationGeneration)
+	{
+		return false;
+	}
+
+	constexpr double MaterialMoveToleranceSq = 50.0 * 50.0;
+	const bool bConditionChanged =
+		FVector::DistSquared(Entry->RecordedAnchor, CurrentAnchor) > MaterialMoveToleranceSq
+		|| !FMath::IsNearlyEqual(Entry->RecordedAttackRange, CurrentAttackRange, 1.f)
+		|| FVector::DistSquared(Entry->RecordedTargetLocation, CurrentTargetLocation) > MaterialMoveToleranceSq;
+
+	switch (Entry->Reason)
+	{
+	case EPetAttackPointFailureReason::ProvenOutside:
+		return !bConditionChanged;
+
+	case EPetAttackPointFailureReason::SearchExhausted:
+	case EPetAttackPointFailureReason::Unreachable:
+	case EPetAttackPointFailureReason::NoLineOfSight:
+		return !bConditionChanged && NowSeconds < Entry->RetryAfterSeconds;
+
+	case EPetAttackPointFailureReason::NavUnavailable:
+		return !bNavAvailable && NowSeconds < Entry->RetryAfterSeconds;
+
+	case EPetAttackPointFailureReason::TargetLost:
+	case EPetAttackPointFailureReason::None:
+	default:
+		return false;
+	}
+}
+
+void FPetFailedTargetBackoffTable::PruneStaleEntries()
+{
+	Entries.RemoveAllSwap([](const FPetFailedTargetBackoff& Entry)
+	{
+		FCombatTargetRef Ref;
+		Ref.Actor = Entry.TargetActor;
+		Ref.ActivationGeneration = Entry.ActivationGeneration;
+		return !Entry.TargetActor.IsValid() || !Ref.IsCurrent();
+	});
+}
+
 bool FPetSTCondition_PetAlive::TestCondition(FStateTreeExecutionContext& Context) const
 {
 	const FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
@@ -205,6 +330,7 @@ EStateTreeRunStatus FPetSTTask_Idle::EnterState(FStateTreeExecutionContext& Cont
 	InstanceData.bHasCommittedKey = false;
 	InstanceData.CommittedKey.Reset();
 	InstanceData.CommittedPossessGeneration = 0;
+	InstanceData.AuthorityToken = 0;
 
 	// 소유 Controller 및 Pet 생존 상태 확인
 	APetCompanionAIController* AI = ResolvePetAIController(Context);
@@ -244,6 +370,7 @@ void FPetSTTask_Idle::ExitState(FStateTreeExecutionContext& Context, const FStat
 	InstanceData.bHasCommittedKey = false;
 	InstanceData.CommittedKey.Reset();
 	InstanceData.CommittedPossessGeneration = 0;
+	InstanceData.AuthorityToken = 0;
 }
 
 FPetSTTask_ReturnAwareIdle::FPetSTTask_ReturnAwareIdle()
@@ -255,7 +382,7 @@ EStateTreeRunStatus FPetSTTask_ReturnAwareIdle::Tick(FStateTreeExecutionContext&
 {
 	if (APetCompanionAIController* AI = ResolvePetAIController(Context))
 	{
-		AI->EvaluateReturn();
+		AI->EvaluateAutonomousBehavior();
 	}
 	return EStateTreeRunStatus::Running;
 }
@@ -288,6 +415,103 @@ void FPetSTTask_Returning::ExitState(FStateTreeExecutionContext& Context, const 
 	if (APetCompanionAIController* AI = ResolvePetAIController(Context))
 	{
 		AI->StopReturn(Data.CommittedKey, Data.CommittedPossessGeneration);
+	}
+	FPetSTTask_Idle::ExitState(Context, Transition);
+}
+
+FPetSTTask_Approaching::FPetSTTask_Approaching()
+{
+	bShouldCallTick = true;
+}
+
+EStateTreeRunStatus FPetSTTask_Approaching::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
+{
+	const EStateTreeRunStatus Status = FPetSTTask_Idle::EnterState(Context, Transition);
+	const FInstanceDataType& Data = Context.GetInstanceData(*this);
+	APetCompanionAIController* AI = ResolvePetAIController(Context);
+	return Status == EStateTreeRunStatus::Running && Data.bHasCommittedKey && AI
+		&& AI->StartApproach(Data.CommittedKey, Data.CommittedPossessGeneration)
+		? EStateTreeRunStatus::Running : EStateTreeRunStatus::Failed;
+}
+
+EStateTreeRunStatus FPetSTTask_Approaching::Tick(FStateTreeExecutionContext& Context, float DeltaTime) const
+{
+	const FInstanceDataType& Data = Context.GetInstanceData(*this);
+	APetCompanionAIController* AI = ResolvePetAIController(Context);
+	return AI ? AI->UpdateApproach(Data.CommittedKey, Data.CommittedPossessGeneration) : EStateTreeRunStatus::Failed;
+}
+
+void FPetSTTask_Approaching::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
+{
+	const FInstanceDataType& Data = Context.GetInstanceData(*this);
+	if (APetCompanionAIController* AI = ResolvePetAIController(Context))
+	{
+		AI->StopApproach(Data.CommittedKey, Data.CommittedPossessGeneration);
+	}
+	FPetSTTask_Idle::ExitState(Context, Transition);
+}
+
+FPetSTTask_Attacking::FPetSTTask_Attacking()
+{
+	bShouldCallTick = true;
+}
+
+EStateTreeRunStatus FPetSTTask_Attacking::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
+{
+	const EStateTreeRunStatus Status = FPetSTTask_Idle::EnterState(Context, Transition);
+	FInstanceDataType& Data = Context.GetInstanceData(*this);
+	APetCompanionAIController* AI = ResolvePetAIController(Context);
+	return Status == EStateTreeRunStatus::Running && Data.bHasCommittedKey && AI
+		&& AI->StartNormalAttack(Data.CommittedKey, Data.CommittedPossessGeneration, Data.AuthorityToken)
+		? EStateTreeRunStatus::Running : EStateTreeRunStatus::Failed;
+}
+
+EStateTreeRunStatus FPetSTTask_Attacking::Tick(FStateTreeExecutionContext& Context, float DeltaTime) const
+{
+	const FInstanceDataType& Data = Context.GetInstanceData(*this);
+	APetCompanionAIController* AI = ResolvePetAIController(Context);
+	return AI ? AI->UpdateNormalAttack(Data.CommittedKey, Data.CommittedPossessGeneration, Data.AuthorityToken) : EStateTreeRunStatus::Failed;
+}
+
+void FPetSTTask_Attacking::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
+{
+	FInstanceDataType& Data = Context.GetInstanceData(*this);
+	if (APetCompanionAIController* AI = ResolvePetAIController(Context))
+	{
+		AI->StopNormalAttack(Data.CommittedKey, Data.CommittedPossessGeneration, Data.AuthorityToken);
+	}
+	Data.AuthorityToken = 0;
+	FPetSTTask_Idle::ExitState(Context, Transition);
+}
+
+FPetSTTask_Roaming::FPetSTTask_Roaming()
+{
+	bShouldCallTick = true;
+}
+
+EStateTreeRunStatus FPetSTTask_Roaming::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
+{
+	const EStateTreeRunStatus Status = FPetSTTask_Idle::EnterState(Context, Transition);
+	const FInstanceDataType& Data = Context.GetInstanceData(*this);
+	APetCompanionAIController* AI = ResolvePetAIController(Context);
+	return Status == EStateTreeRunStatus::Running && Data.bHasCommittedKey && AI
+		&& AI->StartRoam(Data.CommittedKey, Data.CommittedPossessGeneration)
+		? EStateTreeRunStatus::Running : EStateTreeRunStatus::Failed;
+}
+
+EStateTreeRunStatus FPetSTTask_Roaming::Tick(FStateTreeExecutionContext& Context, float DeltaTime) const
+{
+	const FInstanceDataType& Data = Context.GetInstanceData(*this);
+	APetCompanionAIController* AI = ResolvePetAIController(Context);
+	return AI ? AI->UpdateRoam(Data.CommittedKey, Data.CommittedPossessGeneration) : EStateTreeRunStatus::Failed;
+}
+
+void FPetSTTask_Roaming::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
+{
+	const FInstanceDataType& Data = Context.GetInstanceData(*this);
+	if (APetCompanionAIController* AI = ResolvePetAIController(Context))
+	{
+		AI->StopRoam(Data.CommittedKey, Data.CommittedPossessGeneration);
 	}
 	FPetSTTask_Idle::ExitState(Context, Transition);
 }

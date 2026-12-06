@@ -180,7 +180,7 @@ void UPetCombatComponent::CommitPreparedWeapon(ABaseWeapon* PreparedWeaponActor)
 	}
 	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P02][CommitPreparedWeapon] 장착 확정 Pet=%s 이전=%s 현재=%s"),
 		*GetNameSafe(GetOwner()), *PreviousName, *GetNameSafe(DefaultWeaponClassTest.Get()));
-	if (CurrentTarget.IsValid())
+	if (bHasNormalAttackAuthority && IsValidAttackTargetRef(CurrentTargetRef))
 	{
 		StartAttack();
 	}
@@ -751,11 +751,14 @@ void UPetCombatComponent::SetProviders(
 void UPetCombatComponent::StartAttack()
 {
 	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
-	if (bShuttingDown || ActiveSkillCast.IsSet() || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !IsValid(DefaultWeaponClassTest)
-		|| !IsValidAttackTarget(CurrentTarget.Get()) || !StatProvider.GetObject() || StatProvider->GetFinalStat(EPetStatType::AttackSpeed) <= 0.f)
+	if (bShuttingDown || ActiveSkillCast.IsSet() || !bHasNormalAttackAuthority
+		|| !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !IsValid(DefaultWeaponClassTest)
+		|| !IsValidAttackTargetRef(CurrentTargetRef) || !StatProvider.GetObject()
+		|| StatProvider->GetFinalStat(EPetStatType::AttackSpeed) <= 0.f)
 	{
-		UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P03][StartAttack] 공격 대기 Pet=%s 준비=%d 무기=%s 대상=%s 종료=%d"),
-			*GetNameSafe(Pet), Pet && Pet->IsPetReady(), *GetNameSafe(DefaultWeaponClassTest.Get()), *GetNameSafe(CurrentTarget.Get()), bShuttingDown);
+		UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P03][StartAttack] 공격 대기 Pet=%s 준비=%d 권한=%d 무기=%s 대상=%s 종료=%d"),
+			*GetNameSafe(Pet), Pet && Pet->IsPetReady(), bHasNormalAttackAuthority,
+			*GetNameSafe(DefaultWeaponClassTest.Get()), *GetNameSafe(CurrentTargetRef.Actor.Get()), bShuttingDown);
 		return;
 	}
 	if (bIsAttacking)
@@ -764,8 +767,8 @@ void UPetCombatComponent::StartAttack()
 	}
 	bIsAttacking = true;
 	RefreshAttackTimer();
-	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P03][StartAttack] 공격 시작 Pet=%s 대상=%s"),
-		*Pet->GetName(), *GetNameSafe(CurrentTarget.Get()));
+	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P03][StartAttack] 공격 시작 Pet=%s 대상=%s 세대=%u"),
+		*Pet->GetName(), *GetNameSafe(CurrentTargetRef.Actor.Get()), CurrentTargetRef.ActivationGeneration);
 }
 
 
@@ -782,7 +785,10 @@ void UPetCombatComponent::StopAttack()
 void UPetCombatComponent::OnAttack(const FVector& TargetLocation)
 {
 	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
-	if (bShuttingDown || ActiveSkillCast.IsSet() || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !IsValid(DefaultWeaponClassTest) || !IsValidAttackTarget(CurrentTarget.Get()) || !StatProvider.GetObject() || StatProvider->GetFinalStat(EPetStatType::AttackSpeed) <= 0.f)
+	if (bShuttingDown || ActiveSkillCast.IsSet() || !bHasNormalAttackAuthority
+		|| !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !IsValid(DefaultWeaponClassTest)
+		|| !IsValidAttackTargetRef(CurrentTargetRef) || !StatProvider.GetObject()
+		|| StatProvider->GetFinalStat(EPetStatType::AttackSpeed) <= 0.f)
 	{
 		return;
 	}
@@ -814,7 +820,7 @@ void UPetCombatComponent::OnStatChanged(EPetStatType StatType, float NewValue)
 	{
 		return;
 	}
-	if (NewValue <= 0.f)
+	if (NewValue <= 0.f || !bHasNormalAttackAuthority || !IsValidAttackTargetRef(CurrentTargetRef))
 	{
 		StopAttack();
 	}
@@ -822,7 +828,7 @@ void UPetCombatComponent::OnStatChanged(EPetStatType StatType, float NewValue)
 	{
 		RefreshAttackTimer();
 	}
-	else if (CurrentTarget.IsValid())
+	else
 	{
 		StartAttack();
 	}
@@ -867,61 +873,190 @@ void UPetCombatComponent::RefreshAttackTimer()
 	UE_LOG(LogTemp, Log, TEXT("[UPetCombatComponent] [P02][RefreshAttackTimer] 공격 주기 갱신 간격=%f초"), Interval);
 }
 
-void UPetCombatComponent::SetAttackTarget(AActor* NewTarget)
+EPetTargetEligibility UPetCombatComponent::EvaluateCombatTargetEligibility(const FCombatTargetRef& TargetRef, const UWorld* World)
+{
+	AActor* RawActor = TargetRef.Actor.Get();
+	if (!IsValid(RawActor) || RawActor->IsActorBeingDestroyed())
+	{
+		return EPetTargetEligibility::InvalidOrDestroyed;
+	}
+
+	// 일반 피해 가능 액터(예: 추후 장치)는 적 공격 대상에서 배제
+	const ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(RawActor);
+	if (!Enemy)
+	{
+		return EPetTargetEligibility::UnsupportedTarget;
+	}
+
+	if (!World || World->bIsTearingDown || Enemy->GetWorld() != World)
+	{
+		return EPetTargetEligibility::WrongWorld;
+	}
+
+	if (Enemy->GetActivationGeneration() != TargetRef.ActivationGeneration)
+	{
+		return EPetTargetEligibility::StaleGeneration;
+	}
+
+	if (!Enemy->IsCombatReady())
+	{
+		return EPetTargetEligibility::NotCombatReady;
+	}
+
+	if (!Enemy->CanBeDamaged())
+	{
+		return EPetTargetEligibility::CannotBeDamaged;
+	}
+
+	if (!TargetRef.IsCurrent())
+	{
+		return EPetTargetEligibility::StaleGeneration;
+	}
+
+	return EPetTargetEligibility::Eligible;
+}
+
+bool UPetCombatComponent::IsValidAttackTargetRef(const FCombatTargetRef& TargetRef) const
+{
+	if (EvaluateCombatTargetEligibility(TargetRef, GetWorld()) != EPetTargetEligibility::Eligible)
+	{
+		return false;
+	}
+
+	if (!GetOwner() || !StatProvider.GetObject())
+	{
+		return false;
+	}
+
+	const float Range = StatProvider->GetFinalStat(EPetStatType::AttackRange);
+	const AActor* TargetActor = TargetRef.Actor.Get();
+	return IsValid(TargetActor) && FMath::IsFinite(Range) && Range > 0.f
+		&& FVector::DistSquaredXY(GetOwner()->GetActorLocation(), TargetActor->GetActorLocation()) <= FMath::Square(static_cast<double>(Range));
+}
+
+bool UPetCombatComponent::GrantNormalAttackAuthority(const FCombatTargetRef& TargetRef, uint64 AuthorityToken)
 {
 	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
-	if (bShuttingDown || ActiveSkillCast.IsSet() || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !IsValid(DefaultWeaponClassTest)
-		|| !IsValidAttackTarget(NewTarget))
+	if (AuthorityToken == 0 || bShuttingDown || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive()
+		|| !IsValid(DefaultWeaponClassTest) || !IsValidAttackTargetRef(TargetRef))
+	{
+		return false;
+	}
+
+	const bool bWasAttacking = bIsAttacking;
+	CurrentTargetRef = TargetRef;
+	CurrentTarget = TargetRef.Actor;
+	bHasNormalAttackAuthority = true;
+	NormalAttackAuthorityToken = AuthorityToken;
+
+	// 대상 방향 조준을 위한 Gameplay Focus 부여
+	if (APawn* OwnerPawn = Cast<APawn>(GetOwner()))
+	{
+		if (AAIController* AICon = Cast<AAIController>(OwnerPawn->GetController()))
+		{
+			AICon->SetFocus(TargetRef.Actor.Get(), EAIFocusPriority::Gameplay);
+			bOwnsGameplayFocus = true;
+		}
+	}
+
+	if (!bWasAttacking && !ActiveSkillCast.IsSet())
+	{
+		StartAttack();
+	}
+	return true;
+}
+
+void UPetCombatComponent::RevokeNormalAttackAuthority(uint64 ExpectedToken)
+{
+	if (ExpectedToken != 0 && (!bHasNormalAttackAuthority || NormalAttackAuthorityToken != ExpectedToken))
 	{
 		return;
 	}
 
-    const bool bWasAttacking = bIsAttacking;
-    CurrentTarget = NewTarget;
+	bHasNormalAttackAuthority = false;
+	NormalAttackAuthorityToken = 0;
+	CurrentTargetRef = FCombatTargetRef();
+	CurrentTarget.Reset();
+	StopAttack();
 
-    // Target을 향해 회전하도록 Focus 설정
-    if (APawn* OwnerPawn = Cast<APawn>(GetOwner()))
-    {
-        if (AAIController* AICon = Cast<AAIController>(OwnerPawn->GetController()))
-        {
-            AICon->SetFocus(NewTarget, EAIFocusPriority::Gameplay);
-        }
-    }
+	// 소유 중이던 Gameplay Focus만 정리
+	if (bOwnsGameplayFocus)
+	{
+		bOwnsGameplayFocus = false;
+		if (APawn* OwnerPawn = Cast<APawn>(GetOwner()))
+		{
+			if (AAIController* AICon = Cast<AAIController>(OwnerPawn->GetController()))
+			{
+				AICon->ClearFocus(EAIFocusPriority::Gameplay);
+			}
+		}
+	}
+}
 
-    if (!bWasAttacking)
-    {
-        StartAttack();
-    }
+AActor* UPetCombatComponent::GetCurrentTarget() const
+{
+	return CurrentTargetRef.IsCurrent() ? CurrentTargetRef.Actor.Get() : nullptr;
+}
+
+void UPetCombatComponent::SetAttackTarget(AActor* NewTarget)
+{
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	if (Pet && Pet->UsesStateTreeExecutor())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[UPetCombatComponent] [P05][SetAttackTarget] StateTree 펫의 외부 직접 대상 지정 거부 Pet=%s 대상=%s"),
+			*GetNameSafe(Pet), *GetNameSafe(NewTarget));
+		return;
+	}
+
+	const FCombatTargetRef CapturedRef = FCombatTargetRef::Capture(NewTarget);
+	if (bShuttingDown || ActiveSkillCast.IsSet() || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive()
+		|| !IsValid(DefaultWeaponClassTest) || !IsValidAttackTargetRef(CapturedRef))
+	{
+		return;
+	}
+
+	const bool bWasAttacking = bIsAttacking;
+	CurrentTargetRef = CapturedRef;
+	CurrentTarget = NewTarget;
+	bHasNormalAttackAuthority = true;
+	NormalAttackAuthorityToken = 0;
+
+	// Target을 향해 회전하도록 Focus 설정
+	if (APawn* OwnerPawn = Cast<APawn>(GetOwner()))
+	{
+		if (AAIController* AICon = Cast<AAIController>(OwnerPawn->GetController()))
+		{
+			AICon->SetFocus(NewTarget, EAIFocusPriority::Gameplay);
+			bOwnsGameplayFocus = true;
+		}
+	}
+
+	if (!bWasAttacking)
+	{
+		StartAttack();
+	}
 }
 
 void UPetCombatComponent::ClearAttackTarget()
 {
-    CurrentTarget.Reset();
-    StopAttack();
-
-    // 타겟이 사라지면 Focus 해제
-    if (APawn* OwnerPawn = Cast<APawn>(GetOwner()))
-    {
-        if (AAIController* AICon = Cast<AAIController>(OwnerPawn->GetController()))
-        {
-            AICon->ClearFocus(EAIFocusPriority::Gameplay);
-        }
-    }
+	RevokeNormalAttackAuthority(0);
 }
 
 void UPetCombatComponent::ExecuteAttack()
 {
 	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
-	if (bShuttingDown || ActiveSkillCast.IsSet() || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !IsValid(DefaultWeaponClassTest) || !IsValidAttackTarget(CurrentTarget.Get())
-		|| !StatProvider.GetObject() || StatProvider->GetFinalStat(EPetStatType::AttackSpeed) <= 0.f)
-    {
-        StopAttack();
-		UE_LOG(LogTemp, Warning, TEXT("[UPetCombatComponent] [P03][ExecuteAttack] 공격 중단 사유=준비 또는 무기 또는 대상 무효"));
-        return;
-    }
+	if (bShuttingDown || ActiveSkillCast.IsSet() || !bHasNormalAttackAuthority
+		|| !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !IsValid(DefaultWeaponClassTest)
+		|| !IsValidAttackTargetRef(CurrentTargetRef) || !StatProvider.GetObject()
+		|| StatProvider->GetFinalStat(EPetStatType::AttackSpeed) <= 0.f)
+	{
+		StopAttack();
+		UE_LOG(LogTemp, Warning, TEXT("[UPetCombatComponent] [P03][ExecuteAttack] 공격 중단 사유=권한 또는 준비·무기·대상 세대 무효"));
+		return;
+	}
 
-    FPetAttackInfo AttackInfo = BuildAttackInfo();
-    SpawnWeapons(AttackInfo, CurrentTarget->GetActorLocation());
+	FPetAttackInfo AttackInfo = BuildAttackInfo();
+	SpawnWeapons(AttackInfo, CurrentTargetRef.Actor->GetActorLocation());
 }
 
 FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
@@ -968,7 +1103,8 @@ FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
 			*AttackSpec.RootAttackId.ToString(), *AttackSpec.EffectOwnerId.ToString(),
 			AttackSpec.BeforeDamageEffects.Num(), AttackSpec.OnHitEffects.Num(), Info.AssetLease.Get());
 	}
-	DamageContext.Target = FCombatTargetRef::Capture(CurrentTarget.Get());
+	// 획득 시점에 고정된 대상 세대를 그대로 전달(발사 시점 재캡처 금지)
+	DamageContext.Target = CurrentTargetRef;
 	Info.ElementTag = DamageContext.Element;
 	Info.FireDamageBonus = StatProvider->GetFinalStat(EPetStatType::FireDamageBonus);
 	Info.IceDamageBonus = StatProvider->GetFinalStat(EPetStatType::IceDamageBonus);
@@ -1010,11 +1146,7 @@ FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
 
 bool UPetCombatComponent::IsValidAttackTarget(AActor* Target) const
 {
-	const ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(Target);
-	if (!IsValid(Enemy) || Enemy->IsActorBeingDestroyed() || !Enemy->IsCombatReady()
-		|| !Enemy->CanBeDamaged() || Enemy->GetWorld() != GetWorld() || !GetOwner() || !StatProvider.GetObject()) { return false; }
-	const float Range = StatProvider->GetFinalStat(EPetStatType::AttackRange);
-	return FMath::IsFinite(Range) && Range > 0.f && FVector::DistSquaredXY(GetOwner()->GetActorLocation(), Enemy->GetActorLocation()) <= FMath::Square(static_cast<double>(Range));
+	return IsValidAttackTargetRef(FCombatTargetRef::Capture(Target));
 }
 
 void UPetCombatComponent::SpawnWeapons(

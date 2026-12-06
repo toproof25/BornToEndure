@@ -8,10 +8,15 @@
 #include "BehaviorTree/BehaviorTreeComponent.h"
 #include "BehaviorTree/BlackboardComponent.h"
 #include "BrainComponent.h"
+#include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Character/Pet/PetCompanionCharacter.h"
+#include "CollisionQueryParams.h"
 #include "Component/PetCombatComponent.h"
 #include "Component/PetManagerComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Data/PetBaseDataAsset.h"
+#include "Engine/OverlapResult.h"
+#include "Engine/World.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "NavigationData.h"
 #include "NavigationSystem.h"
@@ -277,11 +282,8 @@ void APetCompanionAIController::OnUnPossess()
 	const FString PetName = GetNameSafe(Pet);
 
 	// Pawn Context 해제 전에 전투·이동·Brain을 순서대로 정리
-	if (Pet && Pet->GetCombatComponent())
-	{
-		Pet->GetCombatComponent()->ClearAttackTarget();
-	}
-	CancelReturnMove();
+	RevokeAllCombatAuthority();
+	CancelActiveMove();
 	StopMovement();
 	ClearFocus(EAIFocusPriority::Gameplay);
 	StopActiveBrain(TEXT("P03UnPossess"));
@@ -303,7 +305,8 @@ void APetCompanionAIController::OnUnPossess()
 void APetCompanionAIController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	// 월드 종료 시 비동기 세대 무효화 및 Brain 정지
-	CancelReturnMove();
+	RevokeAllCombatAuthority();
+	CancelActiveMove();
 	StopMovement();
 	ClearFocus(EAIFocusPriority::Gameplay);
 	StopActiveBrain(TEXT("P03EndPlay"));
@@ -316,7 +319,8 @@ void APetCompanionAIController::EndPlay(const EEndPlayReason::Type EndPlayReason
 void APetCompanionAIController::StopForDowned()
 {
 	// 경로 추종 및 활성 Brain 중단
-	CancelReturnMove();
+	RevokeAllCombatAuthority();
+	CancelActiveMove();
 	StopMovement();
 	ClearFocus(EAIFocusPriority::Gameplay);
 	StopActiveBrain(TEXT("P04Downed"));
@@ -340,11 +344,20 @@ void APetCompanionAIController::NotifyCommandStateChanged()
 		return;
 	}
 
+	const FPetCommandState& State = Pet->GetCommandState();
+	if (State.bStop || State.Active.IsSet())
+	{
+		RevokeAllCombatAuthority();
+		RetainedCombatTarget = FCombatTargetRef();
+	}
+
 	if (bReturnEnabled)
 	{
 		NextReturnEvaluation = 0.0;
 		RetryReturnAfter = 0.0;
-		EvaluateReturn();
+		NextDetectionEvaluation = 0.0;
+		NextRoamRetryAfter = 0.0;
+		EvaluateAutonomousBehavior();
 		return;
 	}
 
@@ -469,7 +482,8 @@ bool APetCompanionAIController::EnsureStateTreeComponent()
 
 void APetCompanionAIController::StopActiveBrain(const FString& Reason)
 {
-	CancelReturnMove();
+	RevokeAllCombatAuthority();
+	CancelActiveMove();
 	if (UBehaviorTreeComponent* Tree = Cast<UBehaviorTreeComponent>(BrainComponent))
 	{
 		Tree->StopTree(EBTStopMode::Forced);
@@ -485,6 +499,19 @@ void APetCompanionAIController::StopActiveBrain(const FString& Reason)
 	}
 }
 
+void APetCompanionAIController::ResetAutonomousRuntimeState()
+{
+	RetainedCombatTarget = FCombatTargetRef();
+	FailedTargetBackoff.Clear();
+	ApproachGoal = FVector::ZeroVector;
+	RoamGoal = FVector::ZeroVector;
+	NextDetectionEvaluation = 0.0;
+	NextRoamRetryAfter = 0.0;
+	ActiveAttackAuthorityToken = 0;
+	LastRoamAttemptsUsed = 0;
+	bHasStaggeredDetection = false;
+}
+
 void APetCompanionAIController::ResetStartedState()
 {
 	bReturnEnabled = false;
@@ -493,6 +520,7 @@ void APetCompanionAIController::ResetStartedState()
 	RetryReturnAfter = 0.0;
 	LastRecallSequence = 0;
 	RecallFailures = 0;
+	ResetAutonomousRuntimeState();
 	StartedPawn.Reset();
 	StartedPossessGeneration = 0;
 	StartedTree = nullptr;
@@ -637,7 +665,286 @@ bool APetCompanionAIController::GetReturnAnchor(const APetCompanionCharacter& Pe
 	return true;
 }
 
+bool APetCompanionAIController::GetTacticCombatBoundary(
+	const APetCompanionCharacter& Pet, FVector& OutAnchor, float& OutEffectiveRadius, float& OutReturnRadius) const
+{
+	const FPetCommandState& State = Pet.GetCommandState();
+	const UPetBaseDataAsset* Data = Pet.GetPetBaseData();
+	if (!Data || !Data->ReturnSettings.IsValid())
+	{
+		return false;
+	}
+
+	const float Tolerance = Data->CombatSettings.IsValid() ? Data->CombatSettings.GuardBoundaryTolerance : 40.f;
+	OutReturnRadius = Data->ReturnSettings.ReturnStartRadius;
+	OutEffectiveRadius = FMath::Max(0.f, OutReturnRadius - Tolerance);
+
+	if (State.Tactic == EPetTactic::Guard && State.GuardLocation.IsSet())
+	{
+		OutAnchor = State.GuardLocation.GetValue();
+		return true;
+	}
+
+	if (State.Tactic == EPetTactic::Follow)
+	{
+		const APawn* OwnerPawn = Pet.GetFollowPawn();
+		if (IsValid(OwnerPawn) && !OwnerPawn->IsActorBeingDestroyed() && OwnerPawn->GetWorld() == GetWorld())
+		{
+			OutAnchor = OwnerPawn->GetNavAgentLocation();
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool APetCompanionAIController::HasLineOfSightToEnemy(const FVector& FromWorldLocation, const AActor& Enemy) const
+{
+	const UWorld* World = GetWorld();
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	if (!World || !Pet)
+	{
+		return false;
+	}
+
+	FCollisionQueryParams TraceParams(SCENE_QUERY_STAT(PetNormalAttackLOS), false, Pet);
+	TraceParams.AddIgnoredActor(&Enemy);
+
+	FCollisionObjectQueryParams ObjectParams;
+	ObjectParams.AddObjectTypesToQuery(ECC_WorldStatic);
+
+	FHitResult Hit;
+	const FVector EndLocation = Enemy.GetActorLocation();
+	const bool bBlocked = World->LineTraceSingleByObjectType(Hit, FromWorldLocation, EndLocation, ObjectParams, TraceParams);
+	return !bBlocked;
+}
+
+void APetCompanionAIController::DetectCombatCandidates(TArray<FCombatTargetRef>& OutCandidates) const
+{
+	OutCandidates.Reset();
+
+	const UWorld* World = GetWorld();
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	if (!World || World->bIsTearingDown || !Pet || !Pet->IsPetAlive() || !Pet->IsPetReady())
+	{
+		return;
+	}
+
+	const UPetBaseDataAsset* Data = Pet->GetPetBaseData();
+	const float BaseDetectionRadius = (Data && Data->CombatSettings.IsValid())
+		? Data->CombatSettings.DetectionRadius
+		: 1000.f;
+	const float AttackRange = FMath::Max(0.f, Pet->GetAttackRange());
+	const float QueryRadius = FMath::Max(BaseDetectionRadius, AttackRange);
+	if (!FMath::IsFinite(QueryRadius) || QueryRadius <= 0.f)
+	{
+		return;
+	}
+
+	// 펫 중심 Enemy 객체 채널(ECC_GameTraceChannel3) 오버랩 질의
+	TArray<FOverlapResult> Overlaps;
+	FCollisionObjectQueryParams ObjectParams;
+	ObjectParams.AddObjectTypesToQuery(ECC_GameTraceChannel3);
+
+	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(PetAutonomousEnemyDetection), false, Pet);
+	const FVector PetLocation = Pet->GetActorLocation();
+	World->OverlapMultiByObjectType(
+		Overlaps,
+		PetLocation,
+		FQuat::Identity,
+		ObjectParams,
+		FCollisionShape::MakeSphere(QueryRadius),
+		QueryParams);
+
+	TSet<AActor*> SeenActors;
+	for (const FOverlapResult& Overlap : Overlaps)
+	{
+		AActor* CandidateActor = Overlap.GetActor();
+		if (!CandidateActor || SeenActors.Contains(CandidateActor))
+		{
+			continue;
+		}
+		SeenActors.Add(CandidateActor);
+
+		const FCombatTargetRef TargetRef = FCombatTargetRef::Capture(CandidateActor);
+		if (UPetCombatComponent::EvaluateCombatTargetEligibility(TargetRef, World) == EPetTargetEligibility::Eligible)
+		{
+			OutCandidates.Add(TargetRef);
+		}
+	}
+
+	// 거리 제곱(XY) → PathName 순의 결정적 정렬
+	OutCandidates.Sort([PetLocation](const FCombatTargetRef& A, const FCombatTargetRef& B)
+	{
+		const AActor* ActorA = A.Actor.Get();
+		const AActor* ActorB = B.Actor.Get();
+		const double DistSqA = ActorA ? FVector::DistSquaredXY(PetLocation, ActorA->GetActorLocation()) : MAX_dbl;
+		const double DistSqB = ActorB ? FVector::DistSquaredXY(PetLocation, ActorB->GetActorLocation()) : MAX_dbl;
+		if (!FMath::IsNearlyEqual(DistSqA, DistSqB, 1.0))
+		{
+			return DistSqA < DistSqB;
+		}
+		return (ActorA ? ActorA->GetPathName() : FString()) < (ActorB ? ActorB->GetPathName() : FString());
+	});
+}
+
+EPetAttackPointFailureReason APetCompanionAIController::FindNormalAttackPosition(
+	const FCombatTargetRef& TargetRef, FVector& OutLocation, bool& bOutAlreadyInAttackPosition) const
+{
+	OutLocation = FVector::ZeroVector;
+	bOutAlreadyInAttackPosition = false;
+
+	const UWorld* World = GetWorld();
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	if (!World || !Pet || !Pet->IsPetAlive() || !Pet->IsPetReady())
+	{
+		return EPetAttackPointFailureReason::TargetLost;
+	}
+
+	if (UPetCombatComponent::EvaluateCombatTargetEligibility(TargetRef, World) != EPetTargetEligibility::Eligible)
+	{
+		return EPetAttackPointFailureReason::TargetLost;
+	}
+
+	const AActor* Enemy = TargetRef.Actor.Get();
+	const float AttackRange = Pet->GetAttackRange();
+	if (!Enemy || !FMath::IsFinite(AttackRange) || AttackRange <= 0.f)
+	{
+		return EPetAttackPointFailureReason::TargetLost;
+	}
+
+	const UPetBaseDataAsset* Data = Pet->GetPetBaseData();
+	const int32 MaxCandidates = (Data && Data->CombatSettings.IsValid())
+		? Data->CombatSettings.MaxAttackPointCandidates
+		: 8;
+
+	const FVector PetLocation = Pet->GetActorLocation();
+	const FVector EnemyLocation = Enemy->GetActorLocation();
+	const float CapsuleHalfHeight = Pet->GetCapsuleComponent()
+		? Pet->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()
+		: 60.f;
+
+	// Guard/Follow 전술의 자율 공격 경계 확인 및 조기 ProvenOutside 배제
+	FVector BoundaryAnchor = FVector::ZeroVector;
+	float EffectiveBoundaryRadius = 0.f;
+	float ReturnBoundaryRadius = 0.f;
+	const bool bHasBoundary = GetTacticCombatBoundary(*Pet, BoundaryAnchor, EffectiveBoundaryRadius, ReturnBoundaryRadius);
+	const bool bPetInsideBoundary = !bHasBoundary
+		|| FVector::Dist2D(PetLocation, BoundaryAnchor) <= ReturnBoundaryRadius;
+	if (bHasBoundary)
+	{
+		if (FVector::Dist2D(EnemyLocation, BoundaryAnchor) > EffectiveBoundaryRadius + AttackRange)
+		{
+			return EPetAttackPointFailureReason::ProvenOutside;
+		}
+		if (!EvaluatePetGuardBoundary(EPetAIApproachPurpose::NormalAttack, bPetInsideBoundary, true))
+		{
+			return EPetAttackPointFailureReason::ProvenOutside;
+		}
+	}
+
+	// 현재 위치에서 즉시 Attacking 진입 가능 여부 먼저 검사
+	const float CurrentDistXY = FVector::Dist2D(PetLocation, EnemyLocation);
+	const bool bCurrentWithinEffective = !bHasBoundary
+		|| FVector::Dist2D(PetLocation, BoundaryAnchor) <= ReturnBoundaryRadius;
+	FPetArrivalCheckInput CurrentArrival;
+	CurrentArrival.DistanceXYCm = CurrentDistXY;
+	CurrentArrival.AttackRangeCm = AttackRange;
+	CurrentArrival.bWithinGuardBoundary = bCurrentWithinEffective;
+	CurrentArrival.bHasLineOfSight = (CurrentDistXY <= AttackRange && bCurrentWithinEffective)
+		? HasLineOfSightToEnemy(PetLocation, *Enemy)
+		: false;
+	if (EvaluatePetApproachArrival(EPetAIApproachPurpose::NormalAttack, CurrentArrival))
+	{
+		OutLocation = PetLocation;
+		bOutAlreadyInAttackPosition = true;
+		return EPetAttackPointFailureReason::None;
+	}
+
+	// NavMesh 가용성 확인
+	const UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	const ANavigationData* NavData = Navigation
+		? Navigation->GetNavDataForProps(Pet->GetNavAgentPropertiesRef(), Pet->GetNavAgentLocation())
+		: nullptr;
+	if (!Navigation || !NavData)
+	{
+		return EPetAttackPointFailureReason::NavUnavailable;
+	}
+
+	// 적 주변 안전 사거리 반경에서 최대 MaxCandidates개 방사형 후보 검사
+	const float SampleRadius = FMath::Clamp(AttackRange * 0.85f, 60.f, FMath::Max(60.f, AttackRange - 20.f));
+	FVector BaseDir = (PetLocation - EnemyLocation);
+	BaseDir.Z = 0.f;
+	if (!BaseDir.Normalize())
+	{
+		BaseDir = FVector::ForwardVector;
+	}
+
+	const float AngleStepDeg = 360.f / static_cast<float>(FMath::Max(1, MaxCandidates));
+	bool bSawReachableButNoLOS = false;
+	bool bSawBoundaryFiltered = false;
+	int32 ReachableChecked = 0;
+
+	for (int32 Index = 0; Index < MaxCandidates; ++Index)
+	{
+		const int32 Step = (Index + 1) / 2;
+		const float Sign = (Index % 2 == 0) ? 1.f : -1.f;
+		const float AngleDeg = (Index == 0) ? 0.f : (Sign * AngleStepDeg * static_cast<float>(Step));
+		const FVector Dir = BaseDir.RotateAngleAxis(AngleDeg, FVector::UpVector);
+		const FVector Candidate = EnemyLocation + Dir * SampleRadius;
+
+		if (bHasBoundary && FVector::Dist2D(Candidate, BoundaryAnchor) > EffectiveBoundaryRadius)
+		{
+			bSawBoundaryFiltered = true;
+			continue;
+		}
+
+		FVector Projected;
+		if (!ResolveReachablePoint(Candidate, Projected))
+		{
+			continue;
+		}
+
+		if (FVector::Dist2D(Projected, EnemyLocation) > AttackRange)
+		{
+			continue;
+		}
+
+		if (bHasBoundary && FVector::Dist2D(Projected, BoundaryAnchor) > EffectiveBoundaryRadius)
+		{
+			bSawBoundaryFiltered = true;
+			continue;
+		}
+
+		++ReachableChecked;
+		const FVector EyePoint = Projected + FVector(0.f, 0.f, CapsuleHalfHeight);
+		if (HasLineOfSightToEnemy(EyePoint, *Enemy))
+		{
+			OutLocation = Projected;
+			bOutAlreadyInAttackPosition = false;
+			return EPetAttackPointFailureReason::None;
+		}
+
+		bSawReachableButNoLOS = true;
+	}
+
+	if (bSawReachableButNoLOS)
+	{
+		return EPetAttackPointFailureReason::NoLineOfSight;
+	}
+	if (bSawBoundaryFiltered && ReachableChecked == 0)
+	{
+		return EPetAttackPointFailureReason::SearchExhausted;
+	}
+	return EPetAttackPointFailureReason::Unreachable;
+}
+
 void APetCompanionAIController::EvaluateReturn()
+{
+	EvaluateAutonomousBehavior();
+}
+
+void APetCompanionAIController::EvaluateAutonomousBehavior()
 {
 	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
 	const UWorld* World = GetWorld();
@@ -648,17 +955,12 @@ void APetCompanionAIController::EvaluateReturn()
 
 	bReturnEnabled = true;
 	const double Now = World->GetTimeSeconds();
-	if (Now < NextReturnEvaluation)
-	{
-		return;
-	}
-
 	const UPetBaseDataAsset* Data = Pet->GetPetBaseData();
-	const bool bValidSettings = Data && Data->ReturnSettings.IsValid();
-	NextReturnEvaluation = Now + (bValidSettings ? Data->ReturnSettings.RecheckSeconds : 0.25);
-	FPetAIExecutionKey Key = BuildDesiredExecutionKeyFromCharacter(*Pet);
 	const FPetCommandState& State = Pet->GetCommandState();
+	FPetAIExecutionKey Key = BuildDesiredExecutionKeyFromCharacter(*Pet);
+
 	const bool bRecall = State.Active.IsSet() && State.Active->Command.Kind == EPetCommandKind::Recall;
+	const bool bOtherDirectOrder = State.Active.IsSet() && !bRecall;
 	const uint64 RecallSequence = bRecall ? Key.OrderSequence : 0;
 	if (RecallSequence != LastRecallSequence)
 	{
@@ -667,10 +969,68 @@ void APetCompanionAIController::EvaluateReturn()
 		RetryReturnAfter = 0.0;
 	}
 
-	// 복귀 시작·해제 반경 및 재시도 유예
-	FVector Anchor;
-	FVector Goal;
-	if (GetReturnAnchor(*Pet, Anchor, Goal))
+	// 1. 명시 Recall은 Stop보다 우선하여 복귀 실행
+	if (bRecall)
+	{
+		RetainedCombatTarget = FCombatTargetRef();
+		FVector Anchor;
+		FVector Goal;
+		if (GetReturnAnchor(*Pet, Anchor, Goal))
+		{
+			const uint64 TacticRevision = FMath::Max(State.LastTacticSequence, State.LastResetSequence);
+			const bool bGoalChanged = TacticRevision != ReturnTacticRevision || !Goal.Equals(ReturnGoal, 75.);
+			if (Now >= RetryReturnAfter || bGoalChanged)
+			{
+				Key.Action = EPetAIAction::Returning;
+				Key.ApproachPurpose = EPetAIApproachPurpose::Return;
+				if (DesiredExecutionKey.Action != EPetAIAction::Returning || bGoalChanged
+					|| DesiredExecutionKey.OrderSequence != Key.OrderSequence)
+				{
+					ReturnGoal = Goal;
+					ReturnAnchor = Anchor;
+					ReturnTacticRevision = TacticRevision;
+					++DestinationRevision;
+				}
+				Key.DestinationRevision = DestinationRevision;
+			}
+		}
+		else if (Now >= RetryReturnAfter)
+		{
+			// 유효하지 않은 Anchor에서도 명시 명령은 결과를 수신
+			Key.Action = EPetAIAction::Returning;
+			Key.ApproachPurpose = EPetAIApproachPurpose::Return;
+		}
+
+		if (Key != DesiredExecutionKey)
+		{
+			RevokeAllCombatAuthority();
+			CancelActiveMove();
+			SetDesiredExecutionKey(Key, PossessGeneration);
+		}
+		return;
+	}
+
+	// 2. 기타 직접 명령 활성 시 자율 복귀·전투·배회 차단
+	if (bOtherDirectOrder)
+	{
+		bOutsideReturnBoundary = false;
+		RetainedCombatTarget = FCombatTargetRef();
+		if (Key != DesiredExecutionKey || ActiveAttackAuthorityToken != 0)
+		{
+			RevokeAllCombatAuthority();
+			CancelActiveMove();
+			SetDesiredExecutionKey(Key, PossessGeneration);
+		}
+		return;
+	}
+
+	// 3. 자율 복귀(Follow/Guard) 우선 평가 (Stop 중에도 Anchor 유지 복귀 허용)
+	const bool bValidReturnSettings = Data && Data->ReturnSettings.IsValid();
+	bool bNeedsReturn = false;
+	FVector Anchor = FVector::ZeroVector;
+	FVector Goal = FVector::ZeroVector;
+	const bool bHasReturnAnchor = GetReturnAnchor(*Pet, Anchor, Goal);
+	if (bHasReturnAnchor)
 	{
 		const FPetReturnSettings& Settings = Data->ReturnSettings;
 		const double DistanceSq = FVector::DistSquared(Pet->GetNavAgentLocation(), Anchor);
@@ -679,11 +1039,17 @@ void APetCompanionAIController::EvaluateReturn()
 			: DistanceSq > FMath::Square(Settings.ReturnStartRadius);
 		const uint64 TacticRevision = FMath::Max(State.LastTacticSequence, State.LastResetSequence);
 		const bool bSameTactic = TacticRevision == ReturnTacticRevision;
-		const bool bContinueReturn = !bRecall && bSameTactic && ReturnMove.IsInFlight();
+		const bool bContinueReturn = bSameTactic && ActiveMove.IsInFlight() && ActiveMove.Key.Action == EPetAIAction::Returning;
 		const bool bGoalChanged = !bSameTactic || !Goal.Equals(ReturnGoal, 75.);
-		// 완료 반경 진입 뒤에도 살아 있는 대형 이동은 요청 종결까지 유지
-		if ((bRecall || bOutsideReturnBoundary || bContinueReturn) && (Now >= RetryReturnAfter || bGoalChanged))
+
+		if (Now >= NextReturnEvaluation || bContinueReturn || bGoalChanged)
 		{
+			NextReturnEvaluation = Now + (bValidReturnSettings ? Settings.RecheckSeconds : 0.25);
+		}
+
+		if ((bOutsideReturnBoundary || bContinueReturn) && (Now >= RetryReturnAfter || bGoalChanged))
+		{
+			bNeedsReturn = true;
 			Key.Action = EPetAIAction::Returning;
 			Key.ApproachPurpose = EPetAIApproachPurpose::Return;
 			if (DesiredExecutionKey.Action != EPetAIAction::Returning || bGoalChanged
@@ -700,19 +1066,243 @@ void APetCompanionAIController::EvaluateReturn()
 	else
 	{
 		bOutsideReturnBoundary = false;
-		if (bRecall && Now >= RetryReturnAfter)
+	}
+
+	if (bNeedsReturn)
+	{
+		RetainedCombatTarget = FCombatTargetRef();
+		if (Key != DesiredExecutionKey)
 		{
-			// 유효하지 않은 Anchor에서도 명시 명령은 결과를 수신
-			Key.Action = EPetAIAction::Returning;
-			Key.ApproachPurpose = EPetAIApproachPurpose::Return;
+			RevokeAllCombatAuthority();
+			CancelActiveMove();
+			SetDesiredExecutionKey(Key, PossessGeneration);
+		}
+		return;
+	}
+
+	// 3.5. Stop 상태에서는 자율 전투 및 배회 진입 차단
+	if (State.bStop)
+	{
+		RetainedCombatTarget = FCombatTargetRef();
+		if (Key != DesiredExecutionKey || ActiveAttackAuthorityToken != 0)
+		{
+			RevokeAllCombatAuthority();
+			CancelActiveMove();
+			SetDesiredExecutionKey(Key, PossessGeneration);
+		}
+		return;
+	}
+
+	// 4. 자율 일반 전투(Retain 우선 → 실패/무효화 시 1회 후보 재탐색)
+	FailedTargetBackoff.PruneStaleEntries();
+	const float AttackRange = Pet->GetAttackRange();
+	const float DetectionInterval = (Data && Data->CombatSettings.IsValid()) ? Data->CombatSettings.DetectionInterval : 0.25f;
+	const float FailedRetrySeconds = (Data && Data->CombatSettings.IsValid()) ? Data->CombatSettings.FailedTargetRetrySeconds : 1.5f;
+	const float DetectionRadius = FMath::Max(
+		(Data && Data->CombatSettings.IsValid()) ? Data->CombatSettings.DetectionRadius : 1000.f,
+		FMath::Max(0.f, AttackRange));
+
+	FVector BoundaryAnchor = Pet->GetActorLocation();
+	float EffectiveBoundaryRadius = 0.f;
+	float ReturnBoundaryRadius = 0.f;
+	GetTacticCombatBoundary(*Pet, BoundaryAnchor, EffectiveBoundaryRadius, ReturnBoundaryRadius);
+
+	bool bRetainedValid = false;
+	bool bRetainedInvalidatedThisTick = false;
+	FVector SelectedAttackLocation = FVector::ZeroVector;
+	bool bAlreadyInAttackPosition = false;
+
+	if (RetainedCombatTarget.Actor.IsValid())
+	{
+		const EPetTargetEligibility Elig = UPetCombatComponent::EvaluateCombatTargetEligibility(RetainedCombatTarget, World);
+		const AActor* RetainedActor = RetainedCombatTarget.Actor.Get();
+		const bool bWithinDetection = RetainedActor
+			&& FVector::Dist2D(Pet->GetActorLocation(), RetainedActor->GetActorLocation()) <= DetectionRadius;
+		if (Elig == EPetTargetEligibility::Eligible && bWithinDetection)
+		{
+			const EPetAttackPointFailureReason PosReason = FindNormalAttackPosition(
+				RetainedCombatTarget, SelectedAttackLocation, bAlreadyInAttackPosition);
+			if (PosReason == EPetAttackPointFailureReason::None)
+			{
+				bRetainedValid = true;
+			}
+			else
+			{
+				FailedTargetBackoff.RecordFailure(
+					RetainedCombatTarget, PosReason, Now, FailedRetrySeconds,
+					BoundaryAnchor, AttackRange, RetainedActor->GetActorLocation());
+				RevokeAllCombatAuthority();
+				RetainedCombatTarget = FCombatTargetRef();
+				bRetainedInvalidatedThisTick = true;
+			}
+		}
+		else
+		{
+			RevokeAllCombatAuthority();
+			RetainedCombatTarget = FCombatTargetRef();
+			bRetainedInvalidatedThisTick = true;
+		}
+	}
+
+	// 슬롯별 위상 분산 주기에 맞춰 새 전투 후보 탐색
+	if (!bRetainedValid)
+	{
+		if (!bHasStaggeredDetection)
+		{
+			bHasStaggeredDetection = true;
+			int32 Slot = 1;
+			if (const APawn* OwnerPawn = Pet->GetFollowPawn())
+			{
+				if (const UPetManagerComponent* Manager = OwnerPawn->FindComponentByClass<UPetManagerComponent>())
+				{
+					const int32 FoundSlot = Manager->FindPetSlot(Pet->GetPetInstanceId());
+					if (FoundSlot >= 1)
+					{
+						Slot = FoundSlot;
+					}
+				}
+			}
+			const double StaggerOffset = static_cast<double>(FMath::Clamp(Slot - 1, 0, 3)) * (static_cast<double>(DetectionInterval) * 0.25);
+			NextDetectionEvaluation = Now + StaggerOffset;
+		}
+
+		if (bRetainedInvalidatedThisTick || Now >= NextDetectionEvaluation)
+		{
+			NextDetectionEvaluation = Now + DetectionInterval;
+			TArray<FCombatTargetRef> Candidates;
+			DetectCombatCandidates(Candidates);
+
+			const UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+			const bool bNavAvailable = Navigation
+				&& Navigation->GetNavDataForProps(Pet->GetNavAgentPropertiesRef(), Pet->GetNavAgentLocation()) != nullptr;
+
+			for (const FCombatTargetRef& Candidate : Candidates)
+			{
+				const AActor* CandidateActor = Candidate.Actor.Get();
+				if (!CandidateActor)
+				{
+					continue;
+				}
+				if (FailedTargetBackoff.IsSuppressed(
+					Candidate, Now, BoundaryAnchor, AttackRange, CandidateActor->GetActorLocation(), bNavAvailable))
+				{
+					continue;
+				}
+
+				FVector CandidatePos = FVector::ZeroVector;
+				bool bCandidateInAttackPos = false;
+				const EPetAttackPointFailureReason Reason = FindNormalAttackPosition(Candidate, CandidatePos, bCandidateInAttackPos);
+				if (Reason == EPetAttackPointFailureReason::None)
+				{
+					RetainedCombatTarget = Candidate;
+					SelectedAttackLocation = CandidatePos;
+					bAlreadyInAttackPosition = bCandidateInAttackPos;
+					bRetainedValid = true;
+					break;
+				}
+
+				FailedTargetBackoff.RecordFailure(
+					Candidate, Reason, Now, FailedRetrySeconds,
+					BoundaryAnchor, AttackRange, CandidateActor->GetActorLocation());
+			}
+		}
+	}
+
+	if (bRetainedValid)
+	{
+		Key.TargetActor = RetainedCombatTarget.Actor;
+		Key.TargetGeneration = RetainedCombatTarget.ActivationGeneration;
+		if (bAlreadyInAttackPosition)
+		{
+			Key.Action = EPetAIAction::Attacking;
+			Key.ApproachPurpose = EPetAIApproachPurpose::None;
+		}
+		else
+		{
+			Key.Action = EPetAIAction::Approaching;
+			Key.ApproachPurpose = EPetAIApproachPurpose::NormalAttack;
+			const bool bSameApproachTarget = DesiredExecutionKey.Action == EPetAIAction::Approaching
+				&& DesiredExecutionKey.TargetActor == Key.TargetActor
+				&& DesiredExecutionKey.TargetGeneration == Key.TargetGeneration;
+			const bool bApproachGoalChanged = !bSameApproachTarget || !SelectedAttackLocation.Equals(ApproachGoal, 75.);
+			if (bApproachGoalChanged)
+			{
+				ApproachGoal = SelectedAttackLocation;
+				++DestinationRevision;
+			}
+			Key.DestinationRevision = DestinationRevision;
+		}
+
+		if (Key != DesiredExecutionKey)
+		{
+			if (DesiredExecutionKey.Action == EPetAIAction::Attacking && Key.Action != EPetAIAction::Attacking)
+			{
+				RevokeAllCombatAuthority();
+			}
+			CancelActiveMove();
+			SetDesiredExecutionKey(Key, PossessGeneration);
+		}
+		return;
+	}
+
+	// 5. Free 전술 자율 배회(전투·직접 명령·Stop 부재 시)
+	const bool bAllowRoam = (State.Tactic == EPetTactic::Free) && Data && Data->RoamSettings.IsValid();
+	if (bAllowRoam)
+	{
+		if (DesiredExecutionKey.Action == EPetAIAction::Roaming && ActiveMove.IsInFlight() && ActiveMove.Key.Action == EPetAIAction::Roaming)
+		{
+			// 진행 중인 유효 배회 요청 유지
+			return;
+		}
+
+		if (Now >= NextRoamRetryAfter)
+		{
+			FVector CandidateRoam = FVector::ZeroVector;
+			int32 AttemptsUsed = 0;
+			if (FindBoundedRoamPoint(CandidateRoam, AttemptsUsed))
+			{
+				LastRoamAttemptsUsed = AttemptsUsed;
+				RoamGoal = CandidateRoam;
+				++DestinationRevision;
+				Key.Action = EPetAIAction::Roaming;
+				Key.ApproachPurpose = EPetAIApproachPurpose::Roam;
+				Key.DestinationRevision = DestinationRevision;
+			}
+			else
+			{
+				LastRoamAttemptsUsed = AttemptsUsed;
+				NextRoamRetryAfter = Now + Data->RoamSettings.RoamRetryInterval;
+			}
 		}
 	}
 
 	if (Key != DesiredExecutionKey)
 	{
-		CancelReturnMove();
+		if (DesiredExecutionKey.Action == EPetAIAction::Attacking)
+		{
+			RevokeAllCombatAuthority();
+		}
+		CancelActiveMove();
 		SetDesiredExecutionKey(Key, PossessGeneration);
 	}
+}
+
+bool APetCompanionAIController::IssueMoveToLocation(
+	const FPetAIExecutionKey& Key, uint64 Generation, const FVector& Destination, float AcceptanceRadius)
+{
+	CancelActiveMove();
+	ActiveMove.BeginIssue(Key, Generation);
+
+	FAIMoveRequest Request(Destination);
+	Request.SetAllowPartialPath(false).SetRequireNavigableEndLocation(true).SetProjectGoalLocation(false);
+	Request.SetAcceptanceRadius(AcceptanceRadius).SetReachTestIncludesAgentRadius(false).SetReachTestIncludesGoalRadius(false);
+	const FPathFollowingRequestResult Result = MoveTo(Request);
+	return ActiveMove.CommitIssuedRequest(
+		Key,
+		Generation,
+		Result.MoveId,
+		Result.Code == EPathFollowingRequestResult::RequestSuccessful,
+		Result.Code == EPathFollowingRequestResult::AlreadyAtGoal);
 }
 
 bool APetCompanionAIController::StartReturn(const FPetAIExecutionKey& Key, uint64 Generation)
@@ -722,8 +1312,8 @@ bool APetCompanionAIController::StartReturn(const FPetAIExecutionKey& Key, uint6
 		return false;
 	}
 
-	CancelReturnMove();
-	ReturnMove.BeginIssue(Key, Generation);
+	CancelActiveMove();
+	ActiveMove.BeginIssue(Key, Generation);
 	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
 	const UPetBaseDataAsset* Data = Pet ? Pet->GetPetBaseData() : nullptr;
 	FVector Projected;
@@ -731,7 +1321,7 @@ bool APetCompanionAIController::StartReturn(const FPetAIExecutionKey& Key, uint6
 	FVector Goal;
 	if (!Data || !GetReturnAnchor(*Pet, Anchor, Goal))
 	{
-		ReturnMove.SetImmediateResult(false);
+		ActiveMove.SetImmediateResult(false);
 		return true;
 	}
 
@@ -740,7 +1330,7 @@ bool APetCompanionAIController::StartReturn(const FPetAIExecutionKey& Key, uint6
 	if ((!ResolveReachablePoint(ReturnGoal, Projected) || FVector::DistSquared(Projected, Anchor) > RadiusSq)
 		&& (!ResolveReachablePoint(ReturnAnchor, Projected) || FVector::DistSquared(Projected, Anchor) > RadiusSq))
 	{
-		ReturnMove.SetImmediateResult(false);
+		ActiveMove.SetImmediateResult(false);
 		return true;
 	}
 
@@ -749,7 +1339,7 @@ bool APetCompanionAIController::StartReturn(const FPetAIExecutionKey& Key, uint6
 	Request.SetAllowPartialPath(false).SetRequireNavigableEndLocation(true).SetProjectGoalLocation(false);
 	Request.SetAcceptanceRadius(30.f).SetReachTestIncludesAgentRadius(false).SetReachTestIncludesGoalRadius(false);
 	const FPathFollowingRequestResult Result = MoveTo(Request);
-	return ReturnMove.CommitIssuedRequest(
+	return ActiveMove.CommitIssuedRequest(
 		Key,
 		Generation,
 		Result.MoveId,
@@ -760,9 +1350,9 @@ bool APetCompanionAIController::StartReturn(const FPetAIExecutionKey& Key, uint6
 void APetCompanionAIController::OnMoveCompleted(FAIRequestID RequestID, const FPathFollowingResult& Result)
 {
 	// 콜백에서는 결과만 보관하고 명령 상태·StateTree는 Leaf에서 확정
-	if (ReturnMove.Matches(ActiveExecutionKey, PossessGeneration) && ReturnMove.Key == DesiredExecutionKey)
+	if (ActiveMove.Matches(ActiveExecutionKey, PossessGeneration) && ActiveMove.Key == DesiredExecutionKey)
 	{
-		ReturnMove.RecordCompletion(RequestID, Result.IsSuccess());
+		ActiveMove.RecordCompletion(RequestID, Result.IsSuccess());
 	}
 
 	Super::OnMoveCompleted(RequestID, Result);
@@ -770,24 +1360,24 @@ void APetCompanionAIController::OnMoveCompleted(FAIRequestID RequestID, const FP
 
 EStateTreeRunStatus APetCompanionAIController::UpdateReturn(const FPetAIExecutionKey& Key, uint64 Generation)
 {
-	if (!ReturnMove.Matches(Key, Generation) || Generation != PossessGeneration)
+	if (!ActiveMove.Matches(Key, Generation) || Generation != PossessGeneration)
 	{
 		return EStateTreeRunStatus::Running;
 	}
 
 	// 실제 요청 완료 뒤 현재 Anchor와 거리 재검증
-	if (!ReturnMove.HasResult())
+	if (!ActiveMove.HasResult())
 	{
-		EvaluateReturn();
+		EvaluateAutonomousBehavior();
 		return EStateTreeRunStatus::Running;
 	}
 	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
 	const UPetBaseDataAsset* Data = Pet ? Pet->GetPetBaseData() : nullptr;
 	FVector Anchor;
 	FVector Goal;
-	const bool bArrived = ReturnMove.GetResultValue() && Data && GetReturnAnchor(*Pet, Anchor, Goal)
+	const bool bArrived = ActiveMove.GetResultValue() && Data && GetReturnAnchor(*Pet, Anchor, Goal)
 		&& FVector::DistSquared(Pet->GetNavAgentLocation(), Anchor) <= FMath::Square(Data->ReturnSettings.ArrivalRadius);
-	ReturnMove = FPetMoveRequestTracker();
+	ActiveMove = FPetMoveRequestTracker();
 	bOutsideReturnBoundary = !bArrived;
 	RetryReturnAfter = GetWorld()->GetTimeSeconds() + (Data && Data->ReturnSettings.IsValid() ? Data->ReturnSettings.RetrySeconds : 1.);
 
@@ -797,21 +1387,254 @@ EStateTreeRunStatus APetCompanionAIController::UpdateReturn(const FPetAIExecutio
 		Pet->FinishRecall(Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration, bArrived);
 	}
 	NextReturnEvaluation = 0.;
-	EvaluateReturn();
+	EvaluateAutonomousBehavior();
 	return bArrived ? EStateTreeRunStatus::Succeeded : EStateTreeRunStatus::Failed;
 }
 
 void APetCompanionAIController::StopReturn(const FPetAIExecutionKey& Key, uint64 Generation)
 {
-	if (ReturnMove.Matches(Key, Generation))
+	if (ActiveMove.Matches(Key, Generation))
 	{
-		CancelReturnMove();
+		CancelActiveMove();
 	}
 }
 
-void APetCompanionAIController::CancelReturnMove()
+bool APetCompanionAIController::StartApproach(const FPetAIExecutionKey& Key, uint64 Generation)
 {
-	const FAIRequestID RequestId = ReturnMove.ResetAndExtractInFlightRequest();
+	if (Key != DesiredExecutionKey || Key != ActiveExecutionKey || Generation != PossessGeneration)
+	{
+		return false;
+	}
+
+	FVector Projected;
+	if (!ResolveReachablePoint(ApproachGoal, Projected))
+	{
+		CancelActiveMove();
+		ActiveMove.BeginIssue(Key, Generation);
+		ActiveMove.SetImmediateResult(false);
+		return true;
+	}
+
+	return IssueMoveToLocation(Key, Generation, Projected, 35.f);
+}
+
+EStateTreeRunStatus APetCompanionAIController::UpdateApproach(const FPetAIExecutionKey& Key, uint64 Generation)
+{
+	if (!ActiveMove.Matches(Key, Generation) || Generation != PossessGeneration)
+	{
+		return EStateTreeRunStatus::Running;
+	}
+
+	if (!ActiveMove.HasResult())
+	{
+		EvaluateAutonomousBehavior();
+		return EStateTreeRunStatus::Running;
+	}
+
+	const bool bMoveSucceeded = ActiveMove.GetResultValue();
+	ActiveMove = FPetMoveRequestTracker();
+
+	// 이동 완료 또는 실패 후 현재 위치 기준 공격 진입/재탐색 평가
+	if (!bMoveSucceeded && RetainedCombatTarget.Actor.IsValid())
+	{
+		const UWorld* World = GetWorld();
+		const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+		const UPetBaseDataAsset* Data = Pet ? Pet->GetPetBaseData() : nullptr;
+		const float RetrySec = (Data && Data->CombatSettings.IsValid()) ? Data->CombatSettings.FailedTargetRetrySeconds : 1.5f;
+		FVector BoundaryAnchor = Pet ? Pet->GetActorLocation() : FVector::ZeroVector;
+		float EffRad = 0.f;
+		float RetRad = 0.f;
+		if (Pet)
+		{
+			GetTacticCombatBoundary(*Pet, BoundaryAnchor, EffRad, RetRad);
+		}
+		FailedTargetBackoff.RecordFailure(
+			RetainedCombatTarget,
+			EPetAttackPointFailureReason::Unreachable,
+			World ? World->GetTimeSeconds() : 0.0,
+			RetrySec,
+			BoundaryAnchor,
+			Pet ? Pet->GetAttackRange() : 0.f,
+			RetainedCombatTarget.Actor->GetActorLocation());
+		RetainedCombatTarget = FCombatTargetRef();
+	}
+
+	EvaluateAutonomousBehavior();
+	return bMoveSucceeded ? EStateTreeRunStatus::Succeeded : EStateTreeRunStatus::Failed;
+}
+
+void APetCompanionAIController::StopApproach(const FPetAIExecutionKey& Key, uint64 Generation)
+{
+	if (ActiveMove.Matches(Key, Generation))
+	{
+		CancelActiveMove();
+	}
+}
+
+bool APetCompanionAIController::StartNormalAttack(
+	const FPetAIExecutionKey& Key, uint64 Generation, uint64& OutAuthorityToken)
+{
+	OutAuthorityToken = 0;
+	if (Key != DesiredExecutionKey || Key != ActiveExecutionKey || Generation != PossessGeneration)
+	{
+		return false;
+	}
+
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	UPetCombatComponent* Combat = Pet ? Pet->GetCombatComponent() : nullptr;
+	if (!Pet || !Combat || !RetainedCombatTarget.IsCurrent()
+		|| RetainedCombatTarget.Actor != Key.TargetActor
+		|| RetainedCombatTarget.ActivationGeneration != Key.TargetGeneration)
+	{
+		return false;
+	}
+
+	// 사거리·LOS·경계를 최종 확인한 뒤 단일 발사 권한 토큰 부여
+	FVector DummyLocation;
+	bool bAlreadyInPosition = false;
+	if (FindNormalAttackPosition(RetainedCombatTarget, DummyLocation, bAlreadyInPosition) != EPetAttackPointFailureReason::None
+		|| !bAlreadyInPosition)
+	{
+		return false;
+	}
+
+	const uint64 Token = ++NextNormalAttackAuthorityToken;
+	if (!Combat->GrantNormalAttackAuthority(RetainedCombatTarget, Token))
+	{
+		return false;
+	}
+
+	ActiveAttackAuthorityToken = Token;
+	OutAuthorityToken = Token;
+	return true;
+}
+
+EStateTreeRunStatus APetCompanionAIController::UpdateNormalAttack(
+	const FPetAIExecutionKey& Key, uint64 Generation, uint64 AuthorityToken)
+{
+	if (Generation != PossessGeneration || AuthorityToken == 0 || AuthorityToken != ActiveAttackAuthorityToken)
+	{
+		return EStateTreeRunStatus::Failed;
+	}
+
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	UPetCombatComponent* Combat = Pet ? Pet->GetCombatComponent() : nullptr;
+	if (!Pet || !Combat || !Combat->HasNormalAttackAuthority()
+		|| !RetainedCombatTarget.IsCurrent()
+		|| !Combat->IsValidAttackTargetRef(RetainedCombatTarget))
+	{
+		StopNormalAttack(Key, Generation, AuthorityToken);
+		RetainedCombatTarget = FCombatTargetRef();
+		EvaluateAutonomousBehavior();
+		return EStateTreeRunStatus::Failed;
+	}
+
+	EvaluateAutonomousBehavior();
+	if (DesiredExecutionKey != Key)
+	{
+		return EStateTreeRunStatus::Succeeded;
+	}
+
+	return EStateTreeRunStatus::Running;
+}
+
+void APetCompanionAIController::StopNormalAttack(
+	const FPetAIExecutionKey& Key, uint64 Generation, uint64 AuthorityToken)
+{
+	if (AuthorityToken == 0)
+	{
+		return;
+	}
+
+	if (APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn()))
+	{
+		if (UPetCombatComponent* Combat = Pet->GetCombatComponent())
+		{
+			Combat->RevokeNormalAttackAuthority(AuthorityToken);
+		}
+	}
+
+	if (ActiveAttackAuthorityToken == AuthorityToken)
+	{
+		ActiveAttackAuthorityToken = 0;
+	}
+}
+
+bool APetCompanionAIController::StartRoam(const FPetAIExecutionKey& Key, uint64 Generation)
+{
+	if (Key != DesiredExecutionKey || Key != ActiveExecutionKey || Generation != PossessGeneration)
+	{
+		return false;
+	}
+
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	const UPetBaseDataAsset* Data = Pet ? Pet->GetPetBaseData() : nullptr;
+	const float Acceptance = (Data && Data->RoamSettings.IsValid()) ? Data->RoamSettings.RoamAcceptanceRadius : 60.f;
+
+	FVector Projected;
+	if (!ResolveReachablePoint(RoamGoal, Projected))
+	{
+		CancelActiveMove();
+		ActiveMove.BeginIssue(Key, Generation);
+		ActiveMove.SetImmediateResult(false);
+		return true;
+	}
+
+	return IssueMoveToLocation(Key, Generation, Projected, Acceptance);
+}
+
+EStateTreeRunStatus APetCompanionAIController::UpdateRoam(const FPetAIExecutionKey& Key, uint64 Generation)
+{
+	if (!ActiveMove.Matches(Key, Generation) || Generation != PossessGeneration)
+	{
+		return EStateTreeRunStatus::Running;
+	}
+
+	if (!ActiveMove.HasResult())
+	{
+		// 배회 중 적 탐지·명령 변경에 따른 즉시 선점 평가
+		EvaluateAutonomousBehavior();
+		return EStateTreeRunStatus::Running;
+	}
+
+	const bool bArrived = ActiveMove.GetResultValue();
+	ActiveMove = FPetMoveRequestTracker();
+	const UWorld* World = GetWorld();
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	const UPetBaseDataAsset* Data = Pet ? Pet->GetPetBaseData() : nullptr;
+	const float RetryInterval = (Data && Data->RoamSettings.IsValid()) ? Data->RoamSettings.RoamRetryInterval : 2.0f;
+	if (World)
+	{
+		NextRoamRetryAfter = World->GetTimeSeconds() + (bArrived ? 0.25 : static_cast<double>(RetryInterval));
+	}
+
+	EvaluateAutonomousBehavior();
+	return bArrived ? EStateTreeRunStatus::Succeeded : EStateTreeRunStatus::Failed;
+}
+
+void APetCompanionAIController::StopRoam(const FPetAIExecutionKey& Key, uint64 Generation)
+{
+	if (ActiveMove.Matches(Key, Generation))
+	{
+		CancelActiveMove();
+	}
+}
+
+void APetCompanionAIController::RevokeAllCombatAuthority()
+{
+	ActiveAttackAuthorityToken = 0;
+	if (APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn()))
+	{
+		if (UPetCombatComponent* Combat = Pet->GetCombatComponent())
+		{
+			Combat->RevokeNormalAttackAuthority(0);
+		}
+	}
+}
+
+void APetCompanionAIController::CancelActiveMove()
+{
+	const FAIRequestID RequestId = ActiveMove.ResetAndExtractInFlightRequest();
 	if (RequestId.IsValid())
 	{
 		if (UPathFollowingComponent* PathFollowing = GetPathFollowingComponent())

@@ -5,7 +5,7 @@ Apply to system-related tasks and living-documentation work, including read-only
 ## Project and discovery — canonical document and source hints
 - Canonical document locations:
   - `Docs/Systems/`: `GameFlowAndSession.md`, `PlayerAndProgression.md`, `PetLifecycleAndProgression.md`, `PetAIAndCommands.md`, `CombatWeaponsAndSkills.md`, `EnemiesAndStatusEffects.md`, `PoolingAndEffects.md`, `UserInterface.md`.
-  - `Docs/Reference/`: `DelegateIndex.md` (exhaustive), `Docs/Reference/DataAndAssetContracts.md`, `TestingAndDebugging.md`.
+  - `Docs/Reference/`: `DelegateIndex.md` (exhaustive), `Docs/Reference/DataAndAssetContracts.md`, `TestingAndDebugging.md`, `DevelopmentEnvironment.md`.
   - `Docs/Guides/` and `Docs/Plans/`: legacy/Korean historical or authoring references; current source and canonical English docs take precedence.
 - Source layout hints (verify against branch/docs): `Core/`, `UI/`, `Character/Player/`, `Component/`, `PlayerState/`, `Character/Pet/`, `AI/Pet/`, `Combat/`, `Character/Enemy/`, `Subsystem/`, `Data/`, `Tests/`; Editor test module `Source/BornToEndurePetAITests/`.
 
@@ -16,3 +16,21 @@ Apply to system-related tasks and living-documentation work, including read-only
 - Include doc writes in approved scope; renew approval for unexpected scope changes. Coordinate shared doc ownership (index, architecture, delegate inventory, etc.); never overwrite concurrent edits.
 - Document meaningful behavior, responsibilities, flows and contracts, not every function/variable or duplicated code. Trivial logs/comments/formatting need no update unless referenced symbols/paths change. **Exception:** exhaustive exact delegate inventory in `Docs/Reference/DelegateIndex.md` and each owning system's canonical `## 5. Delegates and Events`: signatures, purposes, emission, binding/unbinding and lifecycle.
 - Completion Report: actual docs consulted/updated, substantive changes, code/doc consistency, no-update reasons and outstanding issues. Required synchronization incomplete → overall task incomplete; state blocker.
+
+- Maintain `Docs/Reference/DevelopmentEnvironment.md`
+  for verified engine/tool versions, MCP backends,
+  endpoints, relevant plugins/settings, capability
+  limitations and environment-specific blockers.
+
+- Maintain test execution procedures and evidence
+  conventions in `Docs/Reference/TestingAndDebugging.md`.
+
+- Distinguish configured, discovered, executed and
+  verified capabilities. Record verification dates and
+  unresolved limitations. Do not treat environment
+  snapshots as permanent capability guarantees.
+
+- Keep behavioral agent instructions in AGENTS.md and
+  AgentInstructions. Keep environment facts and
+  operational procedures in their canonical reference
+  documents; avoid duplicated inventories.

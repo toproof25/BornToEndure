@@ -83,6 +83,33 @@ namespace
 				"유효 후보 거리·완전 경로 통과, 불가 조건에서 정확히 MaxRoamAttempts 회 중단"
 			};
 		}
+		if (ScenarioId == TEXT("T05a_TargetRetention"))
+		{
+			return {
+				"T05a · 펫 중심 적 탐지 및 대상 유지",
+				"더 가까운 신규 적 출현 시 기존 유효 대상 유지, 기존 대상 비활성화 시 재선택, 플레이어 원거리 Free 펫 자체 탐지를 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand, 기본 NavMesh",
+				"기존 적 A 유지 → A 비활성화 후 B 재선택 → 원거리 Free 펫 적 C 탐지·교전"
+			};
+		}
+		if (ScenarioId == TEXT("T05b_GuardCombatAndStop"))
+		{
+			return {
+				"T05b · Guard 자율 전투·LOS 장애물 및 Stop",
+				"Guard 경계 외부 ProvenOutside 배제, 동적 LOS 장애물 회피, Return↔Attack 왕복 0회 및 Stop 이후 신규 자율 발사 0회를 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand, 기본 NavMesh (장애물 동적 스폰)",
+				"유효 경로·LOS·Guard 내부에서만 발사, 왕복 0회, Stop 후 신규 발사 0회"
+			};
+		}
+		if (ScenarioId == TEXT("T05e_FreeRoamCombat"))
+		{
+			return {
+				"T05e · Free 배회·전투 선점·재개 및 Stop/Recall",
+				"Free 배회 시작 → 적 출현 시 배회 취소·교전 → 적 제거 후 배회 재개 → Stop Idle → Recall 우선 실행을 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand, 기본 NavMesh",
+				"배회 → 전투 선점 → 배회 재개 → Stop 정지 → Recall 복귀 완료"
+			};
+		}
 		return {
 			"사용자 정의 Pet AI 시나리오",
 			"배치된 APetCommandsFunctionalTest의 ScenarioId를 실행합니다.",
@@ -103,6 +130,9 @@ namespace
 		case EPetAIScenarioStage::VerifyBoundary:
 		case EPetAIScenarioStage::VerifyTerrain:
 		case EPetAIScenarioStage::VerifyRoam:
+		case EPetAIScenarioStage::VerifyTargetRetention:
+		case EPetAIScenarioStage::VerifyGuardCombat:
+		case EPetAIScenarioStage::VerifyFreeRoamCombat:
 		case EPetAIScenarioStage::VerifyDowned:
 		case EPetAIScenarioStage::Cleanup: return "Running";
 		case EPetAIScenarioStage::Passed: return "Passed";
@@ -130,6 +160,9 @@ namespace
 		case EPetAIScenarioStage::VerifyBoundary:
 		case EPetAIScenarioStage::VerifyTerrain:
 		case EPetAIScenarioStage::VerifyRoam:
+		case EPetAIScenarioStage::VerifyTargetRetention:
+		case EPetAIScenarioStage::VerifyGuardCombat:
+		case EPetAIScenarioStage::VerifyFreeRoamCombat:
 		case EPetAIScenarioStage::VerifyDowned:
 		case EPetAIScenarioStage::Cleanup: return ImVec4(0.35f, 0.75f, 1.f, 1.f);
 		default: return ImVec4(0.75f, 0.75f, 0.75f, 1.f);

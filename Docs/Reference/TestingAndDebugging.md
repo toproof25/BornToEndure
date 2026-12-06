@@ -24,6 +24,7 @@ All tests in `Source/BornToEndure/Tests/` compile under `WITH_DEV_AUTOMATION_TES
 | `PetCommandPolicyTests.cpp` | 6 tests (`T01a`, `T01b`, `T01c`, `T01d`, `T01e`, `T01m`, `#if WITH_EDITOR`) | Pure worldless | Protected `Casting`/`CommittedInteraction` single-slot deferral, `SetStop`/`SetTactic`/`Reset`/`Downed`, invalid payload/`Duplicate`/`Stale`/`Expire`, Guard boundary bypass, `EnemySkill`-under-Stop restore, `Attack` suspend/resume preserving `OrderSequence`, `Removed` (`Gone`), `bPlayerOwnsMovement` gating |
 | `PetCommandDispatchTests.cpp` | 5 tests (`T02a`–`T02e`, `friend struct FPetCommandDispatchTestAccess`) | Isolated world (sync + latent async) | 4-slot async reservation & out-of-order completion, first-eligible auto-selection, `Destroy()` rollback, reentrancy inside `OnPetCommandResults` & `OnPetAdded`, legacy BT `UnsupportedExecutor`, `ADefaultPlayerController` Focus generation invalidation, reentrant `DispatchSelected` winning by `OrderSequence` |
 | `PetAINavigationTests.cpp` | `BornToEndure.PetAI.P04.T04d.ReturnSettings`, `T04d.RoamSettings`, `T04e.MoveLifecycleDouble`, `T04f.ArrivalPredicates` | Pure unit | Validates `FPetReturnSettings` & `FPetRoamSettings` defaults/bounds, `FPetMoveRequestTracker` callback-before/after-return, synchronous replacement abort & stale-exit fencing, purpose-specific arrival predicates (`NormalAttack`/`ActiveSkill`/`Interaction`/`Return`/`Roam`), and Guard outside-to-inside vs ordinary combat boundary rules |
+| `PetAITargetTests.cpp` | `BornToEndure.PetAI.P05.T05m.TargetEligibility`, `T05d.FailedTargetBackoff`, `T05c.PoolReuseGeneration`, `T05g.PreStopProjectileLifetime`, `T05f.RoamFailureAndPriority` | Pure unit + Isolated world | Enemy vs generic-Actor `UnsupportedTarget` eligibility separation, generation-keyed `FPetFailedTargetBackoffTable` suppression/expiry/reset, pool reactivation Gen 1→Gen 2 firing block across all `UPetCombatComponent` restart paths, pre-Stop in-flight `ABaseProjectile` hit/pool-return with 0 new post-Stop shots, autonomous priority (`Return > Combat > FutureInteraction > Roam > Idle`), and roam failure backoff / Stop / Downed revocation |
 | `WeaponEffectTests.cpp` | 12 tests (`BornToEndure.Pet.P07.WeaponEffectValidation`, `WeaponEffectDispatch`, `WeaponEffectRuntime`, `WeaponPreparation`, `WeaponPreparedCommit`, `WeaponAttackLease`, `FireBurningMigration`, `OperatingWeaponStatusMigration`, `WeaponExplosion`, `WeaponAreaLifecycle`, `WeaponAreaDamage`, `WeaponAreaCapacity`, `#if WITH_EDITOR`) | Pure unit + Isolated world (sync + latent async) | Editor `IsDataValid` cycle/graph checks, `BeforeDamage` scaling, `PerAttack`/`PerHitTarget` proc scopes, cascade budgets, cold disk async preloading, lease survival across weapon swap, production weapon status migrations (`Fire_01`, `Water_01`, `Ice_01`, `Lightning_01`, `Wind_01`), explosion LOS/knockback, ground area 3-per-Pet / 48-per-World caps |
 
 ---
@@ -36,7 +37,7 @@ Registered as an `Editor` module in `BornToEndure.uproject` (`BornToEndurePetAIT
 |---|---|
 | `BornToEndurePetAITestsModule.cpp` | Editor module entry point; binds `FWorldDelegates::OnWorldTickStart` and `OnWorldCleanup`, detects PIE on `/Game/Tests/PetAI/L_PetCommands`, discovers all placed `APetCommandsFunctionalTest` actors, mounts a shared ImGui panel (`"Pet AI 시험###PetAI_SharedRunner"`) via `FImGuiDelegates::OnWorldDebug(World)`, and supports scenario selection, individual and sequential `Run All` batch execution (halting on cleanup failure), safe `Abort`, `Reset` with diagnostic retention, explicit diagnostic clearing, and color-coded status (`Not Run`, `Preparing`, `Running`, `Passed`, `Failed`, `Timed Out`, `Aborted`, `Skipped`) |
 | `StateTreeTransitionProbeTask.{h,cpp}` | Test-only `FPetSTTask_TransitionProbe` + controller-keyed `FPetSTProbeRegistry` tracking enter/exit/tick counts, unique `TokenId`s, committed keys, and injected `Succeeded`/`Failed` run statuses |
-| `PetAIWorldScenario.{h,cpp}` | `FPetAIWorldScenarioRunner` (`T03b_IdleDowned`, `T04_FollowGuardRecall`, `T04a_BoundaryHysteresis`, `T04cd_DisconnectedAndOffset`, `T04f_RoamProvider`), `FPetAITestAssetBuilder`, `APetCommandsFunctionalTest` (`AFunctionalTest` BP adapter with `RequestAbort`/`ResetRunnerState`), and P04 Automation tests (`BornToEndure.PetAI.P04.SetupAssets`, `T04e.LateExitState`, `PIE.Return`, `PIE.Boundary`, `PIE.Roam`, `PIE.Terrain`) |
+| `PetAIWorldScenario.{h,cpp}` | `FPetAIWorldScenarioRunner` (`T03b_IdleDowned`, `T04_FollowGuardRecall`, `T04a_BoundaryHysteresis`, `T04cd_DisconnectedAndOffset`, `T04f_RoamProvider`, `T05a_TargetRetention`, `T05b_GuardCombatAndStop`, `T05e_FreeRoamCombat`), `FPetAITestAssetBuilder` (`P03`/`P04`/`P05`), `APetCommandsFunctionalTest` (`AFunctionalTest` BP adapter with `RequestAbort`/`ResetRunnerState`), and P04/P05 Automation tests (`BornToEndure.PetAI.P04.*`, `BornToEndure.PetAI.P05.SetupAssets`, `P05.PIE.TargetRetention`, `P05.PIE.GuardCombat`, `P05.PIE.FreeRoam`) |
 | `PetStateTreeExecutionTests.cpp` | 6 `EditorContext | EngineFilter` suites under prefix `BornToEndure.Pet.P03.` (`SetupAssets`, `T03a.BTSTCoexistence`, `T03c.PreloadFailure`, `T03d.BrainOwnershipLifecycle`, `T03e.EventAndSameLeaf`, `T03f.FourPetInstanceDataIsolation`) verifying single-brain ownership, `PossessGeneration` fencing, key-change re-entry, completion fallback to `Idle`, and 4-Pet instance-data isolation |
 
 ---
@@ -53,6 +54,14 @@ Registered as an `Editor` module in `BornToEndure.uproject` (`BornToEndurePetAIT
   - `BornToEndure.PetAI.P04.PIE.Return` (`T04_FollowGuardRecall`), `PIE.Boundary` (`T04a_BoundaryHysteresis`), `PIE.Roam` (`T04f_RoamProvider`), and `PIE.Terrain` (`T04cd_DisconnectedAndOffset`) run through `FPetAIWorldScenarioRunner` in `L_PetCommands` PIE and can also be run individually or sequentially via the shared `Pet AI 시험` ImGui panel (`Saved/Logs/BornToEndure.log`).
   - `T04cd_DisconnectedAndOffset` (`PIE.Terrain`) expects user-placed fixture actors labeled `PetAI_P04Fixture_IslandA`, `PetAI_P04Fixture_IslandB`, and `PetAI_P04Fixture_NarrowLedge` with rebuilt navigation; if any is absent, the scenario cleanly reports `Skipped` with the exact missing actor labels.
   - The functional runner's transient Editor-world fallback has no saved map navigation and is reserved for `T03b_IdleDowned`.
+
+### P05 normal combat and Free roaming validation
+
+- **Pure & isolated-world Automation (`PetAITargetTests.cpp`):**
+  - `BornToEndure.PetAI.P05.T05m.TargetEligibility`, `T05d.FailedTargetBackoff`, `T05c.PoolReuseGeneration`, `T05g.PreStopProjectileLifetime`, and `T05f.RoamFailureAndPriority`.
+- **PIE / Functional Automation (`/Game/Tests/PetAI/L_PetCommands`):**
+  - `BornToEndure.PetAI.P05.SetupAssets` is an authoring action excluded from routine regression runs; it recompiles `/Game/AI/Pet/ST_PetCommand` with P05 leaves and places `FT_PetCommands_T05a_TargetRetention`, `FT_PetCommands_T05b_GuardCombat`, and `FT_PetCommands_T05e_FreeRoam` in `L_PetCommands`.
+  - `BornToEndure.PetAI.P05.PIE.TargetRetention` (`T05a_TargetRetention`), `BornToEndure.PetAI.P05.PIE.GuardCombat` (`T05b_GuardCombatAndStop`, spawning a temporary `ECC_WorldStatic` LOS obstacle dynamically and destroying it in `Cleanup()`), and `BornToEndure.PetAI.P05.PIE.FreeRoam` (`T05e_FreeRoamCombat`) run through `FPetAIWorldScenarioRunner` in `L_PetCommands` PIE and are registered in the shared `Pet AI 시험` ImGui panel (`Saved/Logs/P05_FullVerification.log`).
 
 ## 4. Runtime Debug Tools and Legacy Benchmark Actors
 
@@ -92,3 +101,120 @@ All plugin/engine delegates used exclusively by tests and debug tools are reconc
   - UBT / UHT compilation of `BornToEndure` and `BornToEndurePetAITests`.
   - Execution of any `BornToEndure.Pet.*` / `BornToEndure.PetAI.*` Automation test or `APetCommandsFunctionalTest` in `L_PetCommands`.
   - Live PIE verification of Gameplay HUD, Store, Level-Up, Wave spawning, BT/StateTree AI, and ImGui overlays.
+
+## MCP-backed Automation and Functional Test execution
+
+Environment and backend capability reference:
+[DevelopmentEnvironment.md](DevelopmentEnvironment.md).
+
+### Backend selection
+
+- Codex: existing project-scoped ue-mcp.
+- Antigravity: direct Epic Unreal MCP when ue-mcp
+  is unavailable.
+- Native Unreal Automation and approved command-line
+  execution remain supported verification routes.
+- Reuse the existing shared test runner and ImGui
+  integration.
+
+### Direct Epic Unreal MCP workflow
+
+1. Verify the active project, engine version, Editor
+   connection and current PIE/map state.
+2. Discover AutomationTestToolset using the available
+   Toolset discovery interface.
+3. Inspect the actual execution and result schemas.
+4. Call DiscoverTests and wait for the reported
+   discovery-ready state.
+5. Call ListTests with the relevant name/tag filters.
+6. Verify exact discovered test paths, prerequisites,
+   fixtures, maps, execution mode and expected results.
+7. Execute approved tests using RunTests or
+   RunTestsByFilter.
+8. Poll GetTestStatus until a terminal result is
+   observed or the approved timeout is reached.
+9. Collect GetTestResults and relevant log evidence.
+10. Verify cleanup, final Editor/PIE state and test
+    environment readiness.
+
+Do not treat a successful MCP response as a
+successful test.
+
+### Pet AI P04 example
+
+Verified AutomationTestToolset identifier:
+
+`AutomationTestToolset.AutomationTestToolset`
+
+Verified discovery call:
+
+`DiscoverTests(bForceRediscover=false)`
+
+Example listing parameters:
+
+- nameFilter: BornToEndure.PetAI.P04
+- tagFilter: empty string
+- limit: 200
+
+Supported execution approaches observed in the
+inspected schema:
+
+- RunTests: exact full test path array returned by
+  ListTests.
+- RunTestsByFilter: prefix expression
+  `StartsWith:BornToEndure.PetAI.P04` or
+  `^BornToEndure.PetAI.P04`.
+
+These are execution candidates, not previously
+executed direct-MCP commands.
+
+Before executing a complete prefix, verify whether
+all matching tests can share the same execution
+environment and prerequisites.
+
+Run asset/setup checks as required before scenarios
+that depend on them. Separate regular Automation,
+PIE and Functional scenarios when necessary.
+
+### Functional Tests and ImGui
+
+- Functional Test assertions and scenario state
+  belong to the existing shared test infrastructure.
+- ImGui controls and displays actual runner state.
+- Preserve individual and sequential batch execution,
+  readiness, reset, cleanup and diagnostics.
+- Direct MCP execution does not replace required
+  ImGui integration or visual/manual verification.
+- Direct ImGui widget interaction is not assumed.
+
+### Native execution fallback
+
+If MCP test execution is unavailable, unreliable or
+incompatible with the required scenario, use an
+approved native Unreal Automation route or the
+verified command-line procedure.
+
+Do not blindly repeat a reflective Functional Testing
+call that has produced an Editor assertion.
+
+Recheck current Editor state and preserve failure
+evidence before selecting an alternative.
+
+### Evidence and completion
+
+Record:
+
+- Execution backend and method.
+- Exact test IDs and filters.
+- Discovered, executed and completed counts.
+- Passed, failed, skipped, aborted and timed-out tests.
+- Actual assertions, errors and log/report paths.
+- PIE and cleanup results.
+- Unverified or deferred checks.
+
+Test discovery, available schemas, accepted execution
+requests and process exit codes alone do not establish
+test success.
+
+Apply AGENTS.md approval, coordination and verification
+requirements throughout.

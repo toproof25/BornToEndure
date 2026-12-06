@@ -25,6 +25,19 @@ class UPetActiveSkillDataAsset;
 class APetSkillHealingAreaActor;
 class FPetActiveSkillAssetPreloader;
 
+/** 전투 대상의 적격성 평가 결과입니다. 일반 피해 가능 액터와 적 대상을 분리합니다. */
+UENUM(BlueprintType)
+enum class EPetTargetEligibility : uint8
+{
+	Eligible = 0,
+	UnsupportedTarget,
+	InvalidOrDestroyed,
+	StaleGeneration,
+	NotCombatReady,
+	WrongWorld,
+	CannotBeDamaged
+};
+
 struct FPetActiveSkillDebugInfo
 {
 	FName DefaultSkillId = NAME_None;
@@ -245,14 +258,39 @@ private:
 
 public:
 
+	/**
+	 * 대상 참조의 세대·월드·전투 준비·피해 허용 여부를 사거리와 분리해 판정합니다.
+	 * @return ABaseEnemyCharacter가 아닌 일반 액터는 UnsupportedTarget을 반환합니다.
+	 */
+	static EPetTargetEligibility EvaluateCombatTargetEligibility(const FCombatTargetRef& TargetRef, const UWorld* World);
+
+	/** 고정된 세대 참조가 현재 월드에서 공격 가능한 적이며 XY 사거리 안에 있는지 검사합니다. */
+	bool IsValidAttackTargetRef(const FCombatTargetRef& TargetRef) const;
+
+	/** StateTree Attacking Leaf가 고정 세대 대상과 토큰으로 일반 공격 발사 권한을 부여합니다. */
+	bool GrantNormalAttackAuthority(const FCombatTargetRef& TargetRef, uint64 AuthorityToken);
+
+	/**
+	 * 일반 공격 발사 권한을 회수하고 타이머·대상·Focus를 정리합니다.
+	 * @param ExpectedToken 0이면 무조건 회수하고, 0이 아니면 현재 활성 토큰과 일치할 때만 회수합니다.
+	 */
+	void RevokeNormalAttackAuthority(uint64 ExpectedToken = 0);
+
+	/** 현재 유효한 일반 공격 발사 권한 보유 여부를 반환합니다. */
+	bool HasNormalAttackAuthority() const { return bHasNormalAttackAuthority; }
+
 	/** 현재 월드의 준비된 적이며 피해 허용·최종 2D 사거리 안에 있는지 검사합니다. */
 	bool IsValidAttackTarget(AActor* Target) const;
 	void SetAttackTarget(AActor* NewTarget);
 	void ClearAttackTarget();
-	AActor* GetCurrentTarget() const { return CurrentTarget.Get(); }
+	AActor* GetCurrentTarget() const;
 
 private:
 
+	FCombatTargetRef CurrentTargetRef;
 	TWeakObjectPtr<AActor> CurrentTarget;
+	bool bHasNormalAttackAuthority = false;
+	uint64 NormalAttackAuthorityToken = 0;
+	bool bOwnsGameplayFocus = false;
 
 };

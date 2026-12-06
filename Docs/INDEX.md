@@ -37,6 +37,7 @@ Use this index to locate the canonical English documentation for any BornToEndur
 | [Exhaustive Delegate and Event Index](./Reference/DelegateIndex.md) | Complete reconciled inventory of all **36 active** (+2 commented legacy) project delegates, 4 async `TFunction` callbacks, 2 sync `TFunctionRef` callbacks, and 13 engine/plugin delegate families, linking every project delegate to its canonical 9-field contract. |
 | [Data and Asset Contracts](./Reference/DataAndAssetContracts.md) | `UDataTable` row structs (`DT_Pet`, `DT_StatItem`, `DT_WeaponItem`, `DT_EnemyData`, `DT_EnemySpawnWave`), `CT_WaveDifficulty`, `UPrimaryDataAsset` / `UDataAsset` hierarchy, `AssetManager` `PrimaryAssetType` registrations, `GameplayTags`, and custom collision channels (`ECC_GameTraceChannel1..4`). |
 | [Testing, Debugging, and Validation Coverage](./Reference/TestingAndDebugging.md) | Runtime Automation tests (`Source/BornToEndure/Tests/`), Editor StateTree/FunctionalTest module (`Source/BornToEndurePetAITests/`), non-shipping ImGui debug actors/components, legacy `TestCode/` benchmarks, and static-vs-runtime validation boundaries. |
+| [Development Environment](./Reference/DevelopmentEnvironment.md) | Unreal Engine and development tool versions, agent-specific MCP backends, server endpoints, plugin and Editor settings, verified toolset capabilities, execution limitations, and environment-specific blockers. |
 
 ---
 

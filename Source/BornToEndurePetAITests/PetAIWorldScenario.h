@@ -6,6 +6,7 @@
 
 #include "CoreMinimal.h"
 #include "AI/Pet/PetCommandPolicy.h"
+#include "AI/Pet/PetStateTreeTasks.h"
 #include "Data/PetBaseDataAsset.h"
 #include "Data/PetFireWeaponItemDataAsset.h"
 #include "Engine/DataTable.h"
@@ -28,6 +29,9 @@ enum class EPetAIScenarioStage : uint8
 	VerifyBoundary,
 	VerifyTerrain,
 	VerifyRoam,
+	VerifyTargetRetention,
+	VerifyGuardCombat,
+	VerifyFreeRoamCombat,
 	VerifyDowned,
 	PreparingZeroHP,
 	Cleanup,
@@ -106,6 +110,9 @@ private:
 	FPetAIScenarioResult TickBoundaryScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 	FPetAIScenarioResult TickTerrainScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 	FPetAIScenarioResult TickRoamScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickTargetRetentionScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickGuardCombatScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickFreeRoamCombatScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 
 	FGuid ExecutionId;
 	FName ScenarioId = NAME_None;
@@ -116,6 +123,10 @@ private:
 	TWeakObjectPtr<UPetManagerComponent> Manager;
 	TWeakObjectPtr<APetCompanionCharacter> AlivePet;
 	TWeakObjectPtr<APetCompanionCharacter> ZeroHPPet;
+	TArray<TWeakObjectPtr<AActor>> SpawnedTestActors;
+	float ObservedDamageSnapshot = 0.f;
+	int32 ReturnTransitionCount = 0;
+	EPetAIAction LastObservedAction = EPetAIAction::Idle;
 	TStrongObjectPtr<UPetBaseDataAsset> PilotData;
 	TStrongObjectPtr<UPetBaseDataAsset> ZeroHPData;
 	TStrongObjectPtr<UDataTable> TempWeaponTable;
@@ -167,6 +178,9 @@ public:
 
 	/** 기존 Pilot에 공통 런타임 트리를 연결하고 P04 시험 배치를 저장합니다. */
 	static bool CreateAndSaveP04TestAssets(FString& OutError);
+
+	/** P05 전투·배회 Leaf를 ST_PetCommand에 컴파일·저장하고 L_PetCommands에 P05 시험 액터를 배치합니다. */
+	static bool CreateAndSaveP05TestAssets(FString& OutError);
 };
 
 /**

@@ -96,7 +96,10 @@ public:
 	 */
 	bool FindBoundedRoamPoint(FVector& OutLocation, int32& OutAttemptsUsed) const;
 
-	/** 공통 Runtime 트리의 Leaf에서 복귀 의도를 제한된 주기로 평가합니다. */
+	/** 공통 Runtime 트리의 Leaf에서 복귀·전투·배회 자율 의도를 제한된 주기로 평가합니다. */
+	void EvaluateAutonomousBehavior();
+
+	/** 하위 호환용 진입점으로 EvaluateAutonomousBehavior()에 위임합니다. */
 	void EvaluateReturn();
 
 	/** 자신이 소유한 복귀 키의 요청만 발행하고, 도착 또는 실패를 한 번 처리합니다. */
@@ -104,24 +107,74 @@ public:
 	EStateTreeRunStatus UpdateReturn(const FPetAIExecutionKey& Key, uint64 Generation);
 	void StopReturn(const FPetAIExecutionKey& Key, uint64 Generation);
 
+	/** 일반 공격 접근 이동을 발행·갱신·취소합니다. */
+	bool StartApproach(const FPetAIExecutionKey& Key, uint64 Generation);
+	EStateTreeRunStatus UpdateApproach(const FPetAIExecutionKey& Key, uint64 Generation);
+	void StopApproach(const FPetAIExecutionKey& Key, uint64 Generation);
+
+	/** 고정 세대 대상의 일반 공격 발사 권한을 부여·유지·회수합니다. */
+	bool StartNormalAttack(const FPetAIExecutionKey& Key, uint64 Generation, uint64& OutAuthorityToken);
+	EStateTreeRunStatus UpdateNormalAttack(const FPetAIExecutionKey& Key, uint64 Generation, uint64 AuthorityToken);
+	void StopNormalAttack(const FPetAIExecutionKey& Key, uint64 Generation, uint64 AuthorityToken);
+
+	/** Free 전술 배회 이동을 발행·갱신·취소합니다. */
+	bool StartRoam(const FPetAIExecutionKey& Key, uint64 Generation);
+	EStateTreeRunStatus UpdateRoam(const FPetAIExecutionKey& Key, uint64 Generation);
+	void StopRoam(const FPetAIExecutionKey& Key, uint64 Generation);
+
+	/** 펫 중심 Enemy 객체 채널(ECC_GameTraceChannel3) 적격 후보를 결정적 순서로 탐지합니다. */
+	void DetectCombatCandidates(TArray<FCombatTargetRef>& OutCandidates) const;
+
+	/**
+	 * 지정 대상에 대한 일반 공격 위치(현재 위치 즉시 공격 또는 Nav+LOS 접근 지점)를 탐색합니다.
+	 * @param TargetRef 고정 세대 대상 참조
+	 * @param OutLocation 유효한 공격/접근 위치
+	 * @param bOutAlreadyInAttackPosition 현재 펫 위치에서 즉시 Attacking 진입 가능 여부
+	 * @return 실패 사유(성공 시 None)
+	 */
+	EPetAttackPointFailureReason FindNormalAttackPosition(const FCombatTargetRef& TargetRef,
+		FVector& OutLocation, bool& bOutAlreadyInAttackPosition) const;
+
+	/** 지정 위치에서 대상 적까지 ECC_WorldStatic 시야선(LOS)이 확보되는지 검사합니다. */
+	bool HasLineOfSightToEnemy(const FVector& FromWorldLocation, const AActor& Enemy) const;
+
 	uint64 GetDestinationRevision() const { return DestinationRevision; }
-	FAIRequestID GetActiveReturnMoveId() const { return ReturnMove.GetRequestId(); }
+	FAIRequestID GetActiveReturnMoveId() const { return ActiveMove.GetRequestId(); }
+	FAIRequestID GetActiveMoveId() const { return ActiveMove.GetRequestId(); }
+	const FCombatTargetRef& GetRetainedCombatTarget() const { return RetainedCombatTarget; }
+	const FPetFailedTargetBackoffTable& GetFailedTargetBackoff() const { return FailedTargetBackoff; }
+	int32 GetLastRoamAttemptsUsed() const { return LastRoamAttemptsUsed; }
+	double GetNextRoamRetryAfter() const { return NextRoamRetryAfter; }
 
 private:
 	bool GetReturnAnchor(const APetCompanionCharacter& Pet, FVector& OutAnchor, FVector& OutGoal) const;
-	void CancelReturnMove();
+	bool GetTacticCombatBoundary(const APetCompanionCharacter& Pet, FVector& OutAnchor, float& OutEffectiveRadius, float& OutReturnRadius) const;
+	bool IssueMoveToLocation(const FPetAIExecutionKey& Key, uint64 Generation, const FVector& Destination, float AcceptanceRadius);
+	void CancelActiveMove();
+	void RevokeAllCombatAuthority();
+	void ResetAutonomousRuntimeState();
 
-	FPetMoveRequestTracker ReturnMove;
+	FPetMoveRequestTracker ActiveMove;
 	FVector ReturnGoal = FVector::ZeroVector;
 	FVector ReturnAnchor = FVector::ZeroVector;
+	FVector ApproachGoal = FVector::ZeroVector;
+	FVector RoamGoal = FVector::ZeroVector;
+	FCombatTargetRef RetainedCombatTarget;
+	FPetFailedTargetBackoffTable FailedTargetBackoff;
 	double NextReturnEvaluation = 0.0;
 	double RetryReturnAfter = 0.0;
+	double NextDetectionEvaluation = 0.0;
+	double NextRoamRetryAfter = 0.0;
 	uint64 DestinationRevision = 0;
 	uint64 ReturnTacticRevision = 0;
+	uint64 NextNormalAttackAuthorityToken = 0;
+	uint64 ActiveAttackAuthorityToken = 0;
 	int32 RecallFailures = 0;
+	int32 LastRoamAttemptsUsed = 0;
 	uint64 LastRecallSequence = 0;
 	bool bReturnEnabled = false;
 	bool bOutsideReturnBoundary = false;
+	bool bHasStaggeredDetection = false;
 
 	bool ValidateStateTreeForPet(const UStateTree* Tree, const APetCompanionCharacter* Pet) const;
 	bool EnsureStateTreeComponent();

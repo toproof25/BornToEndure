@@ -79,11 +79,14 @@ Key contract details per DataAsset family:
 
 ---
 
-### Pet return settings
+### Pet return, roam, and combat AI settings
 
-`UPetBaseDataAsset::ReturnSettings` controls StateTree return behavior. Distances are centimeters. Defaults are an arrival radius of **250**, a return-start radius of **800**, and an activity radius of **1,000**. Valid configurations satisfy `0 <= ArrivalRadius < ReturnStartRadius <= ActivityRadius` and supply four finite Player-local formation offsets in fixed-slot order. Default slot offsets in forward/right coordinates are **(+130, −130)**, **(+130, +130)**, **(−130, −130)**, and **(−130, +130)** cm, with zero vertical offset. The recheck and retry intervals default to **0.25 s** and **1 s**, respectively. The runtime uses the arrival and return-start radii for return hysteresis. The activity radius is the outer limit reserved for subsequent purpose-specific movement and combat checks.
+`UPetBaseDataAsset` defines three StateTree tuning structs (all distances in centimeters, intervals in seconds):
+- **`ReturnSettings` (`FPetReturnSettings`):** `ArrivalRadius = 250`, `ReturnStartRadius = 800`, `ActivityRadius = 1000` (`0 <= ArrivalRadius < ReturnStartRadius <= ActivityRadius`), 4 finite Player-local `FollowOffsets` (`(+130, -130)`, `(+130, +130)`, `(-130, -130)`, `(-130, +130)` cm), `RecheckSeconds = 0.25`, `RetrySeconds = 1.0`.
+- **`RoamSettings` (`FPetRoamSettings`):** `RoamSearchRadius = 600`, `MinRoamDistance = 150` (`0 < MinRoamDistance <= RoamSearchRadius`), `MaxRoamAttempts = 8` (`>= 1`), `RoamRetryInterval = 2.0` (`> 0`), `RoamAcceptanceRadius = 60` (`> 0`).
+- **`CombatSettings` (`FPetCombatAISettings`):** `DetectionRadius = 1000` (`> 0`), `DetectionInterval = 0.25` (`> 0`), `FailedTargetRetrySeconds = 1.5` (`> 0`), `MaxAttackPointCandidates = 8` (`>= 1`), `GuardBoundaryTolerance = 40` (`>= 0`).
 
-The P04 asset setup builds `/Game/AI/Pet/ST_PetCommand` using Runtime tasks and connects it to `/Game/Data/Pets/DA_Pet_AI_Pilot`. The separate `/Game/Tests/PetAI/ST_PetTransitionProbe` remains available for Editor transition tests.
+The P05 asset setup (`BornToEndure.PetAI.P05.SetupAssets`) compiles `/Game/AI/Pet/ST_PetCommand` with Runtime leaves (`Returning`, `Approaching`, `Attacking`, `Roaming`, `Idle`) and verifies `/Game/Data/Pets/DA_Pet_AI_Pilot` references `ST_PetCommand` with valid `ReturnSettings`, `RoamSettings`, and `CombatSettings`. The separate `/Game/Tests/PetAI/ST_PetTransitionProbe` remains available for Editor transition tests.
 
 ## 3. GameplayTags Registry
 

@@ -6,6 +6,7 @@
 
 #include "CoreMinimal.h"
 #include "AITypes.h"
+#include "Data/CombatDamageEvent.h"
 #include "GameplayTagContainer.h"
 #include "StateTreeConditionBase.h"
 #include "StateTreeTaskBase.h"
@@ -20,7 +21,83 @@ enum class EPetAIAction : uint8
 	Idle = 0,
 	ProbeA,
 	ProbeB,
-	Returning
+	Returning,
+	Approaching,
+	Attacking,
+	Roaming
+};
+
+/** 일반 공격 지점 탐색의 실패 사유 분류입니다. */
+UENUM(BlueprintType)
+enum class EPetAttackPointFailureReason : uint8
+{
+	None = 0,
+	ProvenOutside,
+	SearchExhausted,
+	NavUnavailable,
+	Unreachable,
+	TargetLost,
+	NoLineOfSight
+};
+
+/** 자율 행동 우선순위 평가 결과입니다. */
+enum class EPetAutonomousChoice : uint8
+{
+	Idle = 0,
+	Return,
+	Combat,
+	FutureInteraction,
+	Roam
+};
+
+/** 자율 행동 우선순위 순수 평가 입력입니다. */
+struct BORNTOENDURE_API FPetAutonomousPriorityInput
+{
+	bool bStop = false;
+	bool bHasDirectOrder = false;
+	bool bNeedsReturn = false;
+	bool bHasCombatCandidate = false;
+	bool bHasFutureInteractionCandidate = false;
+	bool bAllowRoam = false;
+	bool bHasRoamCandidate = false;
+};
+
+/**
+ * 자율 행동 우선순위(Return > Combat > FutureInteraction > Roam > Idle)를 순수 평가합니다.
+ * Stop 또는 직접 명령 활성 시 자율 전투·상호작용·배회를 차단합니다.
+ */
+BORNTOENDURE_API EPetAutonomousChoice EvaluatePetAutonomousPriority(const FPetAutonomousPriorityInput& Input);
+
+/** 실패한 적 대상의 세대별 재탐색 유예 기록입니다. */
+struct BORNTOENDURE_API FPetFailedTargetBackoff
+{
+	TWeakObjectPtr<AActor> TargetActor;
+	uint32 ActivationGeneration = 0;
+	EPetAttackPointFailureReason Reason = EPetAttackPointFailureReason::None;
+	double RetryAfterSeconds = 0.0;
+	FVector RecordedAnchor = FVector::ZeroVector;
+	float RecordedAttackRange = 0.f;
+	FVector RecordedTargetLocation = FVector::ZeroVector;
+};
+
+/** (Actor, ActivationGeneration) 키로 실패 대상의 재시도 유예를 관리합니다. */
+struct BORNTOENDURE_API FPetFailedTargetBackoffTable
+{
+	TArray<FPetFailedTargetBackoff> Entries;
+
+	/** 실패 사유와 재시도 조건 스냅샷을 기록합니다. TargetLost는 기존 항목을 즉시 제거합니다. */
+	void RecordFailure(const FCombatTargetRef& TargetRef, EPetAttackPointFailureReason Reason,
+		double NowSeconds, float RetrySeconds, const FVector& Anchor, float AttackRange, const FVector& TargetLocation);
+
+	/** 동일 세대 대상이 현재 유예 중인지 판정합니다. 조건 변화·세대 변경·만료 시 false를 반환합니다. */
+	bool IsSuppressed(const FCombatTargetRef& TargetRef, double NowSeconds,
+		const FVector& CurrentAnchor, float CurrentAttackRange, const FVector& CurrentTargetLocation,
+		bool bNavAvailable = true) const;
+
+	/** 파괴되었거나 세대가 바뀐 잔여 항목을 정리합니다. */
+	void PruneStaleEntries();
+
+	void Clear() { Entries.Reset(); }
 };
 
 /** 공통 이동 및 접근 요청의 목적 식별자입니다. */
@@ -253,6 +330,7 @@ struct BORNTOENDURE_API FPetSTTask_IdleInstanceData
 
 	FPetAIExecutionKey CommittedKey;
 	uint64 CommittedPossessGeneration = 0;
+	uint64 AuthorityToken = 0;
 	bool bHasCommittedKey = false;
 };
 
@@ -291,6 +369,42 @@ struct BORNTOENDURE_API FPetSTTask_Returning : public FPetSTTask_Idle
 	GENERATED_BODY()
 
 	FPetSTTask_Returning();
+	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, float DeltaTime) const override;
+	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+};
+
+/** 유효 공격 지점으로 접근 이동을 수행하는 Leaf 태스크입니다. */
+USTRUCT(DisplayName = "Pet Approaching", meta = (Category = "Pet|AI"))
+struct BORNTOENDURE_API FPetSTTask_Approaching : public FPetSTTask_Idle
+{
+	GENERATED_BODY()
+
+	FPetSTTask_Approaching();
+	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, float DeltaTime) const override;
+	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+};
+
+/** 고정 세대 대상에 대해 단일 일반 공격 발사 권한을 부여·유지·회수하는 Leaf 태스크입니다. */
+USTRUCT(DisplayName = "Pet Attacking", meta = (Category = "Pet|AI"))
+struct BORNTOENDURE_API FPetSTTask_Attacking : public FPetSTTask_Idle
+{
+	GENERATED_BODY()
+
+	FPetSTTask_Attacking();
+	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, float DeltaTime) const override;
+	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+};
+
+/** Free 전술의 도달 가능 배회 이동을 수행하는 Leaf 태스크입니다. */
+USTRUCT(DisplayName = "Pet Roaming", meta = (Category = "Pet|AI"))
+struct BORNTOENDURE_API FPetSTTask_Roaming : public FPetSTTask_Idle
+{
+	GENERATED_BODY()
+
+	FPetSTTask_Roaming();
 	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
 	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, float DeltaTime) const override;
 	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
