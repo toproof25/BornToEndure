@@ -27,6 +27,7 @@
 #include "Subsystem/ObjectPoolSubsystem.h"
 #include "BehaviorTree/BlackboardComponent.h"
 #include "BrainComponent.h"
+#include "StateTree.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetLifecycleTest, "BornToEndure.Pet.P01.Lifecycle",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -201,9 +202,30 @@ bool FPetLifecycleTest::RunTest(const FString& Parameters)
 
 	APetCompanionCharacter* FinalPet = Manager->SpawnAndAddPet(TEXT("Pet_01"), Data01);
 	TestNotNull(TEXT("실패 이후 재스폰"), FinalPet);
+
+	// P03: 시험 StateTree DA가 저장돼 있으면 단일 StateTree Brain 생성 및 종료 회귀를 함께 확인
+	if (UPetBaseDataAsset* PilotSTData = LoadObject<UPetBaseDataAsset>(nullptr, TEXT("/Game/Data/Pets/DA_Pet_AI_Pilot.DA_Pet_AI_Pilot")))
+	{
+		if (PilotSTData->UsesStateTreeExecutor() && PilotSTData->StateTree.LoadSynchronous())
+		{
+			const int32 RemovedBeforePilot = Removed;
+			APetCompanionCharacter* PilotPet = Manager->SpawnAndAddPet(TEXT("Pet_01"), PilotSTData);
+			if (TestNotNull(TEXT("P03 Pilot ST Pet 생성"), PilotPet))
+			{
+				APetCompanionAIController* PilotAI = Cast<APetCompanionAIController>(PilotPet->GetController());
+				TestNotNull(TEXT("P03 Pilot ST AI"), PilotAI);
+				TestTrue(TEXT("P03 Pilot ST 실행 중"), PilotAI && PilotAI->GetBrainComponent() && PilotAI->GetBrainComponent()->IsRunning());
+				TestNull(TEXT("P03 Pilot ST BB 미사용"), PilotAI ? PilotAI->GetBlackboardComponent() : nullptr);
+				Manager->RemovePet(PilotPet);
+				TestEqual(TEXT("P03 Pilot ST 제거 통지 1회"), Removed, RemovedBeforePilot + 1);
+			}
+		}
+	}
+
+	const int32 RemovedBeforeOwnerDestroy = Removed;
 	OwnerPawn->Destroy();
 	TestEqual(TEXT("Owner 종료 목록 정리"), Manager->GetPetCount(), 0);
-	TestEqual(TEXT("Owner 종료 UI 통지 억제"), Removed, 2);
+	TestEqual(TEXT("Owner 종료 UI 통지 억제"), Removed, RemovedBeforeOwnerDestroy);
 	TestEqual(TEXT("Owner 종료 풀 해제"), Pool->GetPoolUseCount(BulletClass), 0);
 	int32 Total = 0;
 	int32 Active = 0;

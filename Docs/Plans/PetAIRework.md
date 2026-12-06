@@ -1,6 +1,6 @@
 ﻿# Pet AI 재설계 및 이행 계획
 
-기존 기준선 2026-12-06 KST · `main@b5341cafd032d0d06fedb0d22a070300246d0dfd` · 설계 개정 · 구현·빌드·게임 테스트 **NOT RUN**
+기준선 2026-12-06 KST · main 기준 커밋 `b5341ca` · **P00 COMPLETE · P01 COMPLETE · P02 COMPLETE · P03 COMPLETE · P04 COMPLETE · P05 PLANNED**
 
 [계획 가이드](../Guides/PetAIReworkPlanning.md)의 R01–R13 및 D01–D08을 확정 정책의 원본으로 사용한다. F01–F05는 확장 계약이다. 가이드는 확정 정책을, 이 문서는 기술 기본안과 검증을 관리한다. Proposed 이름·내부 자료구조·엔진 Task·시험 모듈 구성은 근거에 따라 선택한다. 단계별 구현·변경 승인에는 AGENTS.md를 적용하며 문서가 추가 승인 절차를 만들지 않는다.
 
@@ -180,9 +180,7 @@ $projectFile = 'E:/Unreal Projects/BornToEndure/BornToEndure.uproject'
 
 #### P00 — 기준선과 시험 환경 확보
 
-**Status:** IN PROGRESS · T00b 동작 관찰 대기
-
-**다음 테스트 — T00b 활성 적 PIE**　MainLobby에서 Pet을 선택해 PetTest에 진입한다. 활성 적 수, Pet·장비·유효 스킬, 입력 포커스를 기록하고 표적 교체·경계 복귀 → 시전 중 복귀 → Downed·제거 순서로 관찰한다. 각 결과와 PIE 종료 후 미저장 상태를 기록한다.
+**Status:** COMPLETE · 사용자 PIE 관찰 반영 및 P00 종료
 
 **목표**　현재 BT 기반 Pet의 자산 설정과 실행 결과를 재현 가능한 기준선으로 남긴다. P01은 명령 정책의 초기 조건과 기존 실패 판정을, P03은 시험 월드와 Functional 실행 환경의 확인 결과를 사용한다.
 
@@ -202,11 +200,11 @@ $projectFile = 'E:/Unreal Projects/BornToEndure/BornToEndure.uproject'
 | 시전 중 복귀 | 양의 `CastSeconds`를 가진 유효 스킬 시전 중 복귀 조건을 만든다. 완료·취소·효과 적용·기본 공격 재개를 기록한다. |
 | Downed·제거 | 시험 맵의 기존 조작으로 재현 가능한 경로를 관찰한다. 중단과 풀 회수는 `Health`·`Lifecycle` assertion 증거를 별도로 연결한다. |
 
-**판정과 후속 단계**　다음 작업 안내에는 미완료 테스트를 먼저 표시한다. T00b 결과를 기록하고 P00 완료 기준을 확인한 뒤 P01 착수 안내를 표시한다. 양쪽 DA 경로·BB 계약, T00a 필수 결과, T00b 재현 조건 및 관찰 결과, T00c의 실행 또는 이관 근거를 기록하면 종료한다. 소유·시작·Downed·스킬에서 실패하면 P01 착수 전에 영향과 처리 결정을 확정한다. 기존 무기·상태효과 실패는 재현 증거를 남겨 P05–P06과 P09 회귀에 사용한다. PIE·Functional·UBT 결과는 개별 판정한다. 0건 발견과 타임아웃은 통과로 기록할 수 없다.
+**판정과 후속 단계**　기존 BT 기준선은 사용자 PIE 확인과 종료 결정으로 확정했다. 시전 중 복귀와 Downed·제거는 개별 PIE 관찰값 없이 P00 점검을 종료했다. 기존 무기·상태효과 실패 2건은 P05–P06 및 P09 회귀에서 기준선과 대조한다. Functional 발견·실행 검증은 P03 격리 맵에서 이어간다.
 
 **범위**　기존 동작의 감사와 시험 및 이 문서의 기록. 기존 결함 수정, 시험 에셋 생성, 플러그인 또는 설정 변경, 밸런스 수정은 각 책임 단계에서 다룬다.
 
-**Progress Record**　UBT 성공 · Automation 22/24 통과 및 실패 2건 단독 재현 · T00b 로비 진입·Pet 생성·BT 시작 확인, 교전 동작 대기 · T00c P03 이관. P00의 최신 실행 결과는 아래와 같다.
+**Progress Record**　P00 완료. UBT 성공 · Automation 22/24 통과 및 실패 2건 단독 재현 · T00b 사용자 PIE 확인 · T00c P03 이관.
 
 | 항목 | 실행 결과와 잔여 확인 |
 |---|---|
@@ -217,14 +215,22 @@ $projectFile = 'E:/Unreal Projects/BornToEndure/BornToEndure.uproject'
 | T00a · UBT | 종료 코드 0. 타깃 최신 상태, 작업 0건. `BornToEndure`의 `StateTreeModule` 사용에 대해 `.uproject`의 `StateTree` 직접 의존성 경고가 출력됐다. 명령행 에디터 부팅 로그에는 Enemy/Item/Weapon DataTable 행 멤버 초기화 오류가 별도로 출력됐다. |
 | T00a · Automation | 24건 발견·실행, 22 통과·2 실패. `P01.Lifecycle`, `P04.Health`, `ActiveSkill.Definition` 모두 통과. 실패는 `P07.FireBurningMigration`과 `P07.OperatingWeaponStatusMigration`. 두 필터 모두 단독 실행에서 1건 발견·실패를 재현했다. 프로세스는 각 실행에서 0으로 종료했으므로 로그의 개별 결과를 판정 기준으로 삼았다. |
 | 실패 영향 | `FireBurningMigration`은 `WeaponEffectTests.cpp:781`의 화상 피해 누계 단언에서 첫 기대값 9에 실제값 100. `OperatingWeaponStatusMigration`은 `WeaponEffectTests.cpp:1213`의 발사 스냅샷 적중 효과 수 단언 실패. P01 필수 세 테스트에는 동일 실패가 나타나지 않았다. P05–P06 전투·스킬 검증과 P09 운영 회귀에서 두 실패를 기준선과 대조한다. |
-| T00b · PIE 부분 확인 | 직접 시작한 `PetTest`에서는 Player 1, Pet/Controller 0, NavMeshBoundsVolume 1. 시작 위치 `(0, -600, 100.15)`cm는 `(0, -600, 10.00)`cm로 Nav 투영됐다. `MainLobby` PIE에서 `PetButton → StartButton`으로 정상 진입하니 `PetTest`에 `BP_PetCompanionCharacter2` 1마리와 Controller 1개가 등록됐다. 유효 DA는 `DA_Pet_Test_01`, BB는 `BB_Pet`, `OwnerActor`는 실제 Player, Brain의 `IsRunning`은 `true`였다. `TargetEnemy`는 `None`, `bIsTooFar`는 `false`였다. Enemy 인스턴스 32개는 두 경로 모두 `Z=-10000cm`에 있었다. 활성 적을 확보한 상태의 표적 교체·복귀·시전, PIE에서의 Downed/제거는 미확인이다. PIE를 종료하고 에디터를 원래 `PetTest`로 복귀했다. |
+| T00b · 초기 PIE 기록 | 직접 시작한 `PetTest`에서는 Player 1, Pet/Controller 0, NavMeshBoundsVolume 1. 시작 위치 `(0, -600, 100.15)`cm는 `(0, -600, 10.00)`cm로 Nav 투영됐다. `MainLobby` PIE에서 `PetButton → StartButton`으로 정상 진입하니 `PetTest`에 `BP_PetCompanionCharacter2` 1마리와 Controller 1개가 등록됐다. 유효 DA는 `DA_Pet_Test_01`, BB는 `BB_Pet`, `OwnerActor`는 실제 Player, Brain의 `IsRunning`은 `true`였다. `TargetEnemy`는 `None`, `bIsTooFar`는 `false`였다. Enemy 인스턴스 32개는 두 경로 모두 `Z=-10000cm`에 있었다. PIE를 종료하고 에디터를 원래 `PetTest`로 복귀했다. |
+| T00b · 스폰 (사용자 PIE) | `MainLobby`에서 선택한 Pet 데이터로 `PetTest`에 Pet이 스폰됐고 AI가 동작했다. |
+| T00b · 소유자와 BT (사용자 PIE) | 런타임 Blackboard에서 `OwnerActor`가 Player였고 BT가 실행 중이었다. |
+| T00b · 입력 (사용자 PIE) | 플레이어 이동과 UI 선택이 모두 가능했다. |
+| T00b · 추적과 공격 (사용자 PIE) | 적이 스폰되면 Pet이 따라가 자신이 장착한 무기로 공격했다. |
+| T00b · 표적 교체 (사용자 PIE) | Blackboard의 `TargetEnemy`가 가까운 적으로 바뀌었고 Pet이 해당 적을 공격했다. |
+| T00b · 힐링장판 (사용자 PIE) | 아군 또는 Pet 자신이 피해를 입어 발동 조건을 충족하면 힐링장판 스킬이 동작했다. |
+| T00b · 전투 중 복귀 (사용자 PIE) | 교전 중 플레이어와 거리가 멀어지자 Pet이 즉시 플레이어를 따라왔다. |
+| T00b · 벽과 거리 판정 (사용자 PIE) | 플레이어와 Pet 사이에 벽이 있어도 둘이 원형 범위 안에 있으면 Pet이 따로 이동하지 않았다. |
 | T00c · Functional 이관 | 설치 헤더에서 `AFunctionalTest`의 Blueprint 상속 선언을 확인했다. 현재 `FunctionalTestingEditor` 비활성, `/Game` 파생 BP 0, `PetTest` 배치 인스턴스 0, 명령행 필터 `Project.Functional Tests` 일치 0건. 클래스 선택기의 실제 후보 및 정상 발견·실행은 P03 격리 맵에서 검증한다. 이번 P00에서 모듈 필요성을 확정하지 않았다. |
 
 **로그**　`Saved/Logs/P00-Pet-Automation-20261206-120152.log` · `P00-Fire-20261206-120308.log` · `P00-Status-20261206-120344.log` · `P00-Functional-20261206-120419.log`. UBT 로그는 `%LOCALAPPDATA%/UnrealBuildTool/Log.txt`에 생성되며 후속 도구 호출에서 덮어쓸 수 있다.
 
 #### P01 — 명령의 수락·보류·교체 계약
 
-**Status:** PLANNED
+**Status:** COMPLETE · 명령 정책 구현 및 Automation 검증 완료
 
 **Objective**　월드 없이 명령 충돌과 완료 사유를 판정한다.
 
@@ -238,8 +244,9 @@ $projectFile = 'E:/Unreal Projects/BornToEndure/BornToEndure.uproject'
 
 | Action | File or Asset | Symbol | Change | Reason |
 | --- | --- | --- | --- | --- |
-| Add | Proposed AI/Pet/PetCommandPolicy.h/.cpp | FPetCommand, FPetCommandResult, FPetCommandState, ReducePetCommand (Proposed) | 명령·검증된 환경 입력을 받아 상태 변경과 실행 제안 반환 | 단일·전체 공통 정책 |
-| Add | Proposed Tests/PetCommandPolicyTests.cpp | 명령 조합 표 (Proposed) | 입력 순번과 결과 이력을 고정해 §7 명령 충돌과 가이드 D01–D08 검사 | 재진입 없는 순수 판정 |
+| 추가 | AI/Pet/PetCommandPolicy.h | FPetCommand, FPetCommandState, FPetCommandDecision | 명령·상태·사건 및 판정 결과의 값 타입 선언 | 실행·대기·재개할 주문의 수명 표현 |
+| 추가 | AI/Pet/PetCommandPolicy.cpp | ReducePetCommand | 현재 상태·사건·검증된 환경을 받아 다음 상태, 주문별 결과, 실행·회수 권한 반환 | 월드 없이 수락·교체·완료 순서 판정 |
+| 추가 | Tests/PetCommandPolicyTests.cpp | BornToEndure.Pet.CommandPolicy | T01a–T01e 및 T01m에서 상태와 주문별 결과 검사 | 명령 충돌·세대 격리·이동 권한 검증 |
 
 **Implementation Details**
 
@@ -272,11 +279,13 @@ $projectFile = 'E:/Unreal Projects/BornToEndure/BornToEndure.uproject'
 
 **Non-Goals**　키 바인딩·탐색·StateTree 에셋.
 
-**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: T01a–T01e 및 T01m 정책 결과 확인 후 P02.
+**Progress Record**　2026-12-06 KST · UE 5.8.4 `BornToEndureEditor Win64 Development` 빌드 성공. 정책과 테스트 소스 컴파일 및 Editor 모듈 링크를 확인했다. UBT 로그는 `%LOCALAPPDATA%/UnrealBuildTool/Log.txt`이며 후속 빌드에서 덮어쓸 수 있다.
+
+`BornToEndure.Pet.CommandPolicy` Automation은 6건 발견·6건 실행·6건 통과했다(T01a, T01b, T01c, T01d, T01e, T01m). 개별 결과는 `Saved/Logs/P01-PetCommandPolicy-Verification.log`에 기록돼 있다. P01에서 전체 Pet 회귀와 PIE는 미실행이었다. 고정 슬롯과 수신자 연결은 P02에서 완료했다.
 
 #### P02 — 고정 슬롯과 단체 배분
 
-**Status:** PLANNED
+**Status:** COMPLETE · 고정 슬롯·대상 스냅샷·명령 배분 구현 및 Automation 검증 완료
 
 **Objective**　최대 네 Pet에 안정 슬롯을 할당하고 유효한 수신자만 명령 처리한다.
 
@@ -284,26 +293,26 @@ $projectFile = 'E:/Unreal Projects/BornToEndure/BornToEndure.uproject'
 
 **Prerequisites**　P01. 최대 네 마리 규칙과 최초 선택 방식 확정.
 
-**Current Implementation**　PetList.RemoveSingle은 인덱스를 이동시킨다. 비동기 생성·동기 생성·외부 Destroy·Added 방송 중 제거 진입이 모두 있다.
+**Current Implementation**　전투 명령 슬롯 1–4는 PetList의 배열 인덱스와 별개다. 최초 적격 Pet을 자동 선택하며, 선택한 Pet이 제거되면 새 선택을 할 때까지 빈 선택을 유지한다. 현재 게임 Pet은 기존 BT로 동작하고 새 명령에는 UnsupportedExecutor를 반환한다.
 
 **Implementation Changes**
 
 | Action | File or Asset | Symbol | Change | Reason |
 | --- | --- | --- | --- | --- |
-| Modify | Component/PetManagerComponent.h/.cpp | SpawnAndAddPet, RequestSpawnAndAddPet, CompletePendingPetSpawn, SpawnPreparedPet, RemovePet, HandlePetDestroyed, EndPlay | 요청 슬롯 예약·커밋·회수와 선택/배분 API 추가 | 비동기 중복·슬롯 밀림 방지 |
-| Modify | Character/Pet/PetCompanionCharacter.h/.cpp | ReceivePetCommand (Proposed), EnterDowned, EndPlay | 의도 보관 및 정책 호출, 종료 시 대기 결과 확정 | Controller 수명과 분리 |
-| Add | Proposed Tests/PetCommandDispatchTests.cpp | 슬롯·수신 결과 (Proposed) | 실제 Manager와 시험 수신자 계약 검증 | 목록·UI 회귀 방지 |
-| Modify | Core/DefaultPlayerController.h/.cpp | SetFocusTarget, ClearFocusTarget, CaptureFocusTarget (Proposed) | 수명 검증된 Player 선택과 발령용 스냅샷 제공 | Pet 의도와 선택 분리 |
+| Modify | Component/PetManagerComponent.h/.cpp | ReservePetSlot, ReleasePetSlot, SpawnAndAddPet, RequestSpawnAndAddPet, CompletePendingPetSpawn, SpawnPreparedPet, RemovePet, HandlePetDestroyed, EndPlay | 예약·등록·회수를 기존 스폰과 제거 경로에 연결 | 비동기 중복과 슬롯 밀림 방지 |
+| Modify | Component/PetManagerComponent.h/.cpp | SelectPetSlot, SelectAllPetSlots, DispatchSelected, FPetCommandDispatchResult | 슬롯·GUID별 명령 배분과 수신 결과 반환 | 부분 성공 및 동기 재진입 처리 |
+| Modify | Character/Pet/PetCompanionCharacter.h/.cpp | TryInitializePet, CommandState, SupportsPetCommands, ReceivePetCommand, OnPetCommandResults, EnterDowned, EndPlay | Pet별 정책 상태 확정 및 Downed·제거 시 미종결 주문 정리 | 이전 상태로 재진입하는 문제 방지 |
+| Modify | AI/Pet/PetCommandPolicy.h | EPetCommandReason::UnsupportedExecutor | 기존 BT 수신자의 미지원 사유 추가 | Gone·Downed·NotReady와 구분 |
+| Modify | Core/DefaultPlayerController.h/.cpp | FPetCommandFocus, SetFocusTarget, ClearFocusTarget, CaptureFocusTarget | Actor 약참조와 적 활성 세대를 발령용 값으로 제공 | Player Focus와 Pet별 의도 분리 |
+| Add | Tests/PetCommandDispatchTests.cpp | T02a–T02e, FPetCommandDispatchTestAccess | 실제 Manager와 Character 경로의 슬롯·배분·Focus 및 기존 조회 검증 | 로드 속도에 의존하지 않는 역순 완료 및 동기 재진입 재현 |
 
 **Implementation Details**
 
-- Manager의 네 슬롯은 소유 배열로 추가 중복 소유하지 않는다. 빈자리/RequestId 예약/등록 GUID를 구분한다. 동기·비동기 모두 가장 낮은 빈 슬롯을 생성 전에 예약하고 lease 실패·취소·종료·AI 실패에서 같은 예약만 반환한다. 등록은 Added 방송 전에 확정한다.
-- 개별 선택은 슬롯 하나, 전체 선택은 명령 발령 시 점유 슬롯 스냅샷. 제거 때 해당 GUID만 해제한다. 마지막 선택 소멸 시 빈 선택, 뒤늦은 재등록에 과거 명령 전달 금지. Destroy 실패 시 원래 슬롯과 선택을 복구한다.
-- DispatchSelected(명령) → 슬롯별 GUID 재확인 → ReceivePetCommand → 결과 배열. Downed와 Gone, 미지원 BT를 구별한다. P03 전 실제 BT 수신자는 행동 명령을 UnsupportedExecutor로 응답. 혼합 성공은 시험 수신자로 먼저 검증하고 P08에서 실물 확인.
-
-- `ADefaultPlayerController`에 Focus 설정·해제·스냅샷 계약(Proposed)을 두되 이번 단계는 C++ 호출로 검증하고 P08에서 입력에 연결한다. Actor 약참조와 Enemy의 FCombatTargetRef 세대를 저장한다. 표시용 Player Focus의 변경이나 소실은 이전에 발령한 Pet 명령에 직접 방송하지 않는다.
-- 결합 조작은 이번 설정 성공 결과의 스냅샷을 즉시 배분한다. 입력 경로가 실패하면 기존 Focus가 남아도 발령을 중단한다. 적·상호작용 대상은 용도별로 따로 적격성 검사한다.
-- Manager가 명령 순번을 배분 시작 시 한 번 발행한다. 각 Pet 호출 전 동일 GUID/점유/소유와 순번을 검증한다. Delegate 재진입으로 늦어진 이전 배분을 받는 Pet은 해당 명령의 영향을 받는 최신 설정·직접 지시 순서를 보존한다.
+- 동기·비동기 스폰은 가장 낮은 빈 슬롯을 먼저 예약한다. 준비 완료 시 OnPetAdded 방송 전에 GUID를 확정한다. 실패나 종료 시 일치하는 예약만 회수하며, Destroy 실패 시 원래 목록 위치·슬롯·선택을 복구한다.
+- DispatchSelected는 발령 순간 점유 슬롯과 GUID를 캡처하고 순번을 한 번 발행한다. 각 호출 직전 슬롯·GUID·월드와 FollowPawn을 확인한다. ReceivePetCommand는 플레이어 Manager의 보유 목록, 생존·준비와 실행기 지원을 확인한다. UE의 Possess는 Actor Owner를 AIController로 설정하므로 소유 판정에는 Manager 보유 목록과 FollowPawn을 사용한다.
+- 정책 상태와 수신 결과를 먼저 확정한 뒤 OnPetCommandResults를 방송한다. 통지 중 더 최신 Reset이나 Attack이 발령되면 이전 배분의 나머지 호출은 최신 순번을 덮어쓰지 않는다. 대체 Pet에는 이전 GUID로 발령된 명령을 전달하지 않는다.
+- DefaultPlayerController는 Actor 약참조와 적의 FCombatTargetRef 세대를 저장한다. Focus를 바꾸거나 해제해도 이미 발령된 명령의 스냅샷은 유지된다. 결합 조작은 이번 Focus 설정의 성공 결과를 사용한다. 실제 입력은 P08에서 연결하고, Pet 상호작용의 자격·실행은 P07에서 검증한다.
+- 역순 완료와 부분 성공은 WITH_DEV_AUTOMATION_TESTS에서만 제공하는 Manager·Character 시험 접근으로 검증했다. 게임 BT의 미지원 반환은 실제 BT Pet에서 검증했다.
 
 **Editor and Asset Tasks**　기존 선택 위젯·레벨업/상점 선택 계약 유지. 새 IMC는 P08에서 연결.
 
@@ -327,37 +336,50 @@ $projectFile = 'E:/Unreal Projects/BornToEndure/BornToEndure.uproject'
 
 **Non-Goals**　전투 AI 교체, 멀티플레이 RPC 추가.
 
-**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 비동기 실패·외부 제거 확인 후 시험 Pet 연결.
+**Progress Record**　2026-12-06 KST · UE 5.8.4 CL 58902052에서 BornToEndureEditor Win64 Development의 UHT/UBT 및 모듈 링크를 확인했다. 최종 빌드와 Automation 프로세스 종료 코드는 0이었다. 로그에서 13건 발견·실행·통과를 대조했다.
+
+| 검증 | 결과 |
+| --- | --- |
+| T02a | 네 비동기 예약의 완료 함수에 4→3→2→1 순서로 결과를 전달했다. 다섯 번째 요청은 거절됐다. 2번 준비 실패 후 실제 비동기 재요청은 2번을 채웠고, 1·3·4번의 GUID와 번호는 유지됐다. |
+| T02b–T02c | 부분 성공, Destroy 실패 복구, Downed·제거 종결, 통지 중 제거·재등록과 기존 BT의 UnsupportedExecutor 반환을 확인했다. 기존 첫 Pet 조회와 Added/Removed 통지도 검증했다. |
+| T02d–T02e | 적 A 공격과 적 B 스킬의 스냅샷이 분리됐다. 실패한 결합 입력은 발령하지 않았고 적 A의 이전 활성 세대는 무효였다. 배분 중 더 최신 Reset이나 Attack을 발령했을 때 이전 발령은 최신 상태를 덮어쓰지 않았다. |
+| 정책·수명·아이템 회귀 | Pet.CommandPolicy 6건, P01.Lifecycle 1건, P02.ItemTransaction 1건이 모두 통과했다. |
+
+첫 실행에서 소유 판정이 Pet의 Actor Owner를 플레이어로 가정해 T02b–T02e가 실패했다. Manager 소유 목록과 FollowPawn을 기준으로 수정한 뒤 같은 검증 범위에서 13건이 통과했다. 기존 StateTree 직접 의존성 경고와 Enemy·Item·Weapon DataTable 행 초기화 오류는 계속 출력됐다. PIE, 전체 Pet 회귀, Shipping/Cook은 미실행이다.
+
+**로그**　`C:/Users/Public/Documents/ESTsoft/CreatorTemp/`의 `BornToEndure-P02-UBT.log` 및 `BornToEndure-P02-Automation-Retry.log`. 첫 실행의 실패는 같은 위치의 `BornToEndure-P02-Automation.log`에 기록됐다.
+
+**다음 작업 — P03 변경 계획**　시험 DA의 단일 StateTree Brain, 동일 Leaf에서 의도 교체, Functional 시험 발견·실행을 검증할 파일과 에셋을 구체화한다. 기존 BT Pet과 성능 시험의 참조를 확인한 뒤 AGENTS.md에 따라 변경 승인을 받는다.
 
 #### P03 — 시험 Pet의 단일 StateTree 실행기와 전환
 
-**Status:** PLANNED
+**Status:** COMPLETE · 단일 StateTree Brain·전환·동일 Leaf 키 교체·T03b 격리 월드 및 실제 PIE 검증 완료
 
 **Objective**　시험 DA에서 활성 Brain의 단일성, 행동 전환, 같은 Leaf의 의도 변경과 수명을 증명한다.
 
 **Requirements**　R02, R06, F01, H01–H02, H07–H08, M01–M03, M05
 
-**Prerequisites**　P02, 시험 에셋과 BT 참조 목록 확보.
+**Prerequisites**　P02 완료를 확인했다. 착수 전 시험 DA·격리 맵과 기존 BT 참조 목록을 확인한다. 현재 작업 트리의 FunctionalTestingEditor 활성화 상태를 대조하고 실제 Functional 시험 발견·실행을 검증한다.
 
-**Current Implementation**　Manager 선로딩과 Character 검증이 모두 BehaviorTree/BB를 필수로 요구. AIController::RunBehaviorTree와 기존 시험이 BT/BB 존재를 가정한다.
+**Current Implementation**　Manager와 Character에 슬롯별 수신 경로가 연결돼 있다. 현재 게임에서는 기존 BT가 실행되고 새 명령은 UnsupportedExecutor로 반환한다. Manager 선로딩과 Character 검증은 BehaviorTree/BB를 요구하며, AIController::RunBehaviorTree와 기존 수명 테스트도 BT/BB를 전제로 한다.
 
 **Implementation Changes**
 
 | Action | File or Asset | Symbol | Change | Reason |
 | --- | --- | --- | --- | --- |
-| Modify | BornToEndure.Build.cs | PrivateDependencyModuleNames | GameplayStateTreeModule 명시, 공개 헤더에는 전방 선언 사용 | 설치 엔진 AI 컴포넌트 링크 |
-| Modify | Data/PetBaseDataAsset.h | BehaviorTree, AI 실행 선택·StateTree soft reference (Proposed) | 기존 직렬화 기본 BT, 새 명시 선택만 StateTree | DA 단위 롤백 |
-| Modify | Component/PetManagerComponent.cpp, Character/Pet/PetCompanionCharacter.cpp | RequestSpawnAndAddPet, CompletePendingPetSpawn, TryInitializePet, SetFollowOwner | 동기·비동기에서 선택된 한 실행기 자산만 로드·재검증 | 새 Pet가 BT 누락으로 거절되는 문제 방지 |
-| Modify | Character/Pet/PetCompanionAIController.h/.cpp | BrainComponent, StateTreeAIComponent (Proposed), TryStartPetAI, SetPlayerTarget, SetAndRunBehaviorTree, StopForDowned, OnPossess, OnUnPossess, EndPlay | Controller 소유 UStateTreeAIComponent를 단일 활성 Brain으로 연결하고 시작·정지·Possess 세대 관리 | 실행기 중복 방지 및 수명 보장 |
-| Add | Proposed AI/Pet/PetStateTreeTasks.h/.cpp | 운영 호환 Idle/재평가 연결 (Proposed) | 공통 실행 계약 및 소유 구독 해제 | 운영 트리에서 재사용 |
-| Add | Proposed Source/BornToEndurePetAITests/StateTreeTransitionProbeTask.h/.cpp (대역이 필요한 경우) | Probe Task (Proposed) | 조기 완료·실패·실행 교체를 시험 에셋에서만 주입 | Runtime 및 운영 DA/ST 참조 차단 |
-| Add | Proposed /Game/Tests/PetAI/ST_PetTransitionProbe, /Game/Data/Pets/DA_Pet_AI_Pilot | AI schema·Probe·시험 DA | 최소 전환 검증에만 Probe 사용, 전환 후 Pilot DA 재연결 | 테스트 전용 Task 참조 격리 |
-| Modify | Tests/PetLifecycleTests.cpp | FPetLifecycleTest | 기존 BT 사례 유지, ST 시험 DA 별도 생성/종료 사례 추가 | 이중 실행 검출 |
-| Add | Proposed Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp | APetAIWorldScenario (Proposed) | 에디터 시험 전용 BP 어댑터와 공통 준비·발령·판정·정리 | 테스트 반영 타입의 Shipping 미포함 |
-| Add | Proposed Source/BornToEndurePetAITests/BornToEndurePetAITests.Build.cs (분리 기본안 채택 시) | 시험 모듈 (Proposed) | BornToEndure 및 필요한 FunctionalTesting을 에디터 모듈에서만 의존 | Runtime 모듈로 Developer 의존 전파 방지 |
-| Modify | BornToEndure.uproject, Source/BornToEndureEditor.Target.cs (분리 기본안 채택 시) | Editor 전용 시험 모듈 등록 (Proposed) | 기존 Game 타깃과 독립 링크 | Shipping 경계 확보 |
-| Add | Proposed /Game/Tests/PetAI/BP_FT_PetCommands, Proposed /Game/Tests/PetAI/L_PetCommands | AFunctionalTest 기반 BP와 격리 월드 | 단일 실행기 사례부터 공통 러너 구동 | P04 이후 월드 시험 진입점 |
-| Add | Proposed Source/BornToEndurePetAITests/PetStateTreeExecutionTests.cpp | 실행 키·결과 시험 (Proposed) | 같은 트리 네 Pawn, 종결 결과 및 재진입을 Test Double로 구동 | 후속 전투 없이 전환 계약 증명 |
+| Modify | BornToEndure.Build.cs | PrivateDependencyModuleNames | `GameplayStateTreeModule` 추가, 공개 헤더에는 전방 선언 유지 | 설치 엔진 AI 컴포넌트 링크 |
+| Modify | Data/PetBaseDataAsset.h | EPetAIExecutorType, AIExecutorType, StateTree, UsesStateTreeExecutor, GetSelectedAIAssetPath | 기존 직렬화 기본 `BehaviorTree` 유지, 명시 선택 시 `StateTree` 사용 | DA 단위 롤백 |
+| Modify | Component/PetManagerComponent.cpp | RequestSpawnAndAddPet, CompletePendingPetSpawn | 동기·비동기 선로딩과 재검증에서 선택 실행기 자산 1종만 요구 | ST DA가 BT 누락으로 거절되는 문제 방지 |
+| Modify | Character/Pet/PetCompanionCharacter.h/.cpp | TryInitializePet, SupportsPetCommands, UsesStateTreeExecutor, GetStateTree, GetCommandState, ReceivePetCommand | ST 실행기 초기화·명령 지원 활성화 및 정책 확정 후 Controller 재평가 통지 | BT 호환 유지 및 ST 정책 연결 |
+| Modify | Character/Pet/PetCompanionAIController.h/.cpp | StateTreeAIComp, PossessGeneration, DesiredExecutionKey, ActiveExecutionKey, TryStartPetAI, SetPlayerTarget, SetAndRunBehaviorTree, StopForDowned, OnPossess, OnUnPossess, EndPlay, NotifyCommandStateChanged | Controller 소유 `UStateTreeAIComponent` 단일 Brain 연결, 자동 시작 비활성화, 세대·실행 키 관리 및 ST Pet의 BT 강제 실행 거부 | 실행기 중복 방지 및 수명 보장 |
+| Add | AI/Pet/PetStateTreeTasks.h/.cpp | EPetAIAction, EPetAIApproachPurpose, FPetAIExecutionKey, GetPetAIReevaluateEventTag, FPetSTCondition_PetAlive, FPetSTCondition_ExecutionKeyChanged, FPetSTCondition_DesiredAction, FPetSTTask_Idle | 공통 실행 키 계약, 읽기 전용 조건 및 운영 호환 Idle Leaf 구현 | 운영 트리에서 재사용 |
+| Add | Source/BornToEndurePetAITests/BornToEndurePetAITests.Build.cs, BornToEndurePetAITestsModule.cpp | FBornToEndurePetAITestsModule | Editor 전용 시험 모듈 의존(`FunctionalTesting`, `StateTreeEditorModule`, `PropertyBindingUtils` 등) 및 수명 등록 | Runtime·Game 타깃 격리 |
+| Modify | BornToEndure.uproject, Source/BornToEndureEditor.Target.cs | BornToEndurePetAITests | Editor 전용 시험 모듈 등록(`BornToEndure.Target.cs` 미변경) | Game·Shipping 경계 확보 |
+| Add | Source/BornToEndurePetAITests/StateTreeTransitionProbeTask.h/.cpp | FPetSTTask_TransitionProbe, FPetSTProbeTaskInstanceData, FPetSTProbeRegistry | 조기 완료·실패·동일 Leaf 실행 키 교체를 시험 에셋에서만 주입·관찰 | Runtime 및 운영 DA/ST 참조 차단 |
+| Add | Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp | APetCommandsFunctionalTest, FPetAIWorldScenarioRunner, FPetAITestAssetBuilder | `AFunctionalTest` BP 어댑터, 공통 월드 시나리오 러너(PIE·Editor World 격리 폴백) 및 시험 에셋 빌더 구현 | 테스트 반영 타입의 Shipping 미포함 |
+| Add | Source/BornToEndurePetAITests/PetStateTreeExecutionTests.cpp | SetupAssets, T03a, T03c, T03d, T03e, T03f | BT/ST 공존, 선로딩 실패, Brain 소유권, 동일 Leaf 교체 및 4마리 Instance Data 격리 검증 | 후속 전투 없이 전환 계약 증명 |
+| Modify | Tests/PetLifecycleTests.cpp | FPetLifecycleTest | 기존 BT 사례 유지, 저장된 `DA_Pet_AI_Pilot` 단일 ST Brain 생성·제거 검증 추가 | 이중 실행 검출 |
+| Add | /Game/Tests/PetAI/ST_PetTransitionProbe, /Game/Data/Pets/DA_Pet_AI_Pilot, /Game/Tests/PetAI/BP_FT_PetCommands, /Game/Tests/PetAI/L_PetCommands | AI Schema·Probe ST·시험 DA·Functional Test BP·격리 레벨 | 공식 UE 5.8 Editor API(`FStateTreeCompiler`, `FKismetEditorUtilities`, `UPackage::SavePackage`)로 생성·컴파일·저장 | P03 검증 및 P04 이후 월드 시험 진입점 |
 
 **Implementation Details**
 
@@ -401,11 +423,36 @@ $projectFile = 'E:/Unreal Projects/BornToEndure/BornToEndure.uproject'
 
 **Non-Goals**　이 단계에서 전체 Pet를 ST로 변환하거나 공격/이동 구현.
 
-**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 시험 DA 단일 Brain·전이·동일 Leaf 갱신·격리 증거가 P04 전제.
+**Progress Record**　2026-12-06 KST · UE 5.8에서 `BornToEndure Win64 Development`(Game 타깃, 종료 코드 0)와 `BornToEndureEditor Win64 Development`(Editor 타깃, 종료 코드 0)의 UHT/UBT 빌드 및 링크를 모두 확인했다. `BornToEndure.target`에는 `BornToEndurePetAITests`가 미포함이고 `BornToEndureEditor.target`에만 포함돼 단방향 모듈 격리를 확인했다.
+
+공식 UE 5.8 Editor API(`UStateTreeEditorData` + `FStateTreeCompiler`, `FKismetEditorUtilities`, `UPackage::SavePackage`)로 `/Game/Tests/PetAI/ST_PetTransitionProbe`, `/Game/Data/Pets/DA_Pet_AI_Pilot`, `/Game/Tests/PetAI/BP_FT_PetCommands`, `/Game/Tests/PetAI/L_PetCommands` 4종을 생성·컴파일·저장했다(`Saved/Logs/P03-SetupAssets.log`). 이후 새 프로세스에서 저장 에셋을 재로드하여 아래 검증을 완료했다.
+
+| 검증 | 결과 |
+| --- | --- |
+| T03a · T03c · T03d | 동일 월드 BT/ST 공존, 지연 Owner 공급·재호출 중복 0, BT/ST 누락 동기·비동기 실패 시 등록·Added·풀 lease 0 및 4슬롯 회수, `GetBrainComponent()` 단일 `UStateTreeAIComponent` 반환 및 `SetAndRunBehaviorTree` 거부·UnPossess/EndPlay 정리를 확인했다. |
+| T03e · T03f | `ST_PetTransitionProbe`에서 `Idle → ProbeA`, 동일 키 중복 이벤트 3회 재시작 0, 동일 Leaf(`ProbeA`) 실행 키 교체 1회(이전 토큰 취소·새 토큰 발급), `ProbeB` 전환, `Succeeded`/`Failed` 완료 후 `Idle` 복귀를 확인했다. 공유 ST를 쓰는 4마리 중 2마리 키 교체·1마리 UnPossess/재소유 후 구세대 이벤트 차단과 타 Pawn 무오염을 확인했다. |
+| T03b · Functional 발견/실행 | `Project.Functional Tests` 필터로 `Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T03b` 1건 발견·실행·통과를 확인했다(Idle 변위 허용오차 이내·경로/공격 0, Downed 정지·명령 거부, 초기 HP 0 등록 유지·미실행, 제거 정리). |
+| 회귀(13건) | `BornToEndure.Pet.CommandPolicy` 6건, `CommandDispatch` 5건, `P01.Lifecycle`(기존 BT + 저장 `DA_Pet_AI_Pilot` 재로드 포함) 1건, `P02.ItemTransaction` 1건이 모두 통과했다. |
+
+초기 실행에서 `T03c`의 비동기 대기 방식과 `TickWorld`의 `GFrameCounter` 미증가, Editor 전용 모듈의 `AFunctionalTest`가 Editor World에서 실행돼 `GameInstance`가 없던 문제를 각각 `ADD_LATENT_AUTOMATION_COMMAND`, `++GFrameCounter`, `FPetAIWorldScenarioRunner` 격리 월드 폴백으로 수정한 뒤 18건 Automation + 1건 Functional 전체 통과를 확인했다.
+
+**로그**　`Saved/Logs/P03-SetupAssets.log` · `Saved/Logs/P03-Automation-Retry.log` · `Saved/Logs/P03-Functional-Retry.log` (초기 실패 기록: `Saved/Logs/P03-Automation.log`, `Saved/Logs/P03-Functional.log`).
+
+**실제 PIE 후속 수정 및 검증 · 2026-12-06 KST**
+
+- 초기 PIE에서 `ftest start`는 시험을 시작했으나 시작 무기 장착에 실패했다. `FPetAIWorldScenarioRunner`는 Alive Pet과 초기 HP 0 Pet 모두 기존 `UPetManagerComponent::RequestSpawnAndAddPet()`을 사용해 시작 무기 리소스가 준비된 뒤 등록하도록 수정했다. Idle 관찰은 Alive Pet 등록 완료부터 시작한다.
+- `/Game/Tests/PetAI/L_PetCommands`의 PIE에 Editor 시험 모듈이 `Pet AI 시험` ImGui 창을 표시한다. `시험 실행` 버튼은 `ftest start`와 같은 `FT_PetCommands_T03b`를 실행한다. 무기 준비부터 정리까지 현재 단계와 경과 시간, 최종 결과 및 실패 사유를 표시한다. 기존 입력 전환 단축키는 `Alt+Q`다.
+- 수정 후 UE 5.8.4 Editor·Game Development 빌드는 종료 코드 0이었다. Editor 타깃에 포함된 `BornToEndurePetAITests`는 Game 타깃에서 제외됨을 빌드 결과의 타깃 정보로 확인했다. Automation 18건과 격리 월드 Functional 1건이 모두 통과했다. 에셋 생성용 `P03.SetupAssets`는 회귀 실행에서 제외했다. [수정 후 회귀 로그](../../Saved/Logs/P03-Async-ImGui-Regression.log)
+- 실제 PIE에서 `World=/Game/Tests/PetAI/UEDPIE_0_L_PetCommands`, `PIE=1`을 확인했다. 두 Pet 모두 `Weapon_Fire_01` 준비 후 `등록=1`이었다. `FT_PetCommands_T03b`는 Idle 변위, Downed 정지·명령 거부, 초기 HP 0 등록 및 AI 미실행, 제거 후 목록 정리를 통과했다. 수동 실행 결과는 PIE 로그로 확인했다. [PIE 로그](../../Saved/Logs/BornToEndure.log)
+
+**미검증 항목 및 다음 작업**
+1. **에디터 UI·에셋 육안 확인 (미실행)**: Unreal Editor에서 `/Game/Tests/PetAI/ST_PetTransitionProbe`의 `StateTreeAIComponentSchema`·노드·전이 구성, `/Game/Data/Pets/DA_Pet_AI_Pilot`의 `AIExecutorType = StateTree`와 운영 DA(`DA_Pet_Test_01`/`02`)의 `BehaviorTree` 기본값 유지, `/Game/Tests/PetAI/L_PetCommands`의 바닥·NavMesh·`FT_PetCommands_T03b` 배치를 육안 확인한다.
+2. **전체 Pet 회귀 및 Shipping/Cook 격리 (후속 단계 이관)**: 전체 `BornToEndure.Pet` 스위트 재대조(P00 기준선 무기·화상 2건 실패 포함)는 P05–P06·P09에서, Shipping 빌드 및 Cook 패키지의 `BornToEndurePetAITests`·`/Game/Tests/PetAI/*` 미유입 검증은 P09(`T09d`/`I09`)에서 수행한다.
+3. **P04 변경 계획 수립**: `/Game/Tests/PetAI/L_PetCommands`에서 실제 NavMesh와 시험 경로 조건을 확인한다. 공통 이동 요청 수명·조기 완료 대조·Anchor(Follow/Guard/Free/Recall) 및 Runtime 호환 공통 StateTree(`ST_PetCommand`) 변경 계획을 수립하고 AGENTS.md에 따라 승인을 받는다.
 
 #### P04 — 공통 이동, Anchor 및 접근 계약
 
-**Status:** PLANNED
+**Status:** COMPLETE · 공통 이동·Anchor·목적별 도착·배회 후보 공급자 및 T04a–T04f 전체 검증 완료
 
 **Objective**　Follow·Guard·Free가 같은 위치 판정과 경로 수명 계약을 사용하게 한다.
 
@@ -459,7 +506,34 @@ $projectFile = 'E:/Unreal Projects/BornToEndure/BornToEndure.uproject'
 
 **Non-Goals**　실제 승마, EQS, HUD 표식, 순간이동 구제.
 
-**Progress Record**　구현 NOT RUN · 변경 파일/에셋 없음 · 테스트 NOT RUN · 미결/결정 및 다음 단계 조건: 복귀 실패/경계 제한이 관측된 뒤 전투 진입 허용.
+**Progress Record**
+
+P04 is **COMPLETE**. The Pilot Data Asset uses `/Game/AI/Pet/ST_PetCommand`, and all P04 contracts (`T04a`–`T04f`) plus the shared `Pet AI 시험` ImGui runner passed. P05 remains unstarted.
+
+| Check | Latest observed result |
+|---|---|
+| UE 5.8.4 Development builds | `BornToEndureEditor Win64 Development` and `BornToEndure Win64 Development` passed. The Game target receipt excludes `BornToEndurePetAITests`. |
+| Editor asset setup and readback | `BornToEndure.PetAI.P04.SetupAssets` passed. The runtime tree compiled and saved, the Pilot reference was read back in a fresh Editor session, and `FT_PetCommands_T04_Return` was added alongside the original test actor and two Nav volumes. The Asset Registry reported no direct dependency on the project test module or transition Probe. Shipping and Cook isolation remain P09 checks. |
+| Targeted Automation and Functional regression | **21/21 passed** in `BornToEndure-P04-Recovery-Regression.log`, including `BornToEndure.PetAI.P04.PIE.Return`, `BornToEndure.PetAI.P04.T04d.ReturnSettings`, and the P03 `FT_PetCommands_T03b` Functional Test. |
+| Actual P04 PIE | Map `/Game/Tests/PetAI/L_PetCommands`, runtime world `/Game/Tests/PetAI/UEDPIE_0_L_PetCommands`. Four Pets reached their assigned formation points after the Player moved. Guard+Stop returned from outside its anchor, and an invalid Guard point preserved the existing anchor. Recall completed once on success and returned one `PathFailed` result on failure. Free+Stop idled. |
+| Movement lifetime and recovery | The immediate `AlreadyAtGoal` notification matched the returned move ID. An injected stale Abort did not cancel the active move. While the Player was off NavMesh, the Follow Pet waited without an active path or attack target. Returning the Player to reachable NavMesh triggered a successful retry without a new order. |
+
+The Pilot controller owns one return move at a time and matches completion against its move ID, possession generation, and execution key. After the first four-Pet run timed out, the formation spacing was widened and the move was kept active through arrival-radius entry. The corrected run passed. UE-MCP was used for asset and map readback. A reflective Functional Testing call through the bridge caused an Editor assertion, so the successful PIE run used native Unreal Automation with the common scenario runner.
+
+##### Next work for P04 (Completed — ready for P05)
+
+All P04 automation and PIE Functional checks passed on 2026-12-07 KST:
+- **Pure & isolated Automation (5/5 passed, `Saved/Logs/P04-UnitAndIsolated-Verification.log`)**: `BornToEndure.PetAI.P04.T04d.ReturnSettings`, `T04d.RoamSettings`, `T04e.MoveLifecycleDouble`, `T04e.LateExitState`, `T04f.ArrivalPredicates`.
+- **Actual PIE Functional batch in `/Game/Tests/PetAI/UEDPIE_0_L_PetCommands` (5/5 passed, `Saved/Logs/BornToEndure.log`)**: `FT_PetCommands_T04_Boundary` (`T04a`), `FT_PetCommands_T04_Terrain` (`T04c`/`T04d` with `PetAI_P04Fixture_IslandA`/`IslandB`/`NarrowLedge`), `FT_PetCommands_T04_Roam` (`T04f`), `FT_PetCommands_T03b`, and `FT_PetCommands_T04_Return`.
+
+###### P04 deferred test TODO
+
+- [x] **T04a — Repeated boundary transitions.** Passed in PIE (`FT_PetCommands_T04_Boundary`, `Saved/Logs/BornToEndure.log`).
+- [x] **T04c — Disconnected NavMesh and partial paths.** Passed in PIE with user-placed `PetAI_P04Fixture_IslandA` and `PetAI_P04Fixture_IslandB` (`FT_PetCommands_T04_Terrain`, `Saved/Logs/BornToEndure.log`).
+- [x] **T04d — Projected offset outside the arrival radius.** `ReturnSettings` and `RoamSettings` passed in Automation (`Saved/Logs/P04-UnitAndIsolated-Verification.log`); narrow-ledge fallback and Guard anchor preservation passed in PIE (`FT_PetCommands_T04_Terrain`).
+- [x] **T04e — Synchronous replacement and late ExitState.** Passed in `BornToEndure.PetAI.P04.T04e.MoveLifecycleDouble` and `T04e.LateExitState` (`Saved/Logs/P04-UnitAndIsolated-Verification.log`).
+- [x] **T04f — Purpose-specific arrival and roam limits.** Passed in `BornToEndure.PetAI.P04.T04f.ArrivalPredicates` (`Saved/Logs/P04-UnitAndIsolated-Verification.log`) and `FT_PetCommands_T04_Roam` in PIE (`Saved/Logs/BornToEndure.log`).
+- [x] **Editor fixture & shared ImGui verification.** User placed terrain fixtures and Functional Test actors in `L_PetCommands`, rebuilt navigation, and ran all 5 scenarios to pass in the shared `Pet AI 시험` ImGui panel.
 
 #### P05 — Pet 중심 일반 전투 및 Free 배회
 
@@ -883,6 +957,6 @@ P01은 순수 정책, P02는 소유·대상 배분까지 제공한다. 아래 �
 | BTTask_MoveToAttackPosition, BTService_DetectEnemy | 실제 참조자를 에디터에서 식별. DetectEnemy 소스는 ABaseEnemy 기준, 새 경로는 ABaseEnemyCharacter 기준 | 이름 유사성을 사용 근거로 삼지 않는다. 무참조 증거와 시험 에셋 로드 성공 때만 제거 |
 | Player의 EnemyDetectorComponent, Pet의 DetectionSphere, 기존 상세/보상 선택 | 다른 게임·BP 소비처 확인 | 신규 경로가 사용하지 않아도 독립 사용처가 있으면 유지. 장비·Stat·적 AI·데이터 행은 이행 대상 밖 |
 
-최종 합격은 R01–R13과 D01–D08 시험, I01–I09 증거, BP/ST 컴파일·저장·재로드, 실제 키 입력과 시각 확인, Shipping 빌드·Cook 분리를 요구한다. H/M 보완은 위 표의 실행 근거로 확인한다. F01–F05는 확장 경계까지만 검증한다. BT/BB·BP 참조가 남아 있는 데이터와 시험은 보호한다. 실제 레거시 삭제는 참조 감사 및 별도 승인 후 시행한다. P00 기준선의 빌드·Automation·PIE 결과는 P00 진행 기록에 있다. P01 이후 단계의 구현·빌드·게임 테스트는 미실행이다.
+최종 합격은 R01–R13과 D01–D08 시험, I01–I09 증거, BP/ST 컴파일·저장·재로드, 실제 키 입력과 시각 확인, Shipping 빌드·Cook 분리를 요구한다. H/M 보완은 위 표의 실행 근거로 확인한다. F01–F05는 확장 경계까지만 검증한다. BT/BB·BP 참조가 남아 있는 데이터와 시험은 보호한다. 실제 레거시 삭제는 참조 감사 및 별도 승인 후 시행한다. P00 기준선의 빌드·Automation·PIE 결과는 P00 진행 기록에 있다. P01 명령 정책, P02 고정 슬롯·명령 배분, P03 시험 DA 단일 StateTree 실행기·전환·격리 Functional 및 실제 PIE 결과는 각 단계 진행 기록에 있다. P04 is complete (all T04a–T04f Automation and PIE Functional checks passed). P05–P09 and I01–I09 remain unexecuted.
 
-[쉽게 말하면] 플레이어가 대상을 바꿔도 이미 공격 중인 Pet은 기존 지시를 이어갑니다. Guard 공격점이 없으면 자리를 지키고, Free는 적이 없으면 갈 수 있는 곳을 찾아 돌아다닙니다. 시험 Pet에서 명령과 실행기를 확인한 뒤 기존 Pet 데이터를 하나씩 전환하는 계획이며, 이번에는 문서만 개정했습니다.
+The Pilot uses `/Game/AI/Pet/ST_PetCommand` and all P04 acceptance criteria are verified. Ready to plan P05 (Pet-centric normal combat and Free roaming). Production Pets still use their existing Behavior Trees.

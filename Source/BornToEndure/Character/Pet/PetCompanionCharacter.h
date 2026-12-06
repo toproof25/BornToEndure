@@ -1,6 +1,6 @@
 ﻿/**
  * @file PetCompanionCharacter.h
- * @brief 플레이어를 따라 전투하는 Pet 캐릭터의 동작과 데이터 초기화 계약을 정의합니다.
+ * @brief Pet의 데이터 초기화, 생존 상태와 개별 명령 의도를 관리합니다.
  */
 #pragma once
 
@@ -9,6 +9,7 @@
 #include "BehaviorTree/BehaviorTree.h"
 #include "Stat/PetStatTypes.h"
 #include "Data/DataTableRow/ItemDataRow.h"
+#include "AI/Pet/PetCommandPolicy.h"
 
 #include "PetCompanionCharacter.generated.h"
 
@@ -19,6 +20,7 @@ class UPetCombatComponent;
 class UPetStatComponent;
 class UPetItemComponent;
 class UPetBaseDataAsset;
+class UStateTree;
 struct FCombatDamageContext;
 
 
@@ -39,6 +41,7 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual bool SupportsPetCommands() const;
 
 public:
 
@@ -81,6 +84,13 @@ public:
 	FOnPetHealthChanged OnPetHealthChanged;
 	FOnPetLifeStateChanged OnPetLifeStateChanged;
 
+	/** 배분된 명령 한 건을 판정하고 해당 순번의 수신 결과를 반환합니다. */
+	FPetCommandResult ReceivePetCommand(const FPetCommand& Command);
+
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnPetCommandResults, const TArray<FPetCommandResult>&);
+	/** 정책 상태에 반영된 수신 및 종결 결과를 동기로 통지합니다. */
+	FOnPetCommandResults OnPetCommandResults;
+
 	FGuid GetPetInstanceId() const { return PetInstanceId; }
 
 private:
@@ -91,6 +101,12 @@ private:
 	FGuid StatusMoveSpeedSourceId;
 
 	FGuid PetInstanceId;
+	FPetCommandState CommandState;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FPetCommandDispatchTestAccess;
+	bool bSupportsPetCommandsForTest = false;
+#endif
 	TWeakObjectPtr<APawn> FollowPawn;
 	bool bPetReady = false;
 	bool bInitializing = false;
@@ -146,6 +162,13 @@ public:
 	UPetItemComponent* GetItemComponent() const { return PetItemComp; }
 	UPetCombatComponent* GetCombatComponent() const { return PetCombatComp; }
 	UBehaviorTree* GetBehaviorTree() const;
+	UStateTree* GetStateTree() const;
+	bool UsesStateTreeExecutor() const;
+	const FPetCommandState& GetCommandState() const { return CommandState; }
+	const UPetBaseDataAsset* GetPetBaseData() const { return PetBaseData.Get(); }
+
+	/** 현재 Recall 실행과 일치하는 이동 결과만 원래 주문에 종결로 반영합니다. */
+	void FinishRecall(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration, bool bArrived);
 
 
 	//FText GetPetName() const { return PetBaseData ? PetBaseData->GetPetName() : FText::FromName(NAME_None); }

@@ -1,6 +1,6 @@
 ﻿/**
  * @file PetManagerComponent.h
- * @brief 플레이어가 소유한 Pet들을 관리하는 컴포넌트 헤더
+ * @brief 플레이어의 Pet 소유 목록, 스폰 수명과 고정 명령 슬롯을 관리합니다.
  * @author toproof (kmnlmn123@gmail.com)
  * @date 2026-04-20
  * @details 
@@ -13,6 +13,7 @@
 #include "Components/ActorComponent.h"
 #include "Delegates/Delegate.h"
 #include "Data/DataTableRow/ItemDataRow.h"
+#include "AI/Pet/PetCommandPolicy.h"
 #include "PetManagerComponent.generated.h"
 
 class APetCompanionCharacter;
@@ -23,6 +24,12 @@ class FWeaponEffectAssetPreloader;
 struct FStreamableHandle;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogPetManager, Log, All);
+
+struct FPetCommandDispatchResult
+{
+	int32 SlotNumber = 0;
+	FPetCommandResult Result{};
+};
 
 /**
  * @brief 플레이어가 소유한 Pet들을 관리하는 컴포넌트
@@ -49,14 +56,14 @@ public:
     /**
      * @brief Pet을 관리 목록에 추가한 후 레벨에 스폰하는 함수
      * @param PetDataAsset DataTableRow의 PetBaseDataAsset을 전달하면 해당 Pet을 스폰하고 관리 목록에 추가
-     * @return 스폰 및 등록에 성공한 Pet의 포인터입니다. 클래스, 데이터 또는 스폰에 문제가 있으면 nullptr입니다.
+     * @return 등록에 성공한 Pet입니다. 빈 슬롯이 없거나 준비에 실패하면 nullptr입니다.
      * @details
 	 * - Pet을 성공적으로 스폰한 후 FOnPetAdded Delegate를 호출
      */
 	UFUNCTION(BlueprintCallable, Category = "Pet")
 	APetCompanionCharacter* SpawnAndAddPet(FName RowName, TSoftObjectPtr<UPetBaseDataAsset> PetDataAsset = nullptr);
 
-	/** 준비 완료 후 현재 Owner에 Pet을 등록합니다. 무효 GUID는 요청 거부입니다. */
+	/** 슬롯을 예약하고 준비 완료 후 현재 Owner에 Pet을 등록합니다. 무효 GUID는 요청 거부입니다. */
 	FGuid RequestSpawnAndAddPet(FName RowName, TSoftObjectPtr<UPetBaseDataAsset> PetData,
 		TFunction<void(FGuid, APetCompanionCharacter*)> OnComplete);
 
@@ -68,6 +75,18 @@ public:
      */
     UFUNCTION(BlueprintCallable, Category = "Pet")
     void RemovePet(APetCompanionCharacter* PetToRemove);
+
+	/** 1–4 번호로 등록된 명령 슬롯을 선택합니다. 비어 있는 슬롯은 선택을 해제합니다. */
+	bool SelectPetSlot(int32 SlotNumber);
+
+	/** 현재 편성의 전체 선택 모드로 들어갑니다. 발령할 때 수신자를 캡처합니다. */
+	void SelectAllPetSlots();
+
+	/** 등록된 Pet의 고정 슬롯(1~4)을 반환합니다. 일치하지 않으면 0입니다. */
+	int32 FindPetSlot(const FGuid& PetId) const;
+
+	/** 명령의 대상은 유지하며 순번과 수신자 GUID를 확정합니다. 캡처한 슬롯별 결과를 반환합니다. */
+	TArray<FPetCommandDispatchResult> DispatchSelected(const FPetCommand& CommandTemplate);
 
     /**
      * @brief 아이템을 선택한 Pet에게 전달하는 함수
@@ -137,10 +156,32 @@ public:
     float SpawnOffsetDistance = 120.f;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FPetCommandDispatchTestAccess;
+#endif
+
 	bool bEndingPlay = false;
+
+	static constexpr int32 MaxPetSlots = 4;
+
+	struct FPetSlot
+	{
+		FGuid RequestId;
+		FGuid PetId;
+	};
+
+	FPetSlot PetSlots[MaxPetSlots]{};
+	int32 SelectedSlot = 0;
+	bool bSelectAll = false;
+	bool bInitialSelectionMade = false;
+	uint64 LastOrderSequence = 0;
+
+	int32 ReservePetSlot(const FGuid& RequestId);
+	void ReleasePetSlot(int32 SlotNumber, const FGuid& RequestId);
 
 	struct FPendingPetSpawn
 	{
+		int32 SlotNumber = 0;
 		FName RowName = NAME_None;
 		FName WeaponRow = NAME_None;
 		TSoftObjectPtr<UPetBaseDataAsset> Data;
@@ -155,7 +196,7 @@ private:
 	TMap<FGuid, FPendingPetSpawn> PendingPetSpawns;
 	void CompletePendingPetSpawn(FGuid RequestId, TSharedPtr<const FWeaponEffectAssetLease> Lease);
 	APetCompanionCharacter* SpawnPreparedPet(FName RowName, UPetBaseDataAsset* PetData,
-		TSharedPtr<const FWeaponEffectAssetLease> Lease);
+		TSharedPtr<const FWeaponEffectAssetLease> Lease, int32 SlotNumber, const FGuid& RequestId);
 
 	UFUNCTION()
 	void HandlePetDestroyed(AActor* DestroyedActor);

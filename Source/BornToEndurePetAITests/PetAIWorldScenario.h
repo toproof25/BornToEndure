@@ -1,0 +1,210 @@
+﻿/**
+ * @file PetAIWorldScenario.h
+ * @brief 에디터 시험 전용 FunctionalTest BP 어댑터, 공통 월드 시나리오 러너 및 시험 에셋 빌더를 정의합니다.
+ */
+#pragma once
+
+#include "CoreMinimal.h"
+#include "AI/Pet/PetCommandPolicy.h"
+#include "Data/PetBaseDataAsset.h"
+#include "Data/PetFireWeaponItemDataAsset.h"
+#include "Engine/DataTable.h"
+#include "FunctionalTest.h"
+#include "UObject/StrongObjectPtr.h"
+#include "PetAIWorldScenario.generated.h"
+
+class APawn;
+class APetCompanionCharacter;
+class APetCompanionAIController;
+class UPetManagerComponent;
+class UStateTree;
+
+enum class EPetAIScenarioStage : uint8
+{
+	Waiting,
+	PreparingPilot,
+	ObserveIdle,
+	VerifyReturn,
+	VerifyBoundary,
+	VerifyTerrain,
+	VerifyRoam,
+	VerifyDowned,
+	PreparingZeroHP,
+	Cleanup,
+	Passed,
+	Failed,
+	TimedOut,
+	Aborted,
+	Skipped
+};
+
+/** Functional Test의 한 실행에 대한 읽기 전용 UI 표시 데이터입니다. 시간 단위는 초입니다. */
+struct FPetAIScenarioStatus
+{
+	EPetAIScenarioStage Stage = EPetAIScenarioStage::Waiting;
+	FGuid ExecutionId;
+	float ElapsedSeconds = 0.f;
+	float TimeoutSeconds = 10.f;
+	FString Summary;
+	FString LiveDetail;
+	bool bCleanupSucceeded = true;
+};
+
+/** 공통 월드 시나리오의 실행 결과 요약입니다. */
+struct BORNTOENDUREPETAITESTS_API FPetAIScenarioResult
+{
+	bool bFinished = false;
+	bool bPassed = false;
+	bool bSkipped = false;
+	bool bTimedOut = false;
+	bool bAborted = false;
+	bool bCleanupSucceeded = true;
+	FString Summary;
+};
+
+/**
+ * 격리 월드·FunctionalTest·후속 ImGui 진입점이 공유하는 Pet AI 시나리오 실행기입니다.
+ * 중복 실행 ID를 거부하고 완료·실패·Timeout·월드 종료에서 생성한 액터와 핸들을 정리합니다.
+ */
+class BORNTOENDUREPETAITESTS_API FPetAIWorldScenarioRunner
+{
+public:
+	~FPetAIWorldScenarioRunner();
+
+	/** 새 시나리오 실행을 준비하고 시작합니다. 이미 실행 중이면 거부합니다. */
+	bool StartScenario(UWorld* InWorld, FName InScenarioId, UPetBaseDataAsset* InPilotData,
+		float InTimeoutSeconds, const FVector& InAnchorLocation, FString& OutError);
+
+	/** 매 프레임 조건·경과 시간·Timeout을 평가하고 완료 여부를 반환합니다. */
+	FPetAIScenarioResult TickScenario(float DeltaSeconds);
+
+	/** 실행 중인 시나리오를 안전하게 중단하고 자원을 회수합니다. */
+	FPetAIScenarioResult AbortScenario(const FString& Reason);
+
+	/** 생성한 액터와 참조를 모두 회수하고 정리 성공 여부를 반환합니다. */
+	bool Cleanup();
+
+	/** 실행 상태만 대기(Not Run)로 초기화합니다. */
+	void ResetStatus();
+
+	bool IsRunning() const { return bRunning; }
+	FGuid GetExecutionId() const { return ExecutionId; }
+	FPetAIScenarioStatus GetStatus() const;
+
+private:
+	struct FSpawnCompletion
+	{
+		FGuid ExecutionId;
+		FGuid RequestId;
+		TWeakObjectPtr<APetCompanionCharacter> Pet;
+	};
+
+	bool PrepareWeaponFixture(UWorld& InWorld, UPetBaseDataAsset& InPilotData, FString& OutError);
+	bool RequestPetSpawn(UPetManagerComponent& ActiveManager, UPetBaseDataAsset& Data);
+	FPetAIScenarioResult FailAndCleanup(const FString& Reason, EPetAIScenarioStage TerminalStage = EPetAIScenarioStage::Failed);
+	FPetAIScenarioResult TickReturnScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickBoundaryScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickTerrainScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickRoamScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+
+	FGuid ExecutionId;
+	FName ScenarioId = NAME_None;
+	TWeakObjectPtr<UWorld> World;
+	UGameInstance* OwnedGameInstance = nullptr;
+	UWorld* OwnedWorld = nullptr;
+	TWeakObjectPtr<APawn> OwnerPawn;
+	TWeakObjectPtr<UPetManagerComponent> Manager;
+	TWeakObjectPtr<APetCompanionCharacter> AlivePet;
+	TWeakObjectPtr<APetCompanionCharacter> ZeroHPPet;
+	TStrongObjectPtr<UPetBaseDataAsset> PilotData;
+	TStrongObjectPtr<UPetBaseDataAsset> ZeroHPData;
+	TStrongObjectPtr<UDataTable> TempWeaponTable;
+	TStrongObjectPtr<UPetFireWeaponItemDataAsset> TempWeaponFixture;
+
+	FVector InitialAliveLocation = FVector::ZeroVector;
+	TSharedPtr<FSpawnCompletion> PendingSpawn;
+	FGuid SpawnRequestId;
+	EPetAIScenarioStage Stage = EPetAIScenarioStage::Waiting;
+	FString Summary;
+	FString LiveDetail;
+	float ElapsedSeconds = 0.f;
+	float IdleStartSeconds = 0.f;
+	int32 ReturnCheck = 0;
+	int32 ScenarioStep = 0;
+	TSet<FGuid> ObservedReturningPets;
+	TMap<FGuid, uint64> BaselineRevisions;
+	float StepObservedAt = 0.f;
+	float FreeStopObservedAt = 0.f;
+	FVector FreeStopLocation = FVector::ZeroVector;
+	FVector FixtureIslandALocation = FVector::ZeroVector;
+	FVector FixtureIslandBLocation = FVector::ZeroVector;
+	FVector FixtureNarrowLedgeLocation = FVector::ZeroVector;
+	uint32 ImmediateMoveId = 0;
+	bool bInjectedStaleMove = false;
+	bool bShiftedFollowAnchor = false;
+	bool bObservedGuardReturn = false;
+	bool bObservedRecoveredReturn = false;
+	bool bObservedInFlightInsideArrival = false;
+	bool bLastCleanupSucceeded = true;
+	FDelegateHandle RecallResultHandle;
+	uint64 RecallOrderSequence = 0;
+	TArray<FPetCommandResult> RecallResults;
+	float TimeoutSeconds = 10.f;
+	bool bRunning = false;
+};
+
+/**
+ * P03 시험 StateTree, Pilot DA, Functional Test BP 및 격리 레벨을 공식 UE5.8 에디터 API로 생성·컴파일·저장합니다.
+ */
+class BORNTOENDUREPETAITESTS_API FPetAITestAssetBuilder
+{
+public:
+	/** 메모리 내 컴파일된 ST_PetTransitionProbe 구조를 생성합니다. */
+	static UStateTree* BuildCompiledTransitionProbeStateTree(UObject* Outer, FName AssetName, FString& OutError);
+
+	/** P03 시험 에셋 4종(/Game/Tests/PetAI/*, /Game/Data/Pets/DA_Pet_AI_Pilot)을 생성·컴파일·저장합니다. */
+	static bool CreateAndSaveP03TestAssets(FString& OutError);
+
+	/** 기존 Pilot에 공통 런타임 트리를 연결하고 P04 시험 배치를 저장합니다. */
+	static bool CreateAndSaveP04TestAssets(FString& OutError);
+};
+
+/**
+ * L_PetCommands 레벨에 배치되어 공통 월드 시나리오 러너를 구동하는 FunctionalTest 어댑터입니다.
+ */
+UCLASS(Blueprintable)
+class BORNTOENDUREPETAITESTS_API APetCommandsFunctionalTest : public AFunctionalTest
+{
+	GENERATED_BODY()
+
+public:
+	APetCommandsFunctionalTest(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
+
+	/** 실행할 시나리오 식별자입니다. 기본값은 P03 T03b(Idle·Downed)입니다. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PetAI|Test")
+	FName ScenarioId = TEXT("T03b_IdleDowned");
+
+	/** 시험에 사용할 StateTree Pilot DA 경로입니다. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PetAI|Test")
+	TSoftObjectPtr<UPetBaseDataAsset> PilotPetDataAsset;
+
+	/** 현재 실행 단계와 마지막 결과를 반환합니다. 새 시험이 시작되면 이전 결과를 교체합니다. */
+	FPetAIScenarioStatus GetScenarioStatus() const;
+
+	/** ImGui 등 외부 제어에서 실행 중인 시나리오를 안전하게 중단합니다. */
+	void RequestAbort(const FString& Reason);
+
+	/** 실행 대기 상태로 초기화합니다(외부 진단 기록은 유지). */
+	void ResetRunnerState();
+
+protected:
+	virtual void StartTest() override;
+	virtual void FinishTest(EFunctionalTestResult TestResult, const FString& Message) override;
+	virtual void Tick(float DeltaSeconds) override;
+	virtual void CleanUp() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+private:
+	FPetAIWorldScenarioRunner Runner;
+	FString LastFailure;
+};

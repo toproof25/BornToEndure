@@ -1,16 +1,21 @@
 ﻿/**
  * @file PetCompanionAIController.h
- * @brief Pet의 준비 상태와 Blackboard를 검증하여 행동 트리 수명을 관리합니다.
+ * @brief Pet의 준비 상태와 실행기(BT/StateTree) 단일 Brain 수명 및 실행 키를 관리합니다.
  */
 
 #pragma once
 
 #include "CoreMinimal.h"
 #include "AIController.h"
+#include "GameplayTagContainer.h"
+#include "AI/Pet/PetStateTreeTasks.h"
 #include "PetCompanionAIController.generated.h"
 
 class APawn;
+class APetCompanionCharacter;
 class UBehaviorTree;
+class UStateTree;
+class UStateTreeAIComponent;
 
 UCLASS()
 class BORNTOENDURE_API APetCompanionAIController : public AAIController
@@ -24,8 +29,11 @@ public:
 protected:
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void OnMoveCompleted(FAIRequestID RequestID, const FPathFollowingResult& Result) override;
+
 public:
-	/** Downed 상태에서 이동 요청·Focus·행동 트리를 중단합니다. */
+	/** Downed 상태에서 이동 요청·Focus·활성 Brain(BT/ST)을 중단합니다. */
 	void StopForDowned();
 
 	/**
@@ -37,21 +45,107 @@ public:
 	/**
 	 * @brief Behavior Tree Asset을 설정 함수
 	 * @param NewBehaviorTree 설정할 Behavior Tree Asset
+	 * @note StateTree 실행기를 사용하는 Pet에서는 BT 동시 실행을 방지하기 위해 거부합니다.
 	 */
 	void SetAndRunBehaviorTree(UBehaviorTree* NewBehaviorTree);
 
-
 	/**
-	 * 준비된 Pet의 BT 실행을 보장합니다. 초기 HP 0인 Pet은 등록을 유지하도록 true를 반환하고 AI를 정지합니다.
+	 * 준비된 Pet의 선택된 AI 실행기(BT 또는 StateTree) 시작을 보장합니다.
+	 * 초기 HP 0인 준비된 Pet은 등록을 유지하도록 true를 반환하고 AI를 정지합니다.
 	 */
 	bool TryStartPetAI();
 
+	/** 정책 상태 변경을 반영하여 목표 실행 키를 갱신하고 필요 시 StateTree 재평가를 요청합니다. */
+	void NotifyCommandStateChanged();
+
+	/**
+	 * 목표 실행 키를 설정하고 StateTree 재평가 이벤트를 발송합니다.
+	 * @param NewKey 다음 실행 의도를 식별하는 실행 키
+	 * @param ExpectedPossessGeneration 0이 아니면 현재 소유 세대와 일치할 때만 적용합니다.
+	 * @return 목표 키가 유효하게 반영되었는지 여부
+	 */
+	bool SetDesiredExecutionKey(const FPetAIExecutionKey& NewKey, uint64 ExpectedPossessGeneration = 0);
+
+	/**
+	 * 실행 중인 StateTree에 재평가 이벤트를 전달합니다.
+	 * @param EventTag 전달할 StateTree 이벤트 태그
+	 * @param ExpectedPossessGeneration 0이 아니면 현재 소유 세대와 일치할 때만 전달합니다.
+	 * @return 이벤트가 실제 실행 중인 StateTree로 전달되었는지 여부
+	 */
+	bool RequestStateTreeReevaluation(FGameplayTag EventTag, uint64 ExpectedPossessGeneration = 0);
+
+	uint64 GetPossessGeneration() const { return PossessGeneration; }
+	const FPetAIExecutionKey& GetDesiredExecutionKey() const { return DesiredExecutionKey; }
+	const FPetAIExecutionKey& GetActiveExecutionKey() const { return ActiveExecutionKey; }
+	UStateTreeAIComponent* GetStateTreeAIComponent() const { return StateTreeAIComp.Get(); }
+
+	/** Leaf 진입 시 소유 세대를 확인한 뒤 활성 실행 키를 확정합니다. */
+	bool CommitActiveExecutionKey(const FPetAIExecutionKey& Key, uint64 ExpectedPossessGeneration);
+
+	/** Leaf 종료 시 자신이 확정했던 키와 소유 세대가 일치할 때만 활성 실행 키를 해제합니다. */
+	void ClearActiveExecutionKey(const FPetAIExecutionKey& Key, uint64 ExpectedPossessGeneration);
+
+	/** 현재 Pet Nav agent로 투영하며 부분 경로를 제외한 도달점을 반환합니다. */
+	bool ResolveReachablePoint(const FVector& Candidate, FVector& OutLocation) const;
+
+	/**
+	 * 현재 Pet 위치에서 설정된 탐색 반경·최소 이동 거리·질의 상한 내의 배회 후보를 탐색합니다.
+	 * @param OutLocation 완전 경로가 확인된 배회 후보 위치
+	 * @param OutAttemptsUsed 실제 수행한 Nav 질의 횟수(최대 MaxRoamAttempts)
+	 * @return 유효한 도달 가능 후보 발견 여부
+	 */
+	bool FindBoundedRoamPoint(FVector& OutLocation, int32& OutAttemptsUsed) const;
+
+	/** 공통 Runtime 트리의 Leaf에서 복귀 의도를 제한된 주기로 평가합니다. */
+	void EvaluateReturn();
+
+	/** 자신이 소유한 복귀 키의 요청만 발행하고, 도착 또는 실패를 한 번 처리합니다. */
+	bool StartReturn(const FPetAIExecutionKey& Key, uint64 Generation);
+	EStateTreeRunStatus UpdateReturn(const FPetAIExecutionKey& Key, uint64 Generation);
+	void StopReturn(const FPetAIExecutionKey& Key, uint64 Generation);
+
+	uint64 GetDestinationRevision() const { return DestinationRevision; }
+	FAIRequestID GetActiveReturnMoveId() const { return ReturnMove.GetRequestId(); }
+
 private:
+	bool GetReturnAnchor(const APetCompanionCharacter& Pet, FVector& OutAnchor, FVector& OutGoal) const;
+	void CancelReturnMove();
+
+	FPetMoveRequestTracker ReturnMove;
+	FVector ReturnGoal = FVector::ZeroVector;
+	FVector ReturnAnchor = FVector::ZeroVector;
+	double NextReturnEvaluation = 0.0;
+	double RetryReturnAfter = 0.0;
+	uint64 DestinationRevision = 0;
+	uint64 ReturnTacticRevision = 0;
+	int32 RecallFailures = 0;
+	uint64 LastRecallSequence = 0;
+	bool bReturnEnabled = false;
+	bool bOutsideReturnBoundary = false;
+
+	bool ValidateStateTreeForPet(const UStateTree* Tree, const APetCompanionCharacter* Pet) const;
+	bool EnsureStateTreeComponent();
+	void StopActiveBrain(const FString& Reason);
+	void ResetStartedState();
+	FPetAIExecutionKey BuildDesiredExecutionKeyFromCharacter(const APetCompanionCharacter& Pet) const;
+
 	TWeakObjectPtr<APawn> StartedPawn;
+
+	uint64 PossessGeneration = 0;
+	uint64 StartedPossessGeneration = 0;
+
+	FPetAIExecutionKey DesiredExecutionKey;
+	FPetAIExecutionKey ActiveExecutionKey;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UBehaviorTree> StartedTree;
-	
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStateTree> StartedStateTree;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStateTreeAIComponent> StateTreeAIComp;
+
 	/**
 	 * @brief AI 행동 트리 Behavior Tree Asset
 	 * @note 현재는 DataAsset에서 설정하고, PetCompanionCharacter에서 직접 설정하게 됨

@@ -1,8 +1,9 @@
 ﻿/**
  * @file PetManagerComponent.cpp
- * @brief 플레이어의 Pet 스폰과 소유 목록 및 Pet 아이템 전달을 관리합니다.
+ * @brief Pet 스폰과 소유 목록을 관리하고 고정 슬롯으로 명령을 배분합니다.
  */
 #include "Component/PetManagerComponent.h"
+#include "Algo/AnyOf.h"
 #include "Combat/WeaponEffectAssetPreloader.h"
 #include "Data/DataTableRow/WeaponItemDataRow.h"
 #include "Engine/StreamableManager.h"
@@ -17,7 +18,10 @@
 #include "Data/DataTableRow/StatItemDataRow.h"
 #include "Data/DataTableRow/PetDataRow.h"
 
+#include "BehaviorTree/BehaviorTree.h"
+#include "BehaviorTree/BlackboardData.h"
 #include "Data/PetBaseDataAsset.h"
+#include "StateTree.h"
 #include "Subsystem/ItemPoolSubsystem.h"
 
 DEFINE_LOG_CATEGORY(LogPetManager);
@@ -34,6 +38,29 @@ void UPetManagerComponent::BeginPlay()
 
 }
 
+int32 UPetManagerComponent::ReservePetSlot(const FGuid& RequestId)
+{
+	for (int32 Index = 0; Index < MaxPetSlots; ++Index)
+	{
+		FPetSlot& Slot = PetSlots[Index];
+		if (!Slot.RequestId.IsValid() && !Slot.PetId.IsValid())
+		{
+			Slot.RequestId = RequestId;
+			return Index + 1;
+		}
+	}
+
+	return 0;
+}
+
+void UPetManagerComponent::ReleasePetSlot(int32 SlotNumber, const FGuid& RequestId)
+{
+	if (SlotNumber >= 1 && SlotNumber <= MaxPetSlots && PetSlots[SlotNumber - 1].RequestId == RequestId)
+	{
+		PetSlots[SlotNumber - 1].RequestId.Invalidate();
+	}
+}
+
 APetCompanionCharacter* UPetManagerComponent::SpawnAndAddPet(FName RowName, TSoftObjectPtr<UPetBaseDataAsset> PetDataAsset)
 {
 	UWorld* World = GetWorld();
@@ -45,14 +72,26 @@ APetCompanionCharacter* UPetManagerComponent::SpawnAndAddPet(FName RowName, TSof
 		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] 요청 거부 행=%s 사유=Owner 또는 클래스 또는 종료 상태"), *RowName.ToString());
 		return nullptr;
 	}
+	// 동기 로드 중 재진입에도 같은 슬롯을 재사용하지 않도록 먼저 예약
+	const FGuid RequestId = FGuid::NewGuid();
+	const int32 SlotNumber = ReservePetSlot(RequestId);
+	if (SlotNumber == 0)
+	{
+		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] Pet 소환 거부 행=%s 사유=Full"), *RowName.ToString());
+		return nullptr;
+	}
+
 	UPetBaseDataAsset* LoadedPetData = PetDataAsset.LoadSynchronous();
 	if (!IsValid(LoadedPetData))
 	{
+		ReleasePetSlot(SlotNumber, RequestId);
 		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] DA 로드 실패 행=%s"), *RowName.ToString());
 		return nullptr;
 	}
 
-	return SpawnPreparedPet(RowName, LoadedPetData, nullptr);
+	APetCompanionCharacter* Pet = SpawnPreparedPet(RowName, LoadedPetData, nullptr, SlotNumber, RequestId);
+	ReleasePetSlot(SlotNumber, RequestId);
+	return Pet;
 }
 
 FGuid UPetManagerComponent::RequestSpawnAndAddPet(FName RowName, TSoftObjectPtr<UPetBaseDataAsset> PetData,
@@ -67,9 +106,17 @@ FGuid UPetManagerComponent::RequestSpawnAndAddPet(FName RowName, TSoftObjectPtr<
 		return {};
 	}
 
-	// 초기화에 필요한 Pet DA와 시작 무기 경로를 먼저 확보
+	// 슬롯 예약 및 비동기 준비 요청 등록
 	const FGuid RequestId = FGuid::NewGuid();
+	const int32 SlotNumber = ReservePetSlot(RequestId);
+	if (SlotNumber == 0)
+	{
+		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] Pet 준비 요청 거부 행=%s 사유=Full"), *RowName.ToString());
+		return {};
+	}
+
 	FPendingPetSpawn& Pending = PendingPetSpawns.Add(RequestId);
+	Pending.SlotNumber = SlotNumber;
 	Pending.RowName = RowName;
 	Pending.Data = PetData;
 	Pending.World = World;
@@ -92,14 +139,15 @@ FGuid UPetManagerComponent::RequestSpawnAndAddPet(FName RowName, TSoftObjectPtr<
 			UGameInstance* GI = CallbackWorld ? CallbackWorld->GetGameInstance() : nullptr;
 			UItemPoolSubsystem* Items = GI ? GI->GetSubsystem<UItemPoolSubsystem>() : nullptr;
 			const FWeaponItemDataRow* Row = Items && Data ? Items->GetWeaponItemDataRowByID(Data->StartWeaponID) : nullptr;
-			if (Manager->bEndingPlay || !CallbackWorld || CallbackWorld->bIsTearingDown || !Row)
+			const FSoftObjectPath SelectedAIPath = Data ? Data->GetSelectedAIAssetPath() : FSoftObjectPath();
+			if (Manager->bEndingPlay || !CallbackWorld || CallbackWorld->bIsTearingDown || !Row || !SelectedAIPath.IsValid())
 			{
 				Manager->CompletePendingPetSpawn(RequestId, nullptr);
 				return;
 			}
 			Request->WeaponRow = Data->StartWeaponID;
 			Request->WeaponWork = FWeaponEffectAssetPreloader::Request(Row->WeaponItemDataAsset.ToSoftObjectPath(),
-				{Data->PetMesh.ToSoftObjectPath(), Data->BehaviorTree.ToSoftObjectPath()},
+				{Data->PetMesh.ToSoftObjectPath(), SelectedAIPath},
 				[WeakThis, RequestId](TSharedPtr<const FWeaponEffectAssetLease> Lease, FString)
 				{
 					if (UPetManagerComponent* Active = WeakThis.Get())
@@ -111,6 +159,7 @@ FGuid UPetManagerComponent::RequestSpawnAndAddPet(FName RowName, TSoftObjectPtr<
 	if (!Pending.PetDataHandle)
 	{
 		PendingPetSpawns.Remove(RequestId);
+		ReleasePetSlot(SlotNumber, RequestId);
 		return {};
 	}
 	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P07][M01][C2] 시작 Pet 준비 요청 요청=%s 행=%s DA=%s"),
@@ -135,25 +184,31 @@ void UPetManagerComponent::CompletePendingPetSpawn(FGuid RequestId, TSharedPtr<c
 	UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
 	UItemPoolSubsystem* Items = GI ? GI->GetSubsystem<UItemPoolSubsystem>() : nullptr;
 	const FWeaponItemDataRow* Row = Items && Data ? Items->GetWeaponItemDataRowByID(Data->StartWeaponID) : nullptr;
+	const bool bSelectedAILoaded = Data
+		&& (Data->UsesStateTreeExecutor()
+			? (IsValid(Data->StateTree.Get()) && Data->StateTree.Get()->IsReadyToRun())
+			: (IsValid(Data->BehaviorTree.Get()) && IsValid(Data->BehaviorTree.Get()->BlackboardAsset)));
 	const bool bReady = Lease && !bEndingPlay && World && Request.World.Get() == World && !World->bIsTearingDown
 		&& IsValid(OwnerPawn) && !OwnerPawn->IsActorBeingDestroyed() && OwnerPawn->HasAuthority()
 		&& Request.Controller == TWeakObjectPtr<AController>(OwnerPawn->GetController())
 		&& Request.PetClass.Get() == DefaultPetClass.Get() && Data && Row && Request.WeaponRow == Data->StartWeaponID
-		&& Row->WeaponItemDataAsset.ToSoftObjectPath() == Lease->GetWeaponPath() && Data->PetMesh.Get() && Data->BehaviorTree.Get();
+		&& Row->WeaponItemDataAsset.ToSoftObjectPath() == Lease->GetWeaponPath() && Data->PetMesh.Get() && bSelectedAILoaded;
 
-	APetCompanionCharacter* Pet = bReady ? SpawnPreparedPet(Request.RowName, Data, Lease) : nullptr;
+	APetCompanionCharacter* Pet = bReady ? SpawnPreparedPet(Request.RowName, Data, Lease, Request.SlotNumber, RequestId) : nullptr;
+	ReleasePetSlot(Request.SlotNumber, RequestId);
 	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P07][M01][C2] 시작 Pet 준비 결과 요청=%s 행=%s 무기=%s 참조=%p 재검증=%d 등록=%d"),
 		*RequestId.ToString(), *Request.RowName.ToString(), *Request.WeaponRow.ToString(), Lease.Get(), bReady, IsValid(Pet));
 	Request.Completion(RequestId, Pet);
 }
 
 APetCompanionCharacter* UPetManagerComponent::SpawnPreparedPet(FName RowName, UPetBaseDataAsset* LoadedPetData,
-	TSharedPtr<const FWeaponEffectAssetLease> Lease)
+	TSharedPtr<const FWeaponEffectAssetLease> Lease, int32 SlotNumber, const FGuid& RequestId)
 {
 	UWorld* World = GetWorld();
 	APawn* OwnerPawn = Cast<APawn>(GetOwner());
 	if (bEndingPlay || !World || World->bIsTearingDown || !IsValid(OwnerPawn) || OwnerPawn->IsActorBeingDestroyed()
-		|| !OwnerPawn->HasAuthority() || !IsValid(LoadedPetData) || !DefaultPetClass || DefaultPetClass->HasAnyClassFlags(CLASS_Abstract))
+		|| !OwnerPawn->HasAuthority() || !IsValid(LoadedPetData) || !DefaultPetClass || DefaultPetClass->HasAnyClassFlags(CLASS_Abstract)
+		|| SlotNumber < 1 || SlotNumber > MaxPetSlots || PetSlots[SlotNumber - 1].RequestId != RequestId)
 	{
 		return nullptr;
 	}
@@ -183,7 +238,8 @@ APetCompanionCharacter* UPetManagerComponent::SpawnPreparedPet(FName RowName, UP
 	NewPet->OnDestroyed.AddUniqueDynamic(this, &UPetManagerComponent::HandlePetDestroyed);
 	NewPet->SetFollowOwner(OwnerPawn);
 	APetCompanionAIController* AI = Cast<APetCompanionAIController>(NewPet->GetController());
-	if (!AI || !AI->TryStartPetAI() || !IsValid(NewPet) || NewPet->IsActorBeingDestroyed())
+	if (!AI || !AI->TryStartPetAI() || !IsValid(NewPet) || NewPet->IsActorBeingDestroyed()
+		|| bEndingPlay || !PetList.Contains(NewPet) || PetSlots[SlotNumber - 1].RequestId != RequestId)
 	{
 		NewPet->OnDestroyed.RemoveDynamic(this, &UPetManagerComponent::HandlePetDestroyed);
 		PetList.RemoveSingle(NewPet);
@@ -191,6 +247,17 @@ APetCompanionCharacter* UPetManagerComponent::SpawnPreparedPet(FName RowName, UP
 		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] AI 실패 등록 취소 GUID=%s Added=0 남은수=%d"),
 			*InstanceId.ToString(), PetList.Num());
 		return nullptr;
+	}
+
+	// Added 구독자가 바로 선택하거나 제거할 수 있도록 슬롯 먼저 확정
+	FPetSlot& Slot = PetSlots[SlotNumber - 1];
+	Slot.RequestId.Invalidate();
+	Slot.PetId = InstanceId;
+	if (!bInitialSelectionMade && NewPet->IsPetReady() && NewPet->IsPetAlive())
+	{
+		SelectedSlot = SlotNumber;
+		bSelectAll = false;
+		bInitialSelectionMade = true;
 	}
 
 	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] 등록 완료 Pet=%s GUID=%s 행=%s 보유=%d Added=1"),
@@ -212,31 +279,57 @@ void UPetManagerComponent::RemovePet(APetCompanionCharacter* PetToRemove)
 
 	const FString PetName = PetToRemove->GetName();
 	const FGuid InstanceId = PetToRemove->GetPetInstanceId();
+	// 파괴가 확정되기 전까지 슬롯과 선택을 보존
+	const int32 ListIndex = PetList.IndexOfByKey(PetToRemove);
 	PetToRemove->OnDestroyed.RemoveDynamic(this, &UPetManagerComponent::HandlePetDestroyed);
-	PetList.RemoveSingle(PetToRemove);
+	PetList.RemoveAt(ListIndex);
 	const bool bDestroyed = PetToRemove->Destroy();
-	if (!bDestroyed && IsValid(PetToRemove) && !PetToRemove->IsActorBeingDestroyed())
+	if (!bDestroyed && !bEndingPlay && IsValid(PetToRemove) && !PetToRemove->IsActorBeingDestroyed())
 	{
-		PetList.Add(PetToRemove);
+		PetList.Insert(PetToRemove, FMath::Min(ListIndex, PetList.Num()));
 		PetToRemove->OnDestroyed.AddUniqueDynamic(this, &UPetManagerComponent::HandlePetDestroyed);
 		UE_LOG(LogPetManager, Warning, TEXT("[UPetManagerComponent] [P01][RemovePet] 파괴 실패 목록 복구 Pet=%s GUID=%s"),
 			*PetName, *InstanceId.ToString());
 		return;
 	}
-	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][RemovePet] 제거 완료 Pet=%s GUID=%s 남은수=%d 파괴결과=%d Removed=1"),
+	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][RemovePet] 제거 결과 Pet=%s GUID=%s 남은수=%d 파괴결과=%d"),
 		*PetName, *InstanceId.ToString(), PetList.Num(), bDestroyed);
-	OnPetRemoved.Broadcast(this);
+	HandlePetDestroyed(PetToRemove);
 }
 
 void UPetManagerComponent::HandlePetDestroyed(AActor* DestroyedActor)
 {
 	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(DestroyedActor);
-	if (!Pet || PetList.RemoveSingle(Pet) == 0)
+	if (!Pet)
 	{
 		return;
 	}
+
+	PetList.RemoveSingle(Pet);
 	Pet->OnDestroyed.RemoveDynamic(this, &UPetManagerComponent::HandlePetDestroyed);
-	const bool bNotify = !bEndingPlay && GetWorld() && !GetWorld()->bIsTearingDown;
+
+	// 해당 등록 GUID만 회수하고 마지막 선택이 사라지면 빈 선택 적용
+	const FGuid PetId = Pet->GetPetInstanceId();
+	bool bSlotReleased = false;
+	for (int32 Index = 0; Index < MaxPetSlots; ++Index)
+	{
+		if (PetId.IsValid() && PetSlots[Index].PetId == PetId)
+		{
+			PetSlots[Index].PetId.Invalidate();
+			bSlotReleased = true;
+			if (SelectedSlot == Index + 1)
+			{
+				SelectedSlot = 0;
+			}
+			break;
+		}
+	}
+	if (bSelectAll && !Algo::AnyOf(PetSlots, [](const FPetSlot& Slot) { return Slot.PetId.IsValid(); }))
+	{
+		bSelectAll = false;
+	}
+
+	const bool bNotify = bSlotReleased && !bEndingPlay && GetWorld() && !GetWorld()->bIsTearingDown;
 	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][HandlePetDestroyed] 외부 파괴 정리 Pet=%s GUID=%s 남은수=%d Removed=%d"),
 		*Pet->GetName(), *Pet->GetPetInstanceId().ToString(), PetList.Num(), bNotify);
 	if (bNotify)
@@ -248,7 +341,17 @@ void UPetManagerComponent::HandlePetDestroyed(AActor* DestroyedActor)
 void UPetManagerComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bEndingPlay = true;
-	for (auto& Entry : PendingPetSpawns)
+	for (FPetSlot& Slot : PetSlots)
+	{
+		Slot = {};
+	}
+	SelectedSlot = 0;
+	bSelectAll = false;
+
+	// 취소 콜백 전에 대기 요청의 소유권 분리
+	TMap<FGuid, FPendingPetSpawn> RequestsToCancel = MoveTemp(PendingPetSpawns);
+	PendingPetSpawns.Reset();
+	for (auto& Entry : RequestsToCancel)
 	{
 		FPendingPetSpawn& Request = Entry.Value;
 		if (Request.PetDataHandle && Request.PetDataHandle->IsLoadingInProgress())
@@ -260,7 +363,6 @@ void UPetManagerComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 			Request.WeaponWork->Cancel();
 		}
 	}
-	PendingPetSpawns.Reset();
 	const TArray<TObjectPtr<APetCompanionCharacter>> PetsToDestroy = PetList;
 	PetList.Reset();
 	for (APetCompanionCharacter* Pet : PetsToDestroy)
@@ -279,6 +381,99 @@ void UPetManagerComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
+
+int32 UPetManagerComponent::FindPetSlot(const FGuid& PetId) const
+{
+	if (PetId.IsValid())
+	{
+		for (int32 Index = 0; Index < MaxPetSlots; ++Index)
+		{
+			if (PetSlots[Index].PetId == PetId)
+			{
+				return Index + 1;
+			}
+		}
+	}
+
+	return 0;
+}
+
+bool UPetManagerComponent::SelectPetSlot(int32 SlotNumber)
+{
+	if (bEndingPlay || SlotNumber < 1 || SlotNumber > MaxPetSlots)
+	{
+		return false;
+	}
+
+	bSelectAll = false;
+	SelectedSlot = PetSlots[SlotNumber - 1].PetId.IsValid() ? SlotNumber : 0;
+	bInitialSelectionMade |= SelectedSlot != 0;
+	return SelectedSlot != 0;
+}
+
+void UPetManagerComponent::SelectAllPetSlots()
+{
+	if (bEndingPlay)
+	{
+		return;
+	}
+
+	SelectedSlot = 0;
+	bSelectAll = Algo::AnyOf(PetSlots, [](const FPetSlot& Slot) { return Slot.PetId.IsValid(); });
+	bInitialSelectionMade |= bSelectAll;
+}
+
+TArray<FPetCommandDispatchResult> UPetManagerComponent::DispatchSelected(const FPetCommand& CommandTemplate)
+{
+	TArray<FPetCommandDispatchResult> Results;
+	if (bEndingPlay || !GetWorld() || GetWorld()->bIsTearingDown)
+	{
+		return Results;
+	}
+
+	// 한 발령의 대상, 점유 슬롯과 순번 캡처
+	const FPetCommand Snapshot = CommandTemplate;
+	const uint64 OrderSequence = ++LastOrderSequence;
+	Results.Reserve(MaxPetSlots);
+	for (int32 Index = 0; Index < MaxPetSlots; ++Index)
+	{
+		const FGuid PetId = PetSlots[Index].PetId;
+		if ((bSelectAll || SelectedSlot == Index + 1) && PetId.IsValid())
+		{
+			Results.Add({ Index + 1, { PetId, OrderSequence, EPetCommandOutcome::Rejected, EPetCommandReason::Gone } });
+		}
+	}
+
+	// 이전 수신자가 동기 통지로 제거·재등록할 수 있으므로 각 호출 직전에 재검증
+	for (FPetCommandDispatchResult& Entry : Results)
+	{
+		const FGuid PetId = Entry.Result.PetId;
+		const AActor* Owner = GetOwner();
+		const UWorld* World = GetWorld();
+		if (bEndingPlay || !World || World->bIsTearingDown || !IsValid(Owner) || Owner->IsActorBeingDestroyed()
+			|| Owner->GetWorld() != World || !Owner->HasAuthority() || PetSlots[Entry.SlotNumber - 1].PetId != PetId)
+		{
+			continue;
+		}
+
+		const TObjectPtr<APetCompanionCharacter>* Found = PetList.FindByPredicate([&PetId](const TObjectPtr<APetCompanionCharacter>& Pet)
+		{
+			return IsValid(Pet.Get()) && Pet->GetPetInstanceId() == PetId;
+		});
+		APetCompanionCharacter* Pet = Found ? Found->Get() : nullptr;
+		// Possess가 설정한 Actor Owner와 플레이어의 Pet 소유 관계는 별개
+		if (!Pet || Pet->IsActorBeingDestroyed() || Pet->GetWorld() != World || Pet->GetFollowPawn() != Owner)
+		{
+			continue;
+		}
+
+		FPetCommand Command = Snapshot;
+		Command.PetId = PetId;
+		Command.OrderSequence = OrderSequence;
+		Entry.Result = Pet->ReceivePetCommand(Command);
+	}
+	return Results;
+}
 
 /*
 void UPetManagerComponent::RequestItemForPet(const FPrimaryAssetId& ItemAssetId)

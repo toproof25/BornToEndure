@@ -1,0 +1,131 @@
+# Data and Asset Contracts
+
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, with uncommitted Pet AI StateTree/CommandPolicy changes in the worktree). `.uasset` row contents and Blueprint CDO overrides are **unverified (UE-MCP unavailable)** unless backed by C++ or `.ini` definitions.
+
+This document is the canonical reference for project-wide `UDataTable` row schemas, `UPrimaryDataAsset` / `UDataAsset` hierarchies, `AssetManager` primary asset registrations, GameplayTags, and custom collision channels. System-specific runtime behavior lives in the corresponding system documents under [`../Systems/`](../INDEX.md).
+
+---
+
+## 1. DataTable Row Schemas
+
+All runtime DataTables are loaded either via `UBornToEndureGameInstance` into `UItemPoolSubsystem` (Pets, Stat Items, Weapon Items) or via `AEnemySpawnDirector` (Enemy definitions and wave spawn schedules).
+
+| DataTable Asset (Unverified Rows) | Row Struct | Source Header | Primary Consumer(s) | Key Fields |
+|---|---|---|---|---|
+| `DT_Pet` (`Content/Data/DataTableRow/DT_Pet.uasset`) | `FPetDataRow` | `Source/BornToEndure/Data/DataTableRow/PetDataRow.h` | `UItemPoolSubsystem`, `UBornToEndureGameInstance`, `ULobbyPetSelectionWidget`, `UPetManagerComponent` | `RowID`, `Name`, `Description`, `PetIcon` (`TSoftObjectPtr<UTexture2D>`), `PetBaseDataAsset` (`TSoftObjectPtr<UPetBaseDataAsset>`) |
+| `DT_StatItem` (`Content/Data/DataTableRow/DT_StatItem.uasset`) | `FStatItemDataRow` : `FItemDataRow` | `Source/BornToEndure/Data/DataTableRow/StatItemDataRow.h` | `UItemPoolSubsystem`, `UPetItemComponent`, `UItemEntryWidget`, `UPetItemSlotWidget`, `UPetItemTooltipWidget`, `ULevelUpRewardWidget` | Base `FItemDataRow` (`ItemID`, `ItemText`, `ItemType`, `ItemCost`, `ItemIcon`) + `StatModifiers` (`TArray<FStatModifier>`), `SynergyTags` (`FGameplayTagContainer`) |
+| `DT_WeaponItem` (`Content/Data/DataTableRow/DT_WeaponItem.uasset`) | `FWeaponItemDataRow` : `FItemDataRow` | `Source/BornToEndure/Data/DataTableRow/WeaponItemDataRow.h` | `UItemPoolSubsystem`, `ADefaultPlayerController`, `UPetManagerComponent`, `UPetItemComponent`, `UPetCombatComponent` | Base `FItemDataRow` + `WeaponItemDataAsset` (`TSoftObjectPtr<UPetWeaponItemDataAsset>`), `WeaponType` (`EWeaponType`: `None`, `Fire`, `Melee`, `Beam`), `bDebugOnly` (`bool`, excludes row from store/level-up draws) |
+| `DT_EnemyData` (`Content/Data/DataTableRow/DT_EnemyData.uasset`) | `FEnemyDataRow` | `Source/BornToEndure/Data/DataTableRow/EnemyDataRow.h` | `AEnemySpawnDirector`, `AEnemySpawner`, `ABaseEnemyCharacter` | `EnemyID`, `EnemyName`, `Description`, `EnemyPrimaryDataAsset` (`FPrimaryAssetId`), `Health`, `AttackPower`, `DefensePower`, `MovementSpeed`, `RewardExp`, `RewardGold`, `ElementResistances` (`TArray<FEnemyElementResistanceEntry>`) |
+| `DT_EnemySpawnWave` (`Content/Data/DataTableRow/DT_EnemySpawnWave.uasset`) | `FSpawnEnemyDataRow` | `Source/BornToEndure/Data/DataTableRow/SpawnEnemyDataRow.h` | `AEnemySpawnDirector` *(sole consumer; `ABornToEndureGameModeBase` hardcodes `60.0f` wave duration)* | `WaveDuration` (default `60.0f` s), `SpawnInterval` (default `1.0f` s), `MaxAliveEnemies` (default `50`), `Enemies` (`TArray<FEnemySpawnEntry>`: `EnemyRowName`, `Weight`) |
+
+### Shared Item Handle & Wave Difficulty Curve
+
+- **`FItemDataHandle`** (`Source/BornToEndure/Data/DataTableRow/ItemDataRow.h`): Lightweight value reference (`EItemType ItemType`, `FName ItemRowName`) passed across `UItemPoolSubsystem`, UI widgets (`UItemEntryWidget`, `UItemStoreWidget`, `UPetItemSlotWidget`), `ADefaultPlayerController`, and `UPetManagerComponent::TryGiveItemToPet`.
+- **`CT_WaveDifficulty`** (`Content/Data/CurveTable/CT_WaveDifficulty.uasset`): Bound via `FCurveTableRowHandle` (`HealthCurve`, `GoldCurve`, `ExpCurve`) on `ABornToEndureGameModeBase` to evaluate `FWaveDifficultyValues` (`HealthMultiplier`, `GoldMultiplier`, `ExpMultiplier`) per wave. See [Game Flow and Session](../Systems/GameFlowAndSession.md).
+
+---
+
+## 2. PrimaryDataAsset & DataAsset Hierarchy
+
+### AssetManager PrimaryAssetType Registrations
+
+Configured in `Config/DefaultGame.ini` (`[/Script/Engine.AssetManagerSettings]`):
+
+| `PrimaryAssetType` | Base Class | Scanned Directory | Owner / Loader |
+|---|---|---|---|
+| `SoundDataAsset` | `USoundDataAsset` | `/Game/Data/Sounds` | `UEffectSubsystem` (`PreloadEffectAssets`, `SpawnSoundAtLocation`) |
+| `NiagaraDataAsset` | `UNiagaraDataAsset` | `/Game/Data/Niagara` | `UEffectSubsystem` (`PreloadEffectAssets`, `SpawnNiagaraAtLocation`) |
+| `PetData` | `UPetBaseDataAsset` | `/Game/Data/Pets` | `UPetManagerComponent`, `APetCompanionCharacter` |
+| `PetItem` | `UPetItemDataAsset` | `/Game/Data/Items` | `UPetItemComponent`, `FWeaponEffectAssetPreloader` |
+| `PetSynergy` | `UPetSynergyDataAsset` | `/Game/Data/Synergies` | `UPetItemComponent` (AssetManager scan for synergy evaluation) |
+| `EnemyData` | `UEnemyDataAsset` | `/Game/Data/Enemies` | `AEnemySpawnDirector`, `ABaseEnemyCharacter` |
+
+### DataAsset Class Hierarchy
+
+```mermaid
+flowchart TD
+    PDA["UPrimaryDataAsset"]
+    DA["UDataAsset"]
+
+    PDA --> SoundDA["USoundDataAsset\n(SoundDataAsset)"]
+    PDA --> NiagaraDA["UNiagaraDataAsset\n(NiagaraDataAsset)"]
+    PDA --> EnemyDA["UEnemyDataAsset\n(EnemyData)"]
+    PDA --> PetBaseDA["UPetBaseDataAsset\n(PetData)"]
+    PDA --> PetSynergyDA["UPetSynergyDataAsset\n(PetSynergy)"]
+    PDA --> PetItemDA["UPetItemDataAsset\n(PetItem)"]
+
+    PetItemDA --> PetStatItemDA["UPetStatItemDataAsset\n(StatModifiers)"]
+    PetItemDA --> PetProjItemDA["UPetProjectileItemDataAsset\n(FProjectileModifierData)"]
+    PetItemDA --> PetWeaponItemDA["UPetWeaponItemDataAsset\n(Element, OnHit/EventEffects, WeaponClass)"]
+    PetWeaponItemDA --> PetFireWeaponDA["UPetFireWeaponItemDataAsset\n(ProjectileClass, FProjectileData)"]
+
+    DA --> StatusDA["UCombatStatusEffectDataAsset\n(FCombatStatusEffectSpec)"]
+    DA --> SkillDA["UPetActiveSkillDataAsset\n(Target, Range/Cast/CD, Effects)"]
+    DA --> WeaponEffectDA["UWeaponEffectDataAsset\n(Recursive OnHitEffects)"]
+
+    WeaponEffectDA --> WDamageMod["UWeaponDamageModifierEffectDataAsset"]
+    WeaponEffectDA --> WStatus["UStatusWeaponEffectDataAsset"]
+    WeaponEffectDA --> WExplosion["UExplosionWeaponEffectDataAsset"]
+    WeaponEffectDA --> WArea["UAreaWeaponEffectDataAsset"]
+    WeaponEffectDA --> WActiveSkill["UPetWeaponActiveSkillEffectDataAsset"]
+```
+
+Key contract details per DataAsset family:
+- **`UPetBaseDataAsset`** (`Source/BornToEndure/Data/PetBaseDataAsset.h`): Defines visual `PetMesh`, `BaseStats` (`FPetBaseStatSheet`), `ElementResistances`, `AIExecutorType` (`EPetAIExecutorType::BehaviorTree` default vs `StateTree`), `BehaviorTree` / `StateTree` soft references, `StartWeaponID`, `DefaultActiveSkill`, and `SpecialtyElementTag`. See [Pet Lifecycle and Progression](../Systems/PetLifecycleAndProgression.md) and [Pet AI and Commands](../Systems/PetAIAndCommands.md).
+- **`UPetWeaponItemDataAsset` / `UPetFireWeaponItemDataAsset`**: Holds `AttackElement` (`Combat.Element.*`), `OnHitEffects` / `EventEffects` (`TArray<FWeaponEffectBinding>`), `WeaponClass`, `WeaponStaticMesh`, `WeaponPrimaryAssetIds` (`SpawnSoundId`, `SpawnNiagaraId`, `AttackSoundId`, `AttackNiagaraId`), and for fire weapons `ProjectileClass` + `FProjectileData`. See [Combat, Weapons, and Skills](../Systems/CombatWeaponsAndSkills.md).
+- **`UWeaponEffectDataAsset` subclasses** (`Source/BornToEndure/Data/WeaponEffectDataAsset.h`, `PetWeaponActiveSkillEffectDataAsset.h`): Composable weapon proc definitions (damage multiplier, status application, explosion, persistent damage area, conditional active-skill override). All weapon effect soft dependencies are preloaded into a `FWeaponEffectAssetLease` before weapon equip completes.
+- **`UCombatStatusEffectDataAsset`** (`Source/BornToEndure/Data/CombatStatusEffectDataAsset.h`): Defines status tag, duration, stack cap, refresh policy, and periodic damage / stat modifier entries. See [Enemies and Status Effects](../Systems/EnemiesAndStatusEffects.md) and the authoring guide in `Docs/Guides/EnemyStatusEffectDataAsset.md`.
+- **`USoundDataAsset` / `UNiagaraDataAsset`**: Wrap `USoundBase*` (with volume/pitch/attenuation/concurrency metadata—note that `UEffectSubsystem::SpawnSoundAtLocation` currently only passes `LoadedData->Sound` and location to `UGameplayStatics::PlaySoundAtLocation`) and `TObjectPtr<UNiagaraSystem>`.
+
+---
+
+### Pet return settings
+
+`UPetBaseDataAsset::ReturnSettings` controls StateTree return behavior. Distances are centimeters. Defaults are an arrival radius of **250**, a return-start radius of **800**, and an activity radius of **1,000**. Valid configurations satisfy `0 <= ArrivalRadius < ReturnStartRadius <= ActivityRadius` and supply four finite Player-local formation offsets in fixed-slot order. Default slot offsets in forward/right coordinates are **(+130, −130)**, **(+130, +130)**, **(−130, −130)**, and **(−130, +130)** cm, with zero vertical offset. The recheck and retry intervals default to **0.25 s** and **1 s**, respectively. The runtime uses the arrival and return-start radii for return hysteresis. The activity radius is the outer limit reserved for subsequent purpose-specific movement and combat checks.
+
+The P04 asset setup builds `/Game/AI/Pet/ST_PetCommand` using Runtime tasks and connects it to `/Game/Data/Pets/DA_Pet_AI_Pilot`. The separate `/Game/Tests/PetAI/ST_PetTransitionProbe` remains available for Editor transition tests.
+
+## 3. GameplayTags Registry
+
+Configured in `Config/DefaultGameplayTags.ini` (`ImportTagsFromConfig=True`, `WarnOnInvalidTags=True`):
+
+| Tag Namespace | Registered Tags | Primary Usage |
+|---|---|---|
+| `Combat.Element.*` | `Normal`, `Fire`, `Ice`, `Lightning`, `Water`, `Wind`, `Poison`, `Bleed` (plus root `Combat`) | Weapon `AttackElement`, Pet `SpecialtyElementTag`, Enemy/Pet `ElementResistances`, `UElementCombatComponent` damage modifier lookup |
+| `Combat.Status.*` | `Burning`, `Wet`, `Frostbite`, `Poisoned`, `Bleeding`, `Plague`, `Stunned` | `UCombatStatusEffectDataAsset` / `UCombatStatusEffectComponent` active status keys and `OnStatusChanged` broadcasts |
+| `Item.Element.*` | `Fire`, `Ice` | Item element classification |
+| `Item.Projectile.*` | `Modifier` | Projectile modifier item classification |
+| `Item.Stat.*` | `AttackPower`, `Health` | Stat item classification |
+| `Item.Synergy.*` | `FireSet`, `IceSet`, `LightingSet` *(note spelling without 'n')*, `WaterSet`, `WindSet`, `PoisonSet` | Item `SynergyTags` counted by `UPetItemComponent` to activate `UPetSynergyDataAsset` tiers |
+
+> **Observed naming note (source/config fact):** `Config/DefaultGameplayTags.ini` registers `Item.Synergy.LightingSet` (missing `n` compared to `Combat.Element.Lightning`). Any synergy asset referencing lightning synergy tags must match the registered tag spelling.
+
+---
+
+## 4. Custom Collision Channels and Engine Defaults
+
+Configured in `Config/DefaultEngine.ini`:
+
+### Custom Trace & Object Channels
+
+| Engine Channel | Custom Name | Type | Default Response | Typical Usage |
+|---|---|---|---|---|
+| `ECC_GameTraceChannel1` | `Interaction` | Trace (`bTraceType=True`) | `ECR_Ignore` | Player interaction sweep/line trace (`UInteractionComponent`) |
+| `ECC_GameTraceChannel2` | `Projectile` | Object (`bTraceType=False`) | `ECR_Ignore` | Projectiles (`ABaseProjectile`, `APetSkillProjectile`) |
+| `ECC_GameTraceChannel3` | `Enemy` | Object (`bTraceType=False`) | `ECR_Ignore` | Enemy capsules, `UEnemyDetectorComponent`, explosion/area sphere overlaps |
+| `ECC_GameTraceChannel4` | `Player` | Object (`bTraceType=False`) | `ECR_Ignore` | Player character collision |
+
+### Default Maps & Framework Classes (`[/Script/EngineSettings.GameMapsSettings]`)
+
+- `GameInstanceClass`: `/Game/Core/BP_BornToEndureGameInstance.BP_BornToEndureGameInstance_C`
+- `GameDefaultMap`: `/Game/Maps/MainLobby.MainLobby`
+- `EditorStartupMap`: `/Game/Maps/PetTest.PetTest`
+- `GlobalDefaultGameMode`: `/Game/Core/BP_DefaultGameModeBase.BP_DefaultGameModeBase_C`
+- `ActiveGameNameRedirects`: Redirects legacy `TP_Blank` / `/Script/TP_Blank` to `/Script/BornToEndure`.
+
+---
+
+## 5. Validation and Limitations
+
+- **Source-confirmed:** All row structs, DataAsset UPROPERTY definitions, `PrimaryAssetType` paths, GameplayTags, and custom collision channels above are verified directly from C++ headers and `Config/*.ini`.
+- **Unverified (UE-MCP unavailable):** Actual row keys/values inside `DT_*.uasset`, curve keys inside `CT_WaveDifficulty.uasset`, asset property assignments inside `DA_*.uasset`, and Blueprint collision preset overrides on `BP_*` actors were not inspected.

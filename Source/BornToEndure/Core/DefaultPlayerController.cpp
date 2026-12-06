@@ -1,6 +1,6 @@
 ﻿/**
  * @file DefaultPlayerController.cpp
- * @brief 플레이어 입력과 상점 구매 및 UI 전환을 처리합니다.
+ * @brief 플레이어 입력, Pet 명령 대상의 Focus 스냅샷과 상점 및 UI를 처리합니다.
  */
 
 #include "Core/DefaultPlayerController.h"
@@ -24,8 +24,49 @@
 #include "Component/PetItemComponent.h"
 
 #include "Character/Pet/PetCompanionCharacter.h"
+#include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Character/Player/PlayerCharacter.h"
 
+
+TOptional<FPetCommandFocus> ADefaultPlayerController::SetFocusTarget(AActor* Target)
+{
+	if (!GetWorld() || !IsValid(Target) || Target->IsActorBeingDestroyed() || Target->GetWorld() != GetWorld())
+	{
+		return {};
+	}
+
+	// Enemy는 선택 시점의 전투 세대까지 고정
+	FPetCommandFocus Focus;
+	Focus.Actor = Target;
+	if (Target->IsA<ABaseEnemyCharacter>())
+	{
+		Focus.Enemy = FCombatTargetRef::Capture(Target);
+		if (!Focus.Enemy.IsCurrent())
+		{
+			return {};
+		}
+	}
+
+	PetCommandFocus = Focus;
+	return Focus;
+}
+
+void ADefaultPlayerController::ClearFocusTarget()
+{
+	PetCommandFocus.Reset();
+}
+
+TOptional<FPetCommandFocus> ADefaultPlayerController::CaptureFocusTarget() const
+{
+	const AActor* Target = PetCommandFocus.IsSet() ? PetCommandFocus->Actor.Get() : nullptr;
+	if (!GetWorld() || !IsValid(Target) || Target->IsActorBeingDestroyed() || Target->GetWorld() != GetWorld()
+		|| (Target->IsA<ABaseEnemyCharacter>() && !PetCommandFocus->Enemy.IsCurrent()))
+	{
+		return {};
+	}
+
+	return PetCommandFocus;
+}
 
 void ADefaultPlayerController::SetGameInputMode()
 {
