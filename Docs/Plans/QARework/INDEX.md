@@ -13,10 +13,10 @@ Read the [task](../BornToEndure_QA_Astra_Optimized_Prompt.md), [architecture and
 | Phase and entry | Required predecessor | Output consumed downstream | Gate |
 |---|---|---|---|
 | [Q00 — Freeze coverage](Q00_Baseline.md) | Approved current baseline | Frozen inventory of matched tests, fixtures and obligations | Complete; R1 closed |
-| [Q01 — Qualify native world selection](Q01_NativeWorld.md) | Q00 | Named actor execution, readiness and lifecycle proof alongside existing routes | 18/18 native CLI parity green in both RHIs; 26/26 wrappers/guards/regressions green; Stop logs recorded with UI confirm & Run 25 EnsureFailed disposition open; R2 pending |
-| [Q02 — Select and run profiles](Q02_Execution.md) | Q01 | Safe native groups, exact expected leaves, isolated launches and original evidence | R2 |
-| [Q03 — Interpret and compare evidence](Q03_Evidence.md) | Q02 | Validated run summaries, discovery, comparisons and immutable baselines | R2 |
-| [Q04 — Prove parity](Q04_Parity.md) | Q03 | Per-case equivalence, negative paths, manual controls and signed cutover scope | R3 |
+| [Q01 — Qualify native world selection](Q01_NativeWorld.md) | Q00 | Named actor execution, readiness and lifecycle proof alongside existing routes | Complete; R2 cleared (`415b4b6`, 18/18 CLI both RHIs, 26/26 wrappers/regressions, 24/24 Editor Run 3, Stop Runs 17/21/24/25 disposed) |
+| [Q02 — Select and run profiles](Q02_Execution.md) | Q01 | Safe native groups, exact expected leaves, isolated launches and original evidence | Complete; R2 cleared (`PASS WITH NOTES`; 12/12 harness, 24/24 NormalRHI/NullRHI CLI, 24/24 UI Export+Import `ea09c228`; R2 notes resolved in Q03) |
+| [Q03 — Interpret and compare evidence](Q03_Evidence.md) | Q02 | Validated run summaries, discovery, comparisons and immutable baselines | Complete; R2 cleared (`32/32` harness, read-only `Discover`/`CompareResults` & UI-limited probe) |
+| [Q04 — Prove parity](Q04_Parity.md) | Q03 | Per-case equivalence, negative paths, manual controls and signed cutover scope | Automated parity, clean UI Import (`8d81afb7` 24/24 `passed`), `T04_Boundary` `15.0s` cold re-run (`21226afc` `passed`), `StopTests` (`20261208-UI-Q04Parity`), `PetTest`/`L_PetCommands` (`T08c/d/f/g`) user checks, `BornToEndure.PetAI.Q05.RunnerStateContract` spec, policy disposition & explicit Q05 cutover approval complete (2026-12-08 KST); R3 closed PASS WITH NOTES by user decision (agent read-only review, no independent reviewer session; carried notes in Q04 Progress record) |
 | [Q05 — Retire the dashboard](Q05_Cutover.md) | Q04 and explicit policy/retirement approval | One maintained execution path, synchronized instructions and clean test worlds | R2 |
 | [Q06 — Reuse and release isolation](Q06_Integration.md) | Q05 | Attack/damage reuse, full eligible regression and Shipping/cook evidence | R3 |
 

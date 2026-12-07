@@ -272,9 +272,71 @@ For QA integration changes, check fresh execution identity before accepting a te
 
 ### QA migration inventory
 
-The frozen [Q00 acceptance manifest](../../Scripts/QA/ExpectedTests.json), dated 2026-12-07 KST, records 84 source-declared Automation registrations and 18 named Functional Test actors for L_PetCommands. The 84 registrations include 17 legacy scenario wrappers and 5 asset-authoring operations. Exclude SetupAssets from routine selections. The user confirmed normal operation of the currently placed tests. Q00 records this observation at map level. Per-case run outcomes and RHI are unspecified.
+The Q00 baseline [expected manifest](../../Scripts/QA/ExpectedTests.json) (`Q00-P07-2026-12-07`, 84 Automation + 18 Functional) was reconciled in Q02 to revision `Q02-P08-2026-12-07`, recording **97 source-declared Automation registrations** (68 `retain` including `BornToEndure.PetAI.Q01.PIE.LifecycleGuards`, 23 `legacyScenarioAlias` PIE wrappers, and 6 `assetAuthoringExcluded` `SetupAssets` commands) and **24 canonical named Functional Test actors** in `/Game/Tests/PetAI/L_PetCommands` (18 Q00 + 6 P08). Q04 parity (`parityRevision: Q04-P08-2026-12-08`, keeping `inventoryRevision: Q02-P08-2026-12-07` until Q05 retirement) added bidirectional `legacyAlias` ↔ `canonicalNativeId` mappings, Q02/Q04 verified `rhi` eligibility, and `q05Disposition` metadata for retired wrappers and dashboard-only tests (`BornToEndure.QA.Foundation.*`, `T08eh.PetTestBatchController`). Exclude `SetupAssets` from all routine groups and profiles.
 
-Saved-map and Blueprint readback confirmed the actor inventory, and the local Editor Automation List matched all 102 scoped IDs. Independent review is closed for the recorded snapshot. Future additions require a new inventory revision. Retain existing GameQA execution and diagnostic controls through coexistence. See the [Q00 record](../Plans/QARework/Q00_Baseline.md) for fixture requirements, exclusions, history and review status.
+Saved-map and Blueprint readback confirmed the Q00 actor inventory, and live `Automation List` discovery in Q02 verified all configured group expansions against the manifest. Future additions require a new manifest revision. Retain existing GameQA execution and diagnostic controls until Q05 cutover approval. See [Q00](../../Docs/Plans/QARework/Q00_Baseline.md), [Q02](../../Docs/Plans/QARework/Q02_Execution.md), and [Q04](../../Docs/Plans/QARework/Q04_Parity.md) for fixture requirements, parity ledger, exclusions, history and review status.
+
+### Q04 Parity & Access-Surface Notes
+
+- **Canonical vs Legacy Wrapper Parity (same `BornToEndureEditor Win64 Development` build):** `BTEFunctional` passes **24/24** with 0 warnings/errors in `NullRHI` (`20261207T163546713Z-Functional-0deb35af`), `NormalRHI` (`20261207T163802348Z-Functional-d5f2fb45`), and isolated UI Import (`20261207T172247636Z-Import-BTEFunctional-8d81afb7` from `20261208-UI-BTEFunctionalClean`), executing strictly under `Route=Native` with zero dashboard/ImGui callback usage. `BTELegacyWrappers` passes **23/23 `passedWithWarnings`** in `NullRHI` (`20261207T164007482Z-LegacyWrappers-ed072708`, emitting 5 startup `LogCrowdFollowing`/`LogTemp` warnings per test = 115 total) and **22/23 `passedWithWarnings`** in `NormalRHI` (`20261207T164210718Z-LegacyWrappers-25babcff`).
+- **Cold NormalRHI `T04a_BoundaryHysteresis` `10.00s` constraint & `Summary.json` `timedOut=0` note:** Both canonical `FT_PetCommands_T04_Boundary` (`20261207T164625725Z-ExplicitTests-4a9ff327`) and legacy `BornToEndure.PetAI.P04.PIE.Boundary` (`20261207T164210718Z-LegacyWrappers-25babcff`, retry `20261207T164510395Z-ExplicitTests-dc290898`) report `Summary=failed` (`counts.failed=1, timedOut=0`, since `counts.timedOut` tracks process-level Execution/Drain timeouts only) and `Log=Outcome=TimedOut` when executed first in a cold NormalRHI process (`~3.20s` cold `FWeaponEffectAssetPreloader` + `~6.84s` scenario > `10.00s` `TimeLimit`), while passing in `NullRHI`, warm `NormalRHI` batches (`BTEFunctional`), and user-observed warm Editor UI (`Test Run 7`: `Success`). On 2026-12-08 KST the user raised the saved actor `TimeLimit` to `15.0` (manual change by the user). Agent cold standalone NormalRHI re-run `20261207T174111916Z-ExplicitTests-21226afc` passed (`ElapsedSeconds=11.329`, `Cleanup=Passed`). The `10.00s` figures are historical. The two `Migration` failures (`FireBurningMigration`, `OperatingWeaponStatusMigration`) stay in `Regression`/`Full`, which therefore report `failed` until the P09-plan-based decision.
+- **Negative paths, UI `StopTests`, & dashboard-only audit:** Verified `BTEPIEGuards` (`20261207T165323687Z-BTEPIEGuards-68f68741`), `BTEAutomationLogic` (`20261207T165417700Z-BTEAutomationLogic-bf9f8ff2`, 65/67 + 2 reproduced migration failures), `-RetryOf` first-failure preservation (`20261207T165525081Z-ExplicitTests-2d56cd44`), UI `StopTests` (`20261208-UI-Q04Parity/Execution.log`, isolated from `8d81afb7`: running-stop `Test Run 5` `Outcome=Aborted Cleanup=Passed`; intentional fast waiting-stop `Test Run 4` `FunctionalTest.cpp:299` `EnsureFailed` contained by Q01 guards with `Cleanup=Passed`), `SetupAssets` rejection, `CompareResults.ps1` compatibility checks, and `TestRunTests.ps1` (32/32). See [Q04_Parity.md](../../Docs/Plans/QARework/Q04_Parity.md#output-contracts) for the complete 24-case parity table, `GameQATestTypesTests.cpp` non-UI invariant audit requirement, and Q05 control/manual-debug separation.
+
+### Native groups, profiles, and CLI runner (Q02/Q03)
+
+`Config/DefaultEngine.ini` (`[/Script/AutomationController.AutomationControllerSettings]`) and `Scripts/QA/ExpectedTests.json` define shared safe groups for both `Tools > Test Automation` and `Scripts/QA/RunTests.ps1`. Mixed-prefix namespaces use both-anchored allowlists (`MatchFromStart=true,MatchFromEnd=true`) so `SetupAssets` and legacy `*.PIE.*` wrappers can never leak into routine selections:
+
+| Group | Count | Environment & Default RHI | Scope |
+|---|---|---|---|
+| `BTEQuick` | 6 | worldless, `-NullRHI` | `BornToEndure.Pet.CommandPolicy.T01a`–`T01m` |
+| `BTEFeaturePetLogic` | 5 | pure/isolated, `-NullRHI` | P04 navigation/lifecycle Automation subset |
+| `BTEFeaturePetPIE` | 1 | single PIE (`L_PetCommands`), Normal RHI | `FT_PetCommands_T04_Return` |
+| `BTEFeatureCombat` | 3 | isolated, `-NullRHI` | `HitResult`, `DamageLifecycle`, `ProjectilePool` |
+| `BTEAutomationLogic` | 67 | worldless/isolated, `-NullRHI` | All retained non-PIE Automation leaves (excludes `SetupAssets` and `*.PIE.*`) |
+| `BTEPIEGuards` | 1 | single PIE (`L_PetCommands`), `-NullRHI` | `BornToEndure.PetAI.Q01.PIE.LifecycleGuards` |
+| `BTEFunctional` | 24 | single PIE (`L_PetCommands`), Normal RHI (`-NullRHI` also qualified) | All 24 canonical `FT_PetCommands_*` actors |
+| `BTELegacyWrappers` | 23 | single PIE, `-NullRHI`/Normal RHI | Opt-in Q04 parity aliases only (excluded from `Regression`/`Full`) |
+
+**Profiles in `Scripts/QA/RunTests.ps1`:**
+- `Quick`: runs `BTEQuick` (6 leaves).
+- `Feature` (`-FeaturePreset Pet|Combat`): runs `BTEFeaturePetLogic` -> `BTEFeaturePetPIE` serially, or `BTEFeatureCombat`.
+- `Functional`: runs `BTEFunctional` (24 canonical `L_PetCommands` actors).
+- `Regression` / `Full`: runs compatible children serially (`BTEAutomationLogic` -> `BTEPIEGuards` -> `BTEFunctional`, 92 unique eligible leaves total), waiting for full process teardown between children.
+
+**Runner commands and evidence layout (`Saved/QA/Runs/<RunId>/` & `Saved/QA/Baselines/<compatibility-key>/`):**
+
+```powershell
+# Profile run (discovery preflight -> isolated execution -> RunMetadata.json + Summary.json)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Scripts/QA/RunTests.ps1 -Profile Quick
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Scripts/QA/RunTests.ps1 -Profile Functional -RHI NormalRHI
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Scripts/QA/RunTests.ps1 -Profile Full
+
+# Rerun linked to an earlier failure (preserves firstFailure while keeping both attempts intact)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Scripts/QA/RunTests.ps1 -Profile Quick -RetryOf <firstFailureRunId>
+
+# Coordinated UI session import (supports children and Feature.presets; missing -ReportExportPath yields uiLimited=true, status=incomplete)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Scripts/QA/RunTests.ps1 -Mode Import -Group BTEFunctional -ImportReportPath <path>\index.json -ImportLogPath <path>\Execution.log
+
+# Sidecar finalization / orphan reconciliation (never edits raw logs/index.json or synthesizes missing index.json)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Scripts/QA/RunTests.ps1 -Mode Finalize -RunId <RunId>
+
+# 1-depth metadata-only discovery (no recursive index.json/log scan)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Scripts/QA/RunTests.ps1 -Mode Discover -Profile Quick -IncludeIncomplete
+
+# Comparison, baseline resolution, and explicitly approved immutable baseline promotion
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Scripts/QA/CompareResults.ps1 -Action Compare -CandidateRunId <candId> -BaselineRunId <baseId>
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Scripts/QA/CompareResults.ps1 -Action Promote -CandidateRunId <candId> -ApprovePromotion -ApprovedBy "<operator>" -ApprovalReason "<reason>"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Scripts/QA/CompareResults.ps1 -Action ResolveBaseline -CompatibilityKey <compatibilityKey>
+
+# Deterministic Q02/Q03 contract & negative-path self-test harness (isolated mock + fixture copies under Saved/QA/SelfTests/)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Scripts/QA/TestRunTests.ps1
+```
+
+Each attempt writes immutable raw UE artifacts (`Discovery.log`, `Execution.log`, native `index.json`) plus atomically finalized `RunMetadata.json` (v1) and `Summary.json` (v1), and emits a single compressed JSON envelope line to stdout (`runId`, `status`, `metadataPath`, `summaryPath`, `reportPath`, `logPath`, `missingArtifactReasons`, `reason`; returning nonzero on `failed`, `blocked`, `timedOut`, `aborted`, `incomplete`, or `discoveryOnly`).
+- **False-pass prevention & sidecar contracts:** `RunMetadata v1` captures `runnerProcess` (PID/start UTC while `Running`), `compatibilityKey`, `git.trackedChangesDigest` (content SHA-256 of modified/untracked files including binary assets), and `fingerprints` (`fixtureContractSha256`, `fixtureInputsSha256`, `defaultEngineIniSha256`, `defaultGameIniSha256`, `expectedTestsSha256`, `receiptSha256`, `moduleDllSha256`). `Summary v1` validates native top-level totals against `tests[]` (`nativeTotalMismatch`), classifies coarse `Success` entries containing required-fixture skip warnings (`RequiredActorLabels` / `Skipped` tokens) as `blocked=1` without double-counting, enforces `Cleanup=Passed` on functional checks, sets unknowable counts to `null`, and links `-RetryOf` chains to `firstFailure`.
+- **Comparison & immutable baselines (`CompareResults.ps1`):** Requires compatible `inventoryRevision`, `profile`/`featurePreset`/`group`, `target`, `engine`, `contractRevision`, `fixtureContractSha256`, `world`/`map`/`netMode`/`rhi` (and `deviceClass` for `Performance`), returning `nonComparable` with exact `mismatchedKeys` on mismatch while allowing intentional source/asset/DLL changes and recording both identities. Classifies leaves as `stable`, `regression`, `fixed`, `persistentFailure`, `differentFailure` (`failureChanged`), `new`, `missing`, `notRun`, `blocked`, `skipped`, `unknown`, `cleanupDefect`, or `incompleteUnconfirmed`. Incomplete runs cannot establish `fixed`/`stable` or promote. Valid promotions are mutex-serialized into create-new `Saved/QA/Baselines/<compatibility-key>/<promotion-id>/pinned/` snapshots with SHA-256 verification and atomic `approved-current.json` pointer updates.
+
+> **Note:** Running `BornToEndure.Pet.P07.FireBurningMigration` and `BornToEndure.Pet.P07.OperatingWeaponStatusMigration` inside `BTEAutomationLogic` reproduces their Q00-noted historical failures (`failed=2`, clean `Quit` exit code `-1`), while `BTEQuick` (6/6), `BTEFeaturePetLogic`+`BTEFeaturePetPIE` (6/6), and `BTEFunctional` (24/24 in both Normal RHI and `-NullRHI`) pass with zero warnings/errors.
 
 ### Named native Pet Functional Tests (Q01)
 

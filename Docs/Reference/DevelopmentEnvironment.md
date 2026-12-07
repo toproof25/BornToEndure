@@ -269,4 +269,14 @@ For execution procedures, see [TestingAndDebugging.md](TestingAndDebugging.md).
 
 ## 9. Native execution snapshot
 
-The P06 [Execution Plan](../Plans/PetAIRework/ExecutionPlans/P06_ChangePlan.md#8-execution-and-completion-record-2026-12-07-kst) records `D:\EpicGames\UE_5.8\Engine`, `Build.bat` and `UnrealEditor-Cmd.exe` with `-unattended -nop4 -nosplash -NullRHI` as its historical execution backend (2026-12-07 KST). Verify the actual installation, project path and supported execution mode before reuse. See the [native build and test procedure](TestingAndDebugging.md#native-build-and-test-procedure). No new build, tool connection or capability verification occurred in this documentation revision.
+- **Historical P06 record:** The P06 [Execution Plan](../Plans/PetAIRework/ExecutionPlans/P06_ChangePlan.md#8-execution-and-completion-record-2026-12-07-kst) records `D:\EpicGames\UE_5.8\Engine`, `Build.bat` and `UnrealEditor-Cmd.exe` with `-unattended -nop4 -nosplash -NullRHI` (2026-12-07 KST).
+- **Q02 verified CLI host and worker (2026-12-07–08 KST):**
+  - Engine binary: `D:\EpicGames\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe` (`5.8.4-58902052+++UE5+Release-5.8`), resolved via `EngineAssociation` `"5.8"` or `BTE_ENGINE_ROOT`.
+  - Host hardware / OS: Windows 11 (`Build 26300`), 12th Gen Intel Core i5-12400, 32 GB RAM, NVIDIA GeForce RTX 3070.
+  - Verified RHI modes via `Scripts/QA/RunTests.ps1`:
+    - `-NullRHI`: verified for `Automation List;Quit` discovery (`9415` discovered tests), `BTEQuick` (6/6), `BTEFeaturePetLogic` (5/5), `BTEPIEGuards` (1/1 with warnings), `BTEAutomationLogic` (65 passed, 2 historical migration failures), and `BTEFunctional` (24/24 zero-warning pass).
+    - Normal RHI (`D3D11` `SM5`, `-NoSound`, omitting `-NullRHI`): verified for `BTEFeaturePetPIE` (1/1) and `BTEFunctional` (24/24 zero-warning pass, 0 world/actor/assertion/cleanup mismatches vs `-NullRHI`).
+  - **Environment constraints observed:**
+    - `D:\EpicGames\UE_5.8` sits outside the agent workspace sandbox (`Access is denied` inside standard sandbox), so CLI invocations targeting `UnrealEditor-Cmd.exe` require `BypassSandbox: true`.
+    - Normal RHI `UnrealEditor-Cmd.exe` requires sufficient host Windows virtual commit memory (`~3.8 GB` virtual + D3D11 resources); when host paging file commit is nearly exhausted (`48.9 GB` total commit observed during a chained `Full` run), `D3D11RHI` / `FAssetDataGatherer` can OOM before test start, which `RunTests.ps1` classifies as `incomplete` (`crashDetected=true`). Running `Functional` in a fresh Normal RHI session succeeded 24/24 once host commit recovered.
+- See [TestingAndDebugging.md](TestingAndDebugging.md#native-groups-profiles-and-cli-runner-q02) and [TestingAndDebugging.md#native-build-and-test-procedure](TestingAndDebugging.md#native-build-and-test-procedure) for invocation details.

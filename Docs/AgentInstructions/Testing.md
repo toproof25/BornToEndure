@@ -38,15 +38,20 @@ Apply within the root AGENTS.md routing scope; approval, safety, collaboration a
 
 ### MCP and native test execution
 
-- Select the least expensive reliable execution route: native Unreal Automation, approved command-line execution, the existing shared test runner or the available MCP backend.
+- Select the least expensive reliable execution route: the maintained native CLI runner (`Scripts/QA/RunTests.ps1`), native `Tools > Test Automation` groups (`Config/DefaultEngine.ini` `AutomationControllerSettings.Groups`), or the available MCP backend.
+- For CLI execution, invoke `Scripts/QA/RunTests.ps1` with an approved `-Profile` (`Quick`, `Feature`, `Functional`, `Regression`, `Full`), `-Group`, or explicit allowlisted `-Tests`; use `-Mode Import` to ingest coordinated UI runs exported with unique `-ReportExportPath` and `-ABSLOG`, `-Mode Finalize` to enrich sidecars (`RunMetadata.json`, `Summary.json`) from preserved raw inputs without synthesizing a missing `index.json`, and `-Mode Discover` for 1-depth metadata-only run/baseline lookup without recursive historical report scans.
+- `RunTests.ps1` enforces source-to-binary freshness, create-new `Saved/QA/Runs/<RunId>/` directories, `Automation List;Quit` discovery preflight against `Config/DefaultEngine.ini` and `Scripts/QA/ExpectedTests.json`, serial execution per compatible environment, and separate Discovery/Execution/Drain deadlines. Do not edit raw `Execution.log` or `index.json`.
+- Follow the current-invocation-first inspection order: check the returned JSON envelope -> `Summary.json` -> relevant `index.json` events -> filtered `Execution.log` lines around the exact test ID and first error -> targeted source. Keep `-RetryOf <runId>` linkage so the original first failure attempt remains preserved alongside retries even if a rerun passes.
+- Treat UI sessions lacking `-ReportExportPath` (`uiLimited: true` in `Summary.json`), orphaned/incomplete runs, required-fixture warning skips (`blocked`), native total mismatches, and `Cleanup=Unknown`/`Failed` for lifecycle checks as non-passing.
+- Use `Scripts/QA/CompareResults.ps1` for compatibility-checked leaf comparison (`-Action Compare`), baseline lookup (`-Action ResolveBaseline`), and explicitly approved immutable baseline promotion (`-Action Promote -ApprovePromotion -ApprovedBy <name>`); never promote after partial, failed, blocked, timed-out, aborted, or unknown outcomes.
 - For MCP execution, apply EditorAutomation.md. Discover relevant test tools and verify their schemas before execution.
 - With direct Epic Unreal MCP, use available AutomationTestToolset operations for discovery, exact test selection, execution, status and results.
 - With ue-mcp, use verified supported test operations. If a reflective call or MCP execution path is unreliable, do not blindly repeat it. Use an approved native Unreal Automation route instead.
-- Verify required maps, assets, fixtures, PIE state, readiness, test filters and cleanup conditions. Separate incompatible test environments or execution modes when necessary.
-- Connection, discovery, schema availability and accepted execution requests are not passing results. Zero matching tests, incomplete execution, timeout, assertion failure or failed cleanup must not be reported as a pass.
+- Verify required maps, assets, fixtures, PIE state, readiness, test filters and cleanup conditions. Separate incompatible test environments or execution modes when necessary; never silently fall back from required PIE to pure logic or Editor World.
+- Connection, discovery, discovery-only runs, schema availability and accepted execution requests are not passing results. Zero matching tests, incomplete execution, worker loss, missing `index.json`, timeout, assertion failure or failed cleanup must not be reported as a pass.
 - Record the actual execution backend, exact test IDs or filters, discovered/executed counts, observed outcomes, relevant logs and limitations.
 - Do not substitute a lower-level test for a required Functional/PIE check or omit required ImGui integration merely because an MCP backend lacks the necessary capability.
-- Treat asset-authoring tests such as `SetupAssets` as mutation operations, not routine regressions. Execute them only when required and approved. Exclude them from ordinary regression filters.
+- Treat asset-authoring tests such as `SetupAssets` (`assetAuthoringExcluded` in `Scripts/QA/ExpectedTests.json`) as mutation operations, not routine regressions. Execute them only when explicitly required and approved via dedicated separate invocation with map/source-control checks. Ordinary `RunTests.ps1` flags and routine `Config/DefaultEngine.ini` groups must exclude them.
 
 ### QA infrastructure verification
 

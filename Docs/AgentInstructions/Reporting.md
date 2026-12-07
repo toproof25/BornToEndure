@@ -27,6 +27,7 @@ Apply before drafting approval plans, completion/work reports or test reports. R
 - Distinguish confirmed code/asset implementation, expected effects and observed execution.
 - Concise actual-change table/list: every file/doc/asset edited by this agent, concrete purpose including grouped minor edits; actual contract changes. Include Living documentation policy and Multi-agent handoff disclosures.
 - Report executed checks/outcomes by relevant type: static, UHT/UBT, BP compile, asset readback/save, Automation, Functional Test, PIE/game, manual.
+- For QA runner or comparison reports, return the exact `runId`(s) (including `retryOf` / `firstFailure` linkage and `baselineId` when compared or promoted) plus `Summary.json`, `index.json`, and `Execution.log` paths, or explicit `null` with absent reason (`missingArtifactReasons`) for missing artifacts. Report incomplete/missing evidence, UI-limited sessions lacking `-ReportExportPath`, and manual checks separately from verified automated passes.
 - Update `검증 TODO`; report evidence per Testing policy and Status and evidence, including constraints and deferred checks. End with `[쉽게 말하면]`.
 
 ## Execution Plan handoff
