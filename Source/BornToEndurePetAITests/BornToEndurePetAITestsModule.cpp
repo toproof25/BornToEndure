@@ -1,16 +1,20 @@
 ﻿/**
  * @file BornToEndurePetAITestsModule.cpp
- * @brief 격리 PIE 월드의 공용 Pet AI 시험 ImGui 창과 Functional Test 개별·순차 배치 실행을 연결합니다.
+ * @brief 격리 PIE 월드의 Pet AI Functional Test 실행 및 진단 대시보드입니다.
  */
+#include "CoreMinimal.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "FunctionalTestingManager.h"
 #include "FunctionalTestingModule.h"
+#include "HAL/PlatformTime.h"
 #include "ImGuiDelegates.h"
 #include "ImGuiModule.h"
 #include "Modules/ModuleManager.h"
 #include "PetAIWorldScenario.h"
+#include "QA/GameQATestTypes.h"
+#include "QA/GameQADashboard.h"
 #include "UObject/Package.h"
 #include "imgui.h"
 
@@ -26,6 +30,10 @@ namespace
 
 	bool IsFunctionalTestWorld(const UWorld* World)
 	{
+		if (!GEngine || !World)
+		{
+			return false;
+		}
 		for (const FWorldContext& Context : GEngine->GetWorldContexts())
 		{
 			if (Context.World() && (Context.WorldType == EWorldType::PIE || Context.WorldType == EWorldType::Game))
@@ -110,21 +118,50 @@ namespace
 				"배회 → 전투 선점 → 배회 재개 → Stop 정지 → Recall 복귀 완료"
 			};
 		}
+		if (ScenarioId == TEXT("T06b_CastProtection"))
+		{
+			return {
+				"T06b · 시전 보호 구간 및 접근 중 Recall 취소",
+				"Guard 지연 시전 중 Stop→Guard→Recall 보류·완료와 시전 전 접근 중 Recall 취소(시전/쿨다운 0)를 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand (Casting 포함), 기본 NavMesh",
+				"시전 1회 완료 후 보류 Recall 실행·최신 Guard+Stop 유지, 접근 취소 시 시전/쿨다운 0"
+			};
+		}
+		if (ScenarioId == TEXT("T06e_StopSkillTactics"))
+		{
+			return {
+				"T06e · 전투 허용 Guard 경계 및 Guard+Stop 외부 스킬 접근(D02)",
+				"전투 허용 Guard 경계 외부 PathFailed(D07)와 Guard+Stop 외부 접근·시전·Follow 복귀(D02)를 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand (Casting 포함), 기본 NavMesh",
+				"전투 허용 Guard 실패 시 전술/쿨다운 유지, D02 완료 후 Follow+Stop 해제"
+			};
+		}
+		if (ScenarioId == TEXT("T06g_SkillApproachInvalidation"))
+		{
+			return {
+				"T06g · 스킬 접근 중 유효 스킬 교체 및 대상 무효화",
+				"수동 적 스킬 접근 중 유효 스킬 교체(SkillUnavailable)와 대상 세대 상실(TargetLost) 시 시전/쿨다운 0을 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand (Casting 포함), 기본 NavMesh",
+				"교체·상실 시 타 스킬 시전 0, 쿨다운 0, 기존 Stop 설정 보존"
+			};
+		}
 		return {
-			"사용자 정의 Pet AI 시나리오",
+			nullptr, // 미등록 메타데이터는 실제 ScenarioId를 제목으로 표시합니다.
 			"배치된 APetCommandsFunctionalTest의 ScenarioId를 실행합니다.",
 			"L_PetCommands PIE",
 			"시나리오별 자동 단언 통과"
 		};
 	}
 
-	const char* GetStatusLabel(EPetAIScenarioStage Stage)
+	// Pet 러너의 세부 단계는 Pet에 남기고 UI/집계에 필요한 공통 상태만 변환합니다.
+	GameQA::EGameQATestState ToQAState(EPetAIScenarioStage Stage)
 	{
+		using EState = GameQA::EGameQATestState;
 		switch (Stage)
 		{
-		case EPetAIScenarioStage::Waiting: return "Not Run";
+		case EPetAIScenarioStage::Waiting: return EState::Waiting;
 		case EPetAIScenarioStage::PreparingPilot:
-		case EPetAIScenarioStage::PreparingZeroHP: return "Preparing";
+		case EPetAIScenarioStage::PreparingZeroHP: return EState::Preparing;
 		case EPetAIScenarioStage::ObserveIdle:
 		case EPetAIScenarioStage::VerifyReturn:
 		case EPetAIScenarioStage::VerifyBoundary:
@@ -133,50 +170,24 @@ namespace
 		case EPetAIScenarioStage::VerifyTargetRetention:
 		case EPetAIScenarioStage::VerifyGuardCombat:
 		case EPetAIScenarioStage::VerifyFreeRoamCombat:
+		case EPetAIScenarioStage::VerifyCastProtection:
+		case EPetAIScenarioStage::VerifyStopSkillTactics:
+		case EPetAIScenarioStage::VerifySkillApproachInvalidation:
 		case EPetAIScenarioStage::VerifyDowned:
-		case EPetAIScenarioStage::Cleanup: return "Running";
-		case EPetAIScenarioStage::Passed: return "Passed";
-		case EPetAIScenarioStage::Failed: return "Failed";
-		case EPetAIScenarioStage::TimedOut: return "Timed Out";
-		case EPetAIScenarioStage::Aborted: return "Aborted";
-		case EPetAIScenarioStage::Skipped: return "Skipped";
-		default: return "Not Run";
+		case EPetAIScenarioStage::Cleanup: return EState::Running;
+		case EPetAIScenarioStage::Passed: return EState::Passed;
+		case EPetAIScenarioStage::Failed: return EState::Failed;
+		case EPetAIScenarioStage::TimedOut: return EState::TimedOut;
+		case EPetAIScenarioStage::Aborted: return EState::Aborted;
+		case EPetAIScenarioStage::Skipped: return EState::Skipped;
+		default: return EState::Unknown;
 		}
 	}
 
-	ImVec4 GetStatusColor(EPetAIScenarioStage Stage)
-	{
-		switch (Stage)
-		{
-		case EPetAIScenarioStage::Passed: return ImVec4(0.25f, 0.85f, 0.35f, 1.f);
-		case EPetAIScenarioStage::Failed:
-		case EPetAIScenarioStage::TimedOut: return ImVec4(0.95f, 0.30f, 0.30f, 1.f);
-		case EPetAIScenarioStage::Aborted:
-		case EPetAIScenarioStage::Skipped: return ImVec4(0.95f, 0.75f, 0.25f, 1.f);
-		case EPetAIScenarioStage::PreparingPilot:
-		case EPetAIScenarioStage::PreparingZeroHP:
-		case EPetAIScenarioStage::ObserveIdle:
-		case EPetAIScenarioStage::VerifyReturn:
-		case EPetAIScenarioStage::VerifyBoundary:
-		case EPetAIScenarioStage::VerifyTerrain:
-		case EPetAIScenarioStage::VerifyRoam:
-		case EPetAIScenarioStage::VerifyTargetRetention:
-		case EPetAIScenarioStage::VerifyGuardCombat:
-		case EPetAIScenarioStage::VerifyFreeRoamCombat:
-		case EPetAIScenarioStage::VerifyDowned:
-		case EPetAIScenarioStage::Cleanup: return ImVec4(0.35f, 0.75f, 1.f, 1.f);
-		default: return ImVec4(0.75f, 0.75f, 0.75f, 1.f);
-		}
-	}
-
-	bool IsTerminalStage(EPetAIScenarioStage Stage)
-	{
-		return Stage == EPetAIScenarioStage::Passed
-			|| Stage == EPetAIScenarioStage::Failed
-			|| Stage == EPetAIScenarioStage::TimedOut
-			|| Stage == EPetAIScenarioStage::Aborted
-			|| Stage == EPetAIScenarioStage::Skipped;
-	}
+	using GameQA::EGameQATestState;
+	using GameQA::FGameQATestDiagnostic;
+	using GameQA::IsTerminalStage;
+	using GameQA::IsFailure;
 }
 
 class FBornToEndurePetAITestsModule : public IModuleInterface
@@ -208,42 +219,60 @@ public:
 	}
 
 private:
-	struct FDiagnosticRecord
-	{
-		EPetAIScenarioStage LastStage = EPetAIScenarioStage::Waiting;
-		FGuid ExecutionId;
-		float ElapsedSeconds = 0.f;
-		float TimeoutSeconds = 0.f;
-		bool bCleanupSucceeded = true;
-		FString Summary;
-		FString LiveDetail;
-	};
 
-	struct FTestEntry
+	struct FTestEntry : GameQA::FGameQADashboardRow
 	{
 		TWeakObjectPtr<APetCommandsFunctionalTest> Test;
-		FString ActorName;
-		FName ScenarioId;
-		FDiagnosticRecord Diagnostic;
+		// 진단 삭제 직후 러너가 보존 중인 동일 결과를 다시 가져오지 않습니다.
+		bool bIgnoreClearedResult = false;
+		FGuid ClearedExecutionId;
+		EPetAIScenarioStage ClearedStage = EPetAIScenarioStage::Waiting;
+		FString ClearedSummary;
+		// 초기화 후에도 Runner가 이전 ExecutionId를 보존할 수 있습니다.
+		FGuid PreviousExecutionId;
+		bool bAwaitingFreshExecutionId = false;
 	};
 
-	struct FTestPanel
+	struct FTestPanel : GameQA::FGameQADashboardState
 	{
 		TArray<FTestEntry> Entries;
-		int32 SelectedIndex = 0;
+		TArray<FString> Phases;
 		FDelegateHandle DrawHandle;
 		FString RequestError;
 		FString BatchNotice;
 		int32 QueuedStartIndex = INDEX_NONE;
 		bool bBatchRunning = false;
+		// BatchIndex는 Entries가 아니라 이번 배치의 대상 배열을 가리킵니다.
+		TArray<int32> BatchTargets;
+		TArray<EGameQATestState> BatchResults;
 		int32 BatchIndex = INDEX_NONE;
+		double BatchStartedAt = 0.0;
+		double BatchElapsedSeconds = 0.0;
 		bool bAbortQueued = false;
 		bool bResetQueued = false;
+		bool bClearQueued = false;
 	};
+
+	static FString GetPhase(FName ScenarioId)
+	{
+		const FString Id = ScenarioId.ToString();
+		if (Id.Len() >= 3 && Id[0] == TCHAR('T') && FChar::IsDigit(Id[1]) && FChar::IsDigit(Id[2]))
+		{
+			return FString::Printf(TEXT("P%s"), *Id.Mid(1, 2));
+		}
+		return TEXT("Other");
+	}
+
+
+	static int32 GetActiveBatchEntry(const FTestPanel& Panel)
+	{
+		return Panel.BatchTargets.IsValidIndex(Panel.BatchIndex) ? Panel.BatchTargets[Panel.BatchIndex] : INDEX_NONE;
+	}
 
 	void DiscoverTests(UWorld* World, FTestPanel& Panel)
 	{
 		Panel.Entries.Reset();
+		Panel.Phases.Reset();
 		for (TActorIterator<APetCommandsFunctionalTest> It(World); It; ++It)
 		{
 			APetCommandsFunctionalTest* Test = *It;
@@ -251,17 +280,33 @@ private:
 			{
 				continue;
 			}
+
 			FTestEntry Entry;
 			Entry.Test = Test;
 			Entry.ActorName = Test->GetName();
 			Entry.ScenarioId = Test->ScenarioId;
+			Entry.Phase = GetPhase(Entry.ScenarioId);
+			Entry.ShortId = Entry.ScenarioId.ToString();
+			int32 Underscore = INDEX_NONE;
+			if (Entry.ShortId.FindChar(TCHAR('_'), Underscore))
+			{
+				Entry.ShortId = Entry.ShortId.Left(Underscore);
+			}
+			const FScenarioMeta Meta = GetScenarioMeta(Entry.ScenarioId);
+			Entry.Title = Meta.Title ? FString(UTF8_TO_TCHAR(Meta.Title)) : Entry.ScenarioId.ToString();
+			Entry.Purpose = UTF8_TO_TCHAR(Meta.Purpose);
+			Entry.Prerequisites = UTF8_TO_TCHAR(Meta.Prerequisites);
+			Entry.Expected = UTF8_TO_TCHAR(Meta.Expected);
+			Panel.Phases.AddUnique(Entry.Phase);
 			Panel.Entries.Add(MoveTemp(Entry));
 		}
 
+		// 기존 Run All의 ActorName 순서를 유지합니다. 필터는 이 배열을 변경하지 않습니다.
 		Panel.Entries.Sort([](const FTestEntry& A, const FTestEntry& B)
 		{
 			return A.ActorName < B.ActorName;
 		});
+		Panel.Phases.Sort();
 		Panel.SelectedIndex = Panel.Entries.Num() > 0 ? FMath::Clamp(Panel.SelectedIndex, 0, Panel.Entries.Num() - 1) : 0;
 	}
 
@@ -274,28 +319,66 @@ private:
 			{
 				continue;
 			}
+
 			const FPetAIScenarioStatus Status = Test->GetScenarioStatus();
-			if (Status.Stage != EPetAIScenarioStage::Waiting)
+			if (Status.Stage == EPetAIScenarioStage::Waiting)
 			{
-				Entry.Diagnostic.LastStage = Status.Stage;
-				Entry.Diagnostic.ExecutionId = Status.ExecutionId;
-				Entry.Diagnostic.ElapsedSeconds = Status.ElapsedSeconds;
-				Entry.Diagnostic.TimeoutSeconds = Status.TimeoutSeconds;
-				Entry.Diagnostic.bCleanupSucceeded = Status.bCleanupSucceeded;
-				Entry.Diagnostic.Summary = Status.Summary;
-				Entry.Diagnostic.LiveDetail = Status.LiveDetail;
+				Entry.bIgnoreClearedResult = false;
+				continue;
 			}
+			if (Entry.bIgnoreClearedResult && Status.ExecutionId == Entry.ClearedExecutionId
+				&& Status.Stage == Entry.ClearedStage && Status.Summary == Entry.ClearedSummary)
+			{
+				continue;
+			}
+			Entry.bIgnoreClearedResult = false;
+			Entry.Diagnostic.LastStage = ToQAState(Status.Stage);
+			if (Entry.bAwaitingFreshExecutionId && Status.ExecutionId != Entry.PreviousExecutionId)
+			{
+				Entry.bAwaitingFreshExecutionId = false;
+			}
+			Entry.Diagnostic.ExecutionId = Entry.bAwaitingFreshExecutionId ? FGuid() : Status.ExecutionId;
+			Entry.Diagnostic.ElapsedSeconds = Status.ElapsedSeconds;
+			Entry.Diagnostic.TimeoutSeconds = Status.TimeoutSeconds;
+			Entry.Diagnostic.bCleanupSucceeded = Status.bCleanupSucceeded;
+			Entry.Diagnostic.Summary = Status.Summary;
+			Entry.Diagnostic.LiveDetail = Status.LiveDetail;
 		}
+	}
+
+	void ClearDiagnostics(FTestPanel& Panel)
+	{
+		for (FTestEntry& Entry : Panel.Entries)
+		{
+			if (const APetCommandsFunctionalTest* Test = Entry.Test.Get(); IsValid(Test))
+			{
+				const FPetAIScenarioStatus Status = Test->GetScenarioStatus();
+				Entry.bIgnoreClearedResult = IsTerminalStage(ToQAState(Status.Stage));
+				Entry.ClearedExecutionId = Status.ExecutionId;
+				Entry.ClearedStage = Status.Stage;
+				Entry.ClearedSummary = Status.Summary;
+			}
+			Entry.Diagnostic = FGameQATestDiagnostic();
+		}
+		Panel.BatchTargets.Reset();
+		Panel.BatchResults.Reset();
+		Panel.BatchIndex = INDEX_NONE;
+		Panel.BatchStartedAt = 0.0;
+		Panel.BatchElapsedSeconds = 0.0;
+		Panel.RequestError.Reset();
+		Panel.BatchNotice = TEXT("진단 기록을 삭제했습니다.");
 	}
 
 	bool StartEntryTest(UWorld* World, FTestPanel& Panel, int32 Index)
 	{
 		if (!Panel.Entries.IsValidIndex(Index))
 		{
+			Panel.RequestError = TEXT("유효하지 않은 시험 인덱스입니다.");
 			return false;
 		}
 
-		const APetCommandsFunctionalTest* Test = Panel.Entries[Index].Test.Get();
+		FTestEntry& Entry = Panel.Entries[Index];
+		APetCommandsFunctionalTest* Test = Entry.Test.Get();
 		IFunctionalTestingModule& FunctionalTesting = IFunctionalTestingModule::Get();
 		const UFunctionalTestingManager* Manager = FunctionalTesting.GetCurrentManager();
 		if (!IsValid(Test) || !Test->IsEnabled() || Test->IsRunning()
@@ -306,13 +389,67 @@ private:
 			return false;
 		}
 
+		// 이전 실행의 종료 상태가 이번 배치의 결과로 계산되지 않도록 대기 상태에서 시작합니다.
+		// ResetRunnerState는 이미 존재하는 공개 API이며 시험 판정 및 설정을 변경하지 않습니다.
 		Panel.RequestError.Reset();
+		Entry.PreviousExecutionId = Test->GetScenarioStatus().ExecutionId;
+		Test->ResetRunnerState();
+		Entry.bAwaitingFreshExecutionId = true;
+		Entry.bIgnoreClearedResult = false;
 		FunctionalTesting.RunTestOnMap(Test->GetName(), false, false);
-		if (!FunctionalTesting.IsRunning() && !FunctionalTesting.IsFinished())
+		if (!FunctionalTesting.IsActivationPending() && !FunctionalTesting.IsRunning() && !FunctionalTesting.IsFinished())
 		{
 			Panel.RequestError = TEXT("Functional Test 실행 요청이 거부됐습니다. Output Log를 확인하세요.");
 			return false;
 		}
+		Entry.Diagnostic = FGameQATestDiagnostic();
+		return true;
+	}
+
+	void QueueBatch(FTestPanel& Panel, bool bRetryOnly)
+	{
+		Panel.BatchTargets.Reset();
+		Panel.BatchResults.Reset();
+		for (int32 Index = 0; Index < Panel.Entries.Num(); ++Index)
+		{
+			if (!bRetryOnly || IsFailure(Panel.Entries[Index].Diagnostic.LastStage))
+			{
+				Panel.BatchTargets.Add(Index);
+			}
+		}
+		Panel.BatchIndex = INDEX_NONE;
+		Panel.BatchElapsedSeconds = 0.0;
+		Panel.BatchStartedAt = FPlatformTime::Seconds();
+		Panel.bBatchRunning = Panel.BatchTargets.Num() > 0;
+		Panel.RequestError.Reset();
+		Panel.BatchNotice = bRetryOnly ? TEXT("실패 및 시간 초과 시험을 순차 재실행합니다.") : TEXT("전체 시험을 순차 실행합니다.");
+	}
+
+	void FinishBatch(FTestPanel& Panel, const FString& Notice)
+	{
+		if (Panel.bBatchRunning)
+		{
+			Panel.BatchElapsedSeconds = FMath::Max(0.0, FPlatformTime::Seconds() - Panel.BatchStartedAt);
+		}
+		Panel.bBatchRunning = false;
+		Panel.BatchIndex = INDEX_NONE;
+		Panel.BatchNotice = Notice;
+	}
+
+	// 배치에는 이번 실행에서 관측한 종료 결과만 한 번 추가합니다.
+	bool RecordBatchResult(FTestPanel& Panel)
+	{
+		const int32 Index = GetActiveBatchEntry(Panel);
+		if (!Panel.Entries.IsValidIndex(Index) || Panel.BatchResults.Num() != Panel.BatchIndex)
+		{
+			return false;
+		}
+		const EGameQATestState Stage = Panel.Entries[Index].Diagnostic.LastStage;
+		if (!IsTerminalStage(Stage))
+		{
+			return false;
+		}
+		Panel.BatchResults.Add(Stage);
 		return true;
 	}
 
@@ -328,27 +465,38 @@ private:
 		FTestPanel* Panel = Panels.Find(WeakWorld);
 		if (!Panel)
 		{
-			// 실제 PIE 시험 레벨에만 공용 시험 창 등록
 			if (UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) != TEXT("/Game/Tests/PetAI/L_PetCommands")
 				|| !FImGuiModule::IsAvailable())
 			{
 				return;
 			}
-
 			Panel = &Panels.Add(WeakWorld);
 			DiscoverTests(World, *Panel);
 			Panel->DrawHandle = FImGuiDelegates::OnWorldDebug(World).AddRaw(this, &FBornToEndurePetAITestsModule::DrawPanel, WeakWorld);
 		}
 
 		SyncDiagnostics(*Panel);
+		IFunctionalTestingModule& FunctionalTesting = IFunctionalTestingModule::Get();
+		const UFunctionalTestingManager* Manager = FunctionalTesting.GetCurrentManager();
+		const bool bManagerBusy = FunctionalTesting.IsActivationPending() || (Manager && Manager->IsRunning());
+		const bool bAnotherWorld = !IsFunctionalTestWorld(World) || (Manager && Manager->GetOuter() != World);
 
-		// 안전 중단 처리
+		// DrawPanel은 실행 요청만 기록합니다. Actor/Runner 조작은 World Tick에서 처리합니다.
 		if (Panel->bAbortQueued)
 		{
-			Panel->bAbortQueued = false;
-			Panel->bBatchRunning = false;
-			Panel->BatchIndex = INDEX_NONE;
 			Panel->QueuedStartIndex = INDEX_NONE;
+			if (bAnotherWorld)
+			{
+				Panel->bAbortQueued = false;
+				FinishBatch(*Panel, TEXT("다른 월드의 시험은 중단할 수 없습니다."));
+				return;
+			}
+			// 활성화가 지연되는 동안에는 다음 시험을 시작하지 않습니다.
+			if (FunctionalTesting.IsActivationPending())
+			{
+				return;
+			}
+			Panel->bAbortQueued = false;
 			for (FTestEntry& Entry : Panel->Entries)
 			{
 				if (APetCommandsFunctionalTest* Test = Entry.Test.Get(); IsValid(Test) && Test->IsRunning())
@@ -356,31 +504,45 @@ private:
 					Test->RequestAbort(TEXT("ImGui 사용자 중단 요청"));
 				}
 			}
-			Panel->BatchNotice = TEXT("배치 및 실행이 중단되었습니다.");
 			SyncDiagnostics(*Panel);
-			return;
-		}
-
-		// 환경/러너 상태 초기화 (이전 진단 기록은 보존)
-		if (Panel->bResetQueued)
-		{
-			Panel->bResetQueued = false;
-			Panel->bBatchRunning = false;
-			Panel->BatchIndex = INDEX_NONE;
-			Panel->QueuedStartIndex = INDEX_NONE;
-			Panel->RequestError.Reset();
-			for (FTestEntry& Entry : Panel->Entries)
+			if (Panel->bBatchRunning)
 			{
-				if (APetCommandsFunctionalTest* Test = Entry.Test.Get(); IsValid(Test))
-				{
-					Test->ResetRunnerState();
-				}
+				RecordBatchResult(*Panel);
 			}
-			Panel->BatchNotice = TEXT("실행 상태를 초기화했습니다. 이전 진단 기록은 유지됩니다.");
+			FinishBatch(*Panel, TEXT("배치 및 실행이 중단되었습니다."));
 			return;
 		}
 
-		// 단일 실행 요청 처리
+		if (Panel->bResetQueued || Panel->bClearQueued)
+		{
+			const bool bReset = Panel->bResetQueued;
+			Panel->bResetQueued = false;
+			Panel->bClearQueued = false;
+			if (bManagerBusy || bAnotherWorld || Panel->bBatchRunning)
+			{
+				Panel->RequestError = TEXT("시험 실행 중에는 상태 또는 진단을 초기화할 수 없습니다.");
+				return;
+			}
+			Panel->QueuedStartIndex = INDEX_NONE;
+			if (bReset)
+			{
+				for (FTestEntry& Entry : Panel->Entries)
+				{
+					if (APetCommandsFunctionalTest* Test = Entry.Test.Get(); IsValid(Test))
+					{
+						Test->ResetRunnerState();
+					}
+				}
+				Panel->RequestError.Reset();
+				Panel->BatchNotice = TEXT("실행 상태를 초기화했습니다. 이전 진단 기록은 유지됩니다.");
+			}
+			else
+			{
+				ClearDiagnostics(*Panel);
+			}
+			return;
+		}
+
 		if (Panel->QueuedStartIndex != INDEX_NONE)
 		{
 			const int32 TargetIndex = Panel->QueuedStartIndex;
@@ -389,47 +551,45 @@ private:
 			return;
 		}
 
-		// 순차 배치 진행 (현재 시나리오 종료 및 정리 확인 후 다음 시나리오 시작)
-		if (Panel->bBatchRunning)
+		if (!Panel->bBatchRunning || bManagerBusy)
 		{
-			IFunctionalTestingModule& FunctionalTesting = IFunctionalTestingModule::Get();
-			const UFunctionalTestingManager* Manager = FunctionalTesting.GetCurrentManager();
-			const bool bManagerBusy = FunctionalTesting.IsActivationPending()
-				|| (Manager && Manager->IsRunning());
-			if (bManagerBusy)
+			return;
+		}
+		if (bAnotherWorld)
+		{
+			FinishBatch(*Panel, TEXT("시험 월드가 변경되어 배치를 중단했습니다."));
+			return;
+		}
+
+		// 이전 시나리오 종료와 정리 성공을 확인한 후 다음 시나리오를 시작합니다.
+		const int32 PreviousIndex = GetActiveBatchEntry(*Panel);
+		if (Panel->BatchIndex != INDEX_NONE)
+		{
+			if (!Panel->Entries.IsValidIndex(PreviousIndex) || !RecordBatchResult(*Panel))
 			{
+				FinishBatch(*Panel, TEXT("이번 실행의 종료 결과를 확인하지 못해 배치를 중단했습니다. Output Log를 확인하세요."));
 				return;
 			}
-
-			if (Panel->BatchIndex != INDEX_NONE && Panel->Entries.IsValidIndex(Panel->BatchIndex))
+			const FTestEntry& Previous = Panel->Entries[PreviousIndex];
+			if (!Previous.Diagnostic.bCleanupSucceeded)
 			{
-				const FDiagnosticRecord& PrevDiag = Panel->Entries[Panel->BatchIndex].Diagnostic;
-				if (!PrevDiag.bCleanupSucceeded)
-				{
-					Panel->bBatchRunning = false;
-					Panel->BatchNotice = FString::Printf(
-						TEXT("정리 실패로 배치 즉시 중단: %s"), *Panel->Entries[Panel->BatchIndex].ActorName);
-					return;
-				}
-			}
-
-			const int32 NextIndex = Panel->BatchIndex + 1;
-			if (!Panel->Entries.IsValidIndex(NextIndex))
-			{
-				Panel->bBatchRunning = false;
-				Panel->BatchIndex = INDEX_NONE;
-				Panel->BatchNotice = TEXT("순차 전체 실행(Run All)이 완료되었습니다.");
+				FinishBatch(*Panel, FString::Printf(TEXT("정리 실패로 배치 즉시 중단: %s"), *Previous.ActorName));
 				return;
 			}
+		}
 
-			Panel->BatchIndex = NextIndex;
-			Panel->SelectedIndex = NextIndex;
-			if (!StartEntryTest(World, *Panel, NextIndex))
-			{
-				Panel->bBatchRunning = false;
-				Panel->BatchNotice = FString::Printf(
-					TEXT("배치 실행 실패로 중단: %s"), *Panel->Entries[NextIndex].ActorName);
-			}
+		const int32 NextIndex = Panel->BatchIndex + 1;
+		if (!Panel->BatchTargets.IsValidIndex(NextIndex))
+		{
+			FinishBatch(*Panel, TEXT("순차 배치 실행이 완료되었습니다."));
+			return;
+		}
+		Panel->BatchIndex = NextIndex;
+		const int32 EntryIndex = Panel->BatchTargets[NextIndex];
+		// 배치가 진행되어도 사용자가 열어 둔 진단의 선택은 유지합니다.
+		if (!StartEntryTest(World, *Panel, EntryIndex))
+		{
+			FinishBatch(*Panel, TEXT("시험 시작 요청에 실패하여 배치를 중단했습니다."));
 		}
 	}
 
@@ -442,127 +602,72 @@ private:
 			return;
 		}
 
+		static const GameQA::FGameQADashboardConfig Config = {
+			"Pet QA | Compact v3###PetAI_CompactDashboard_v3", "Pet QA",
+			"L_PetCommands",
+			"L_PetCommands에 배치된 APetCommandsFunctionalTest 액터가 없습니다.",
+			"Alt+Q: ImGui 입력 전환  |  Saved/Logs/BornToEndure.log",
+			"Module: BornToEndurePetAITests  |  Map: L_PetCommands"
+		};
 		IFunctionalTestingModule& FunctionalTesting = IFunctionalTestingModule::Get();
 		const UFunctionalTestingManager* Manager = FunctionalTesting.GetCurrentManager();
-		const bool bAnotherWorld = !IsFunctionalTestWorld(World) || (Manager && Manager->GetOuter() != World);
-		const bool bAnyRunning = (Manager && Manager->IsRunning()) || FunctionalTesting.IsActivationPending();
-		const bool bCanStart = !bAnyRunning && !bAnotherWorld && !Panel->bBatchRunning && Panel->Entries.Num() > 0;
-
-		ImGui::SetNextWindowSize(ImVec2(520.f, 440.f), ImGuiCond_FirstUseEver);
-		if (ImGui::Begin("Pet AI 시험###PetAI_SharedRunner"))
+		GameQA::FGameQADashboardView View{ Config, Panel->Phases, Panel->BatchResults, Panel->RequestError, Panel->BatchNotice };
+		View.Entries.Reserve(Panel->Entries.Num());
+		for (const FTestEntry& Entry : Panel->Entries)
 		{
-			ImGui::TextWrapped("Alt+Q로 ImGui 입력을 전환합니다. 로그: Saved/Logs/BornToEndure.log | 필터: BornToEndure.PetAI.P04");
-			ImGui::Separator();
-
-			// 상단 제어 버튼
-			ImGui::BeginDisabled(!bCanStart);
-			if (ImGui::Button("선택 실행"))
+			View.Entries.Add(&Entry);
+		}
+		View.bAnotherWorld = !IsFunctionalTestWorld(World) || (Manager && Manager->GetOuter() != World);
+		View.bBusy = (Manager && Manager->IsRunning()) || FunctionalTesting.IsActivationPending();
+		View.bBatchRunning = Panel->bBatchRunning;
+		View.bHasQueuedRequest = Panel->QueuedStartIndex != INDEX_NONE || Panel->bAbortQueued || Panel->bResetQueued || Panel->bClearQueued;
+		View.bCanAbort = !View.bAnotherWorld && !Panel->bAbortQueued
+			&& (View.bBusy || View.bBatchRunning || Panel->QueuedStartIndex != INDEX_NONE);
+		View.BatchTargetCount = Panel->BatchTargets.Num();
+		View.BatchTargets = &Panel->BatchTargets;
+		View.PendingEntryIndex = Panel->QueuedStartIndex;
+		// 현재 실행 대상은 선택 상태와 무관합니다. 실제 실행 Actor를 우선합니다.
+		if (!View.bAnotherWorld)
+		{
+			for (int32 Index = 0; Index < Panel->Entries.Num(); ++Index)
 			{
-				Panel->BatchNotice.Reset();
-				Panel->QueuedStartIndex = Panel->SelectedIndex;
-			}
-			ImGui::SameLine();
-			if (ImGui::Button("전체 순차 실행 (Run All)"))
-			{
-				Panel->RequestError.Reset();
-				Panel->BatchNotice = TEXT("순차 배치 실행 중...");
-				Panel->bBatchRunning = true;
-				Panel->BatchIndex = INDEX_NONE;
-			}
-			ImGui::EndDisabled();
-
-			ImGui::SameLine();
-			ImGui::BeginDisabled(!bAnyRunning && !Panel->bBatchRunning);
-			if (ImGui::Button("중단 (Abort)"))
-			{
-				Panel->bAbortQueued = true;
-			}
-			ImGui::EndDisabled();
-
-			ImGui::SameLine();
-			ImGui::BeginDisabled(bAnyRunning || Panel->bBatchRunning);
-			if (ImGui::Button("상태 초기화 (Reset)"))
-			{
-				Panel->bResetQueued = true;
-			}
-			ImGui::SameLine();
-			if (ImGui::Button("진단 지우기"))
-			{
-				for (FTestEntry& Entry : Panel->Entries)
+				const APetCommandsFunctionalTest* Test = Panel->Entries[Index].Test.Get();
+				if (IsValid(Test) && Test->IsRunning())
 				{
-					Entry.Diagnostic = FDiagnosticRecord();
+					View.ActiveEntryIndex = Index;
+					break;
 				}
-				Panel->BatchNotice.Reset();
-				Panel->RequestError.Reset();
 			}
-			ImGui::EndDisabled();
-
-			if (!Panel->RequestError.IsEmpty())
+			if (View.ActiveEntryIndex == INDEX_NONE)
 			{
-				ImGui::TextColored(ImVec4(0.95f, 0.30f, 0.30f, 1.f), "%s", TCHAR_TO_UTF8(*Panel->RequestError));
-			}
-			if (!Panel->BatchNotice.IsEmpty())
-			{
-				ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*Panel->BatchNotice));
-			}
-
-			ImGui::Separator();
-			if (Panel->Entries.Num() == 0)
-			{
-				ImGui::TextWrapped("L_PetCommands에 배치된 APetCommandsFunctionalTest 액터가 없습니다.");
-			}
-			else
-			{
-				// 시나리오 목록 및 상태 배지
-				ImGui::TextUnformatted("시나리오 목록:");
-				for (int32 i = 0; i < Panel->Entries.Num(); ++i)
-				{
-					const FTestEntry& Entry = Panel->Entries[i];
-					const EPetAIScenarioStage Stage = Entry.Diagnostic.LastStage;
-					const ImVec4 Color = GetStatusColor(Stage);
-
-					ImGui::PushID(i);
-					ImGui::TextColored(Color, "[%s]", GetStatusLabel(Stage));
-					ImGui::SameLine();
-					const FString RowLabel = FString::Printf(TEXT("%s (%s)"), *Entry.ActorName, *Entry.ScenarioId.ToString());
-					if (ImGui::Selectable(TCHAR_TO_UTF8(*RowLabel), Panel->SelectedIndex == i))
-					{
-						Panel->SelectedIndex = i;
-					}
-					ImGui::PopID();
-				}
-
-				ImGui::Separator();
-				const FTestEntry& Selected = Panel->Entries[Panel->SelectedIndex];
-				const FScenarioMeta Meta = GetScenarioMeta(Selected.ScenarioId);
-				const FDiagnosticRecord& Diag = Selected.Diagnostic;
-
-				ImGui::TextUnformatted(Meta.Title);
-				ImGui::TextWrapped("목적: %s", Meta.Purpose);
-				ImGui::TextWrapped("사전조건: %s", Meta.Prerequisites);
-				ImGui::TextWrapped("기대 동작: %s", Meta.Expected);
-				ImGui::Separator();
-
-				ImGui::TextColored(GetStatusColor(Diag.LastStage), "상태: %s", GetStatusLabel(Diag.LastStage));
-				ImGui::SameLine();
-				ImGui::Text("| 경과: %.2f / %.2f s | 정리: %s",
-					Diag.ElapsedSeconds, Diag.TimeoutSeconds, Diag.bCleanupSucceeded ? "성공" : "실패");
-
-				if (Diag.ExecutionId.IsValid())
-				{
-					ImGui::Text("ExecutionId: %s", TCHAR_TO_UTF8(*Diag.ExecutionId.ToString()));
-				}
-				if (!Diag.LiveDetail.IsEmpty())
-				{
-					ImGui::TextWrapped("진행 상세: %s", TCHAR_TO_UTF8(*Diag.LiveDetail));
-				}
-				if (!Diag.Summary.IsEmpty())
-				{
-					ImGui::TextWrapped("결과/진단: %s", TCHAR_TO_UTF8(*Diag.Summary));
-				}
+				View.ActiveEntryIndex = Panel->bBatchRunning ? GetActiveBatchEntry(*Panel) : Panel->QueuedStartIndex;
 			}
 		}
-		ImGui::End();
+		View.BatchElapsedSeconds = Panel->bBatchRunning ? FMath::Max(0.0, FPlatformTime::Seconds() - Panel->BatchStartedAt) : Panel->BatchElapsedSeconds;
+
+		ApplyDashboardAction(*Panel, GameQA::DrawDashboard(View, *Panel));
+	}
+
+	// 렌더러의 명령은 기존 World Tick 큐와 배치 실행 경로로만 전달합니다.
+	void ApplyDashboardAction(FTestPanel& Panel, const GameQA::FGameQADashboardAction& Action)
+	{
+		using ECommand = GameQA::EGameQADashboardCommand;
+		switch (Action.Command)
+		{
+		case ECommand::RunAll: QueueBatch(Panel, false); break;
+		case ECommand::RunSelected:
+			if (Panel.Entries.IsValidIndex(Action.EntryIndex))
+			{
+				Panel.BatchNotice.Reset();
+				Panel.QueuedStartIndex = Action.EntryIndex;
+			}
+			break;
+		case ECommand::RetryFailed: QueueBatch(Panel, true); break;
+		case ECommand::Abort: Panel.bAbortQueued = true; break;
+		case ECommand::Reset: Panel.bResetQueued = true; break;
+		case ECommand::ClearDiagnostics: Panel.bClearQueued = true; break;
+		default: break;
+		}
 	}
 
 	void OnWorldCleanup(UWorld* World, bool, bool)

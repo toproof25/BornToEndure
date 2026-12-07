@@ -8,14 +8,19 @@
 #include "CoreMinimal.h"
 #include "AIController.h"
 #include "GameplayTagContainer.h"
+#include "AI/Pet/PetCommandPolicy.h"
 #include "AI/Pet/PetStateTreeTasks.h"
+#include "Component/PetCombatComponent.h"
 #include "PetCompanionAIController.generated.h"
 
 class APawn;
 class APetCompanionCharacter;
 class UBehaviorTree;
+class UPetActiveSkillDataAsset;
+class UPetCombatComponent;
 class UStateTree;
 class UStateTreeAIComponent;
+struct FPetActiveSkillCastResult;
 
 UCLASS()
 class BORNTOENDURE_API APetCompanionAIController : public AAIController
@@ -122,6 +127,11 @@ public:
 	EStateTreeRunStatus UpdateRoam(const FPetAIExecutionKey& Key, uint64 Generation);
 	void StopRoam(const FPetAIExecutionKey& Key, uint64 Generation);
 
+	/** 액티브 스킬 시전 보호 구간을 시작·갱신·정리합니다. */
+	bool StartActiveSkillCast(const FPetAIExecutionKey& Key, uint64 Generation);
+	EStateTreeRunStatus UpdateActiveSkillCast(const FPetAIExecutionKey& Key, uint64 Generation);
+	void StopActiveSkillCast(const FPetAIExecutionKey& Key, uint64 Generation);
+
 	/** 펫 중심 Enemy 객체 채널(ECC_GameTraceChannel3) 적격 후보를 결정적 순서로 탐지합니다. */
 	void DetectCombatCandidates(TArray<FCombatTargetRef>& OutCandidates) const;
 
@@ -135,6 +145,19 @@ public:
 	EPetAttackPointFailureReason FindNormalAttackPosition(const FCombatTargetRef& TargetRef,
 		FVector& OutLocation, bool& bOutAlreadyInAttackPosition) const;
 
+	/**
+	 * 지정 스킬의 3D CastRangeCm과 LOS를 기준으로 시전 위치를 탐색합니다.
+	 * @param Skill 유효 액티브 스킬 정의
+	 * @param TargetRef 고정 세대 적 대상 참조
+	 * @param bBypassBoundary Guard+Stop D02 예외처럼 경계 제한을 일시 해제할지 여부
+	 * @param OutLocation 유효한 시전/접근 위치
+	 * @param bOutAlreadyInCastPosition 현재 위치에서 즉시 시전 가능 여부
+	 * @return 실패 사유(성공 시 None)
+	 */
+	EPetAttackPointFailureReason FindActiveSkillPosition(const UPetActiveSkillDataAsset& Skill,
+		const FCombatTargetRef& TargetRef, bool bBypassBoundary,
+		FVector& OutLocation, bool& bOutAlreadyInCastPosition) const;
+
 	/** 지정 위치에서 대상 적까지 ECC_WorldStatic 시야선(LOS)이 확보되는지 검사합니다. */
 	bool HasLineOfSightToEnemy(const FVector& FromWorldLocation, const AActor& Enemy) const;
 
@@ -147,14 +170,48 @@ public:
 	double GetNextRoamRetryAfter() const { return NextRoamRetryAfter; }
 
 private:
+	struct FActiveSkillCastTracking
+	{
+		FPetAIExecutionKey Key;
+		uint64 PossessGeneration = 0;
+		uint64 OrderSequence = 0;
+		uint64 LifeGeneration = 0;
+		uint64 ActionGeneration = 0;
+		FName ExpectedSkillId = NAME_None;
+		FCombatTargetRef TargetRef;
+		uint32 CastGeneration = 0;
+		bool bStartingCast = false;
+		bool bCastActive = false;
+		bool bFinalized = false;
+		bool bLastCastSucceeded = false;
+		TOptional<FPetActiveSkillCastResult> PendingResult;
+
+		void Reset()
+		{
+			*this = FActiveSkillCastTracking();
+		}
+	};
+
 	bool GetReturnAnchor(const APetCompanionCharacter& Pet, FVector& OutAnchor, FVector& OutGoal) const;
 	bool GetTacticCombatBoundary(const APetCompanionCharacter& Pet, FVector& OutAnchor, float& OutEffectiveRadius, float& OutReturnRadius) const;
 	bool IssueMoveToLocation(const FPetAIExecutionKey& Key, uint64 Generation, const FVector& Destination, float AcceptanceRadius);
 	void CancelActiveMove();
 	void RevokeAllCombatAuthority();
 	void ResetAutonomousRuntimeState();
+	void BindCombatDelegates(APetCompanionCharacter* Pet);
+	void UnbindCombatDelegates();
+	void HandleActiveSkillCastEnded(const FPetActiveSkillCastResult& Result);
+	void HandleEffectiveActiveSkillChanged(const UPetActiveSkillDataAsset* NewSkill, uint32 LoadGeneration);
+	void FinalizeTrackedSkillCast(const FPetActiveSkillCastResult& Result);
+	bool TryBuildAutoSkillKey(APetCompanionCharacter& Pet, const FPetCommandState& State,
+		const FCombatTargetRef& CandidateEnemy, bool bCandidateEnemyValid, FPetAIExecutionKey& InOutKey);
 
 	FPetMoveRequestTracker ActiveMove;
+	FActiveSkillCastTracking ActiveSkillCastTracking;
+	TWeakObjectPtr<UPetCombatComponent> BoundCombatComp;
+	FDelegateHandle ActiveSkillCastEndedHandle;
+	FDelegateHandle EffectiveActiveSkillChangedHandle;
+	FCombatTargetRef SuspendedAutonomousCombatTarget;
 	FVector ReturnGoal = FVector::ZeroVector;
 	FVector ReturnAnchor = FVector::ZeroVector;
 	FVector ApproachGoal = FVector::ZeroVector;

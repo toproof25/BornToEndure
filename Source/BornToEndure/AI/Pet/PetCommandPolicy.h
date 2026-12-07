@@ -15,7 +15,7 @@ enum class EPetCommandReason : uint8
 {
 	None, WrongRecipient, NotReady, Downed, Gone, Duplicate, Stale, InvalidPayload, TargetLost, UnsupportedTarget,
 	SkillUnavailable, MovementOwnedByPlayer, Deadline, PathFailed, EffectFailed, Replaced, SettingsChanged,
-	UnsupportedExecutor
+	UnsupportedExecutor, InvalidTarget
 };
 
 /** 대상과 스킬은 발령 당시의 값입니다. ExpiresAtSeconds는 주입된 시계와 같은 단위입니다. */
@@ -37,6 +37,7 @@ struct FPetCommand
 /** 호출자가 각 주문의 스냅샷으로 검사한 값입니다. 검증되지 않은 대상은 기본 거부합니다. */
 struct FPetCommandEligibility
 {
+	bool bTargetSpecified = true;
 	bool bTargetCurrent = false;
 	bool bSupportedTarget = true;
 	bool bSkillAvailable = false;

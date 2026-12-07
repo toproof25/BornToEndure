@@ -8,6 +8,7 @@ This is the entry point for P08. Apply project-root AGENTS.md and applicable rou
 - [Architecture.md](Architecture.md): §§3, 6–9, 11–12 (input, data owners, integration and test isolation). Section numbers in the source below refer to that file.
 - [PetAIReworkPlanning.md](../../Guides/PetAIReworkPlanning.md): authoritative approved R/D policy and F extension contracts applicable to this phase.
 - [Validation.md](Validation.md): common verification procedure and path conventions.
+- [TestingAndDebugging.md](../../Reference/TestingAndDebugging.md#shared-gameqa-dashboard-architecture): current shared GameQA renderer, adapter, execution contracts and verification limits.
 - [IntegrationAndTraceability.md](IntegrationAndTraceability.md): relevant R/D/F/H/M rows, phase tests and integration evidence; do not execute unrelated later-phase tests by default.
 
 ### Phase dependencies
@@ -27,13 +28,15 @@ Read the listed prior phase Output Contracts and relevant Progress Record / test
 
 ## Output Contracts
 
-PLANNED output, not delivered: game input and HUD/marker feedback; shared ImGui runner registration, individual and sequential batch execution, cleanup and isolation. P09 consumes actual game entry points and target separation. Completion requires T08 and existing detail/shop/reward regression.
+PLANNED P08 output, not delivered: game input and HUD/marker feedback; PetTest access to individual and sequential Functional Test execution with safe environment routing, cleanup and isolation. Reuse existing GameQA presentation, Pet adapter and runner where they satisfy the requirements; verify missing integration rather than rebuilding implemented infrastructure. P09 consumes actual game entry points and target separation. Completion requires T08 and existing detail/shop/reward regression.
 
 ## Source Phase Plan and Progress Record
 
 The following preserves the original plan, including historical implementation snapshots, Proposed names, source prerequisites, tests, risks, rollback and progress. Latest recorded results take precedence over historical descriptions of what was still planned; check the live branch before acting.
 
 **Status:** PLANNED
+
+**Review gate (planned):** R1; R2 if shared execution or cross-module/lifetime contracts change. Review triggered gaps in input isolation, HUD lifetime, PetTest access and QA execution/cleanup before P09. See [INDEX.md](INDEX.md#risk-based-review-gates) for evidence requirements.
 
 **Objective**　Send actual commands via keyboard/HUD and expose per-Pet receipt reason and progress.
 
@@ -51,20 +54,21 @@ The following preserves the original plan, including historical implementation s
 | Add | Proposed under /Game/EnhacedInput/InputAction/: IA_PetSelect1–4, IA_PetSelectAll, IA_PetFollow, IA_PetFree, IA_PetGuard, IA_PetStop, IA_PetAutoSkill, IA_PetSetFocus, IA_PetClearFocus, IA_PetAttack, IA_PetRecall, IA_PetUseSkill, IA_PetReset | Digital InputActions (Proposed) | Bind each action Started to same command API | Identify new selection/command even with another key held |
 | Modify | /Game/EnhacedInput/IMC_PlayerInputMappingContext, /Game/Bluepinrts/BP_PlayerCharacter | Mapping/InputAction defaults | Connect individual/all selection and command keys | Execute in actual game |
 | Modify | UI/PlayerHUDWidget.h/.cpp, /Game/UI/Main/WBP_PlayerHUDWidget | Combat slots/command results/Guard display (Proposed) | Display selection, per-recipient reason, Guard coordinates | Feedback in game even with ImGui off |
-| Modify | DebugCode/PetDebugComponent.h/.cpp | DrawManagementTab, DrawSelectedPet, ApplyPendingAction | Query/command/regression scenario execution and result display | Reuse existing debug window |
-| Modify | Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp (P03 Proposed) | Scenario Registry, RunAll, Batch Runner (Proposed) | Execute registered scenarios in specified order and aggregate results | Automate batch tests |
-| Modify | DebugCode/PetDebugComponent.h/.cpp | DrawManagementTab, Run All button, Batch Status (Proposed) | Invoke shared runner; display progress, individual and overall results | ImGui test controls |
-| Modify | Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp (P03 Proposed) | Prepare, Execute, Cleanup (Proposed) | Shared scenario initialization/execution/cleanup/Timeout | Prevent cross-test state contamination |
-| Modify | /Game/Tests/PetAI/BP_FT_PetCommands, /Game/Tests/PetAI/L_PetCommands, Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp (P03 Proposed) | FunctionalTest, common runner | Add obstacles/Nav/multiple Pet input/integration scenarios | Preserve original PetTest and waves |
+| Modify if needed | DebugCode/PetDebugComponent.h/.cpp | DrawManagementTab, DrawSelectedPet, ApplyPendingAction | Gameplay state inspection, command controls and compatible observation; expose only an approved development entry point if PetTest integration needs it | Preserve existing debug window without a Runtime dependency on Editor QA |
+| Modify if needed | Source/BornToEndurePetAITests/BornToEndurePetAITestsModule.cpp, PetAIWorldScenario.h/.cpp | Existing discovery, adapter, batch management and system runner | Extend only missing scenarios, supported-world integration and execution eligibility; preserve existing common batch semantics | Reuse current QA execution infrastructure |
+| Reuse; modify only approved gaps | Source/BornToEndurePetAITests/QA/GameQADashboard.{h,cpp}, GameQADashboardStyle.h, GameQATestTypes.h; Pet adapter | Existing shared Dashboard View/Action/Diagnostic contracts | Present test controls, progress and results through the common renderer; preserve design and ownership | No duplicate test UI or Runtime-to-Editor dependency |
+| Modify if needed | Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp | Existing preparation, execution, cleanup and timeout paths (verify actual symbols) | Extend relevant fixtures and cleanup only for missing P08 requirements | Prevent cross-test state contamination |
+| Modify if needed | /Game/Tests/PetAI/BP_FT_PetCommands, /Game/Tests/PetAI/L_PetCommands, Source/BornToEndurePetAITests/PetAIWorldScenario.h/.cpp | Existing FunctionalTest Actor and system runner | Add or reuse obstacles/Nav/multiple Pet input/integration scenarios | Preserve original PetTest and waves |
 
 **Implementation Details**
 
 - Keys 1–4/all 0 remain Proposed; finalize after P00 conflict check. Connect separate Focus set/clear, Attack issuance, enemy UseSkill, tactic/Recall/Reset to same command contract via Enhanced Input Started. Combined control uses current Focus designation result. Guard point undergoes Nav validation. Test command conflicts during shop/reward/text/ImGui focus.
 - HUD displays combat slots, Player Focus, per-command target/result, Guard marker from source snapshots. Restore from current values on widget recreation and unbind Delegate. InteractTarget uses test entry until production target exists.
-- ImGui displays Player Focus, per-Pet target/life generation, execution purpose/sequence/action generation/Move ID, skill phase, roam location, Guard checks and terminal reasons. Deliver individual/Run All/Abort through existing deferred actions. Proposed test module registers execution callbacks at development debug entry and unregisters on shutdown. Hide test execution buttons when no registration.
-- PetTest ImGui provides scenario selection, environment preparation, individual execution, Run All, failure reason lookup. Execute only safe cases in current world. For others display prerequisites and let developer open isolated level to continue same execution flow. On map change terminate previous run and verify cleanup before starting next Fixture.
+- Gameplay debug ImGui displays Player Focus, per-Pet target/life generation, execution purpose/sequence/action generation/Move ID, skill phase, roam location, Guard checks and terminal reasons. The shared GameQA Dashboard displays scenario controls and diagnostics; the Editor Pet adapter handles individual/Run All/Abort outside the renderer. For PetTest access, choose a compatible Editor-owned integration or approved minimal development registration/entry point; unregister on shutdown. Hide test execution controls when no safe registration exists. Do not introduce a Runtime dependency on Editor modules.
+- Preserve PetTest ImGui access to scenario selection, environment preparation, individual execution, Run All and failure lookup (T08e/T08h). The current Pet QA adapter is documented for `L_PetCommands`; PetTest support is not established. Verify actual entry points and propose the missing integration in the P08 Change Plan. Execute only safe cases in the current world; for others display prerequisites and route the developer to the isolated level. On map change terminate the previous run and verify cleanup before starting the next Fixture.
+- Keep display/search filters independent of Run All/Retry Failed scope. T08h environment filtering means explicit execution eligibility, not a change to display filtering; report unsupported scenarios as SKIPPED with reasons and retain the approved aggregation contract. Do not silently drop scenarios.
 - Execute Prepare→Execute→condition/event/Timeout→verify Cleanup→next. Compare before/after occupancy and async spawn, Enemy generation/wave/pool, attack/cast timers, Delegate/path/persistent effects/asset loading, Subsystems and reservations. Require independent world or level restart if full reset needed.
-- Continue after failure/Timeout only if cleanup succeeds. Cleanup failure stops batch and blocks next execution until reinitialized. Reject duplicate batches. Abort cleans current execution and records CANCELLED without new execution. SKIPPED links unsupported environment or unmet prerequisite reason. Display scenario ID, elapsed time, sequence, GUID/request/execution IDs, result/failure reason and aggregates.
+- Continue after failure/Timeout only if cleanup succeeds. Cleanup failure stops batch and blocks next execution until reinitialized. Reject duplicate batches. Abort cleans current execution and records cancellation without new execution (present as the existing `Aborted` QA state; retain the original CANCELLED outcome semantics). SKIPPED links unsupported environment or unmet prerequisite reason. Display scenario ID, elapsed time, sequence, GUID/request/execution IDs, result/failure reason and aggregates.
 
 **Editor and Asset Tasks**　Verify UI and ImGui in original PetTest. Isolated test map contains start point, continuous/disconnected NavMesh, LOS wall, targets, four spawn points, AFunctionalTest-based BP. BP handles only P03 runner start/result notification→FinishTest. Before WBP edit inspect actual parent/tree/BindWidget/input consumption; compile/save/reload. Finalize exact action keys after P00 conflict survey together with control proposal below.
 
@@ -91,11 +95,10 @@ The following preserves the original plan, including historical implementation s
 
 **Compatibility and Risks**　Combining existing Pet detail selection with command selection may change shop recipient. HUD must not mutate simulation state.
 
-**Rollback Boundary**　Remove input mapping/HUD/marker/Batch UI and test Fixture extensions; preserve P03 individual runner and command contracts.
+**Rollback Boundary**　Remove only P08 input mapping/HUD/marker, PetTest QA integration and test Fixture extensions; preserve pre-existing GameQA Dashboard, Pet runner, batch behavior and command contracts.
 
 **Non-Goals**　Production map placement, new input framework, general UI redesign.
 
 <a id="progress-record"></a>
 
 **Progress Record**　Implementation NOT RUN · no files/assets changed · tests NOT RUN · open items/decisions and next-phase condition: proceed to P09 when all commands pass through normal game entry and test formation.
-

@@ -1,6 +1,6 @@
 # Player, Progression, and Merchant Store
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Blueprint component attachments on `BP_PlayerCharacter`, Enhanced Input assets under `Content/EnhacedInput/`, `BP_Merchant`, and `DT_StatItem` / `DT_WeaponItem` row contents are **unverified (UE-MCP unavailable)**.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Blueprint component attachments on `BP_PlayerCharacter`, Enhanced Input assets under `Content/EnhacedInput/`, `BP_Merchant`, and `DT_StatItem` / `DT_WeaponItem` row contents are **unverified (UE-MCP unavailable during the original inspection)**.
 
 ## 1. Purpose and Boundaries
 
@@ -195,4 +195,4 @@ Canonical 9-field contracts for all delegates owned by this system. Reconciled i
 ## 6. Validation and Limitations
 
 - **Automated tests:** `PetItemStatTests.cpp` (`FPetItemTransactionTest`) directly tests `UPlayerExperienceComponent::TrySpendGoldForPurchase` (insufficient gold, negative price, rollback, reentrancy block, concurrent kill-gold preservation), and `WeaponEffectTests.cpp` exercises store/weapon purchase preparation paths. `GameDebugActor` exposes non-shipping debug EXP/Level/Gold grants (`TryAddDebugExperience`, `TryGrantDebugLevel`, `TryAddDebugGold`). See [Testing and Debugging](../Reference/TestingAndDebugging.md). **Not executed in this documentation pass.**
-- **Unverified (UE-MCP unavailable):** `BP_PlayerCharacter` Blueprint-added components (`UStatComponent`, `UInteractionComponent`, `UEnemyDetectorComponent`), Enhanced Input mapping assets, `BP_Merchant` collision channels, and `DT_StatItem` / `DT_WeaponItem` row contents.
+- **Unverified (UE-MCP unavailable during the original inspection):** `BP_PlayerCharacter` Blueprint-added components (`UStatComponent`, `UInteractionComponent`, `UEnemyDetectorComponent`), Enhanced Input mapping assets, `BP_Merchant` collision channels, and `DT_StatItem` / `DT_WeaponItem` row contents.

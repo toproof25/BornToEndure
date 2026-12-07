@@ -1,6 +1,6 @@
 # Enemies and Status Effects
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Blueprint CDO defaults, `DT_EnemyData` rows, `BT_BaseEnemy` / `BB_BaseEnemy` graphs, and `DA_Status_*` asset values are **unverified (UE-MCP unavailable)**.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Blueprint CDO defaults, `DT_EnemyData` rows, `BT_BaseEnemy` / `BB_BaseEnemy` graphs, and `DA_Status_*` asset values are **unverified (UE-MCP unavailable during the original inspection)**.
 
 ## 1. Purpose and Boundaries
 
@@ -117,7 +117,7 @@ Canonical 9-field contracts for all delegates owned by this system. Reconciled i
 - **Exact signature:** `void(const FEnemyRewardPayload& EnemyRewardPayload)`
 - **Purpose:** Delivers accumulated EXP, Gold, killer Pet row name, and per-Pet damage map when an enemy dies from a Pet-sourced killing blow.
 - **Emission/invocation:** `ABaseEnemyCharacter::HandleDeath` (`Source/BornToEndure/Character/Enemy/BaseEnemyCharacter.cpp`), guarded by `if (bGrantPetReward)` after `bDeathHandled = true` and generation validation.
-- **Binding and receiver:** `UPlayerExperienceComponent::RegisterEnemyPayload` (`Source/BornToEndure/Component/PlayerExperienceComponent.cpp`) binds `UPlayerExperienceComponent::OnEnemyKilledHandler` via `RemoveDynamic` + `AddDynamic` (called by `AEnemySpawner` when spawning pooled enemies). Blueprint bindings via `BlueprintAssignable` are **unverified (UE-MCP unavailable)**.
+- **Binding and receiver:** `UPlayerExperienceComponent::RegisterEnemyPayload` (`Source/BornToEndure/Component/PlayerExperienceComponent.cpp`) binds `UPlayerExperienceComponent::OnEnemyKilledHandler` via `RemoveDynamic` + `AddDynamic` (called by `AEnemySpawner` when spawning pooled enemies). Blueprint bindings via `BlueprintAssignable` are **unverified (UE-MCP unavailable during the original inspection)**.
 - **Unbinding and lifetime:** `UPlayerExperienceComponent` calls `RemoveDynamic` before re-binding on spawn reuse. `ABaseEnemyCharacter` **never clears or unbinds** `OnEnemyKilled` in `DeactivateActor_Implementation` or `EndPlay`.
 - **Downstream effect:** `UPlayerExperienceComponent::OnEnemyKilledHandler` grants EXP/Gold, checks level-up, and forwards `KillerPetId` / `PetDamageMap` / `TotalDamageReceiced` to `ACombatPlayerState::UpdateDamageStats`. See [Player and Progression](./PlayerAndProgression.md) and [Game Flow and Session](./GameFlowAndSession.md).
 - **Evidence/status:** Source-confirmed (C++); Blueprint dynamic bindings unverified.
@@ -128,7 +128,7 @@ Canonical 9-field contracts for all delegates owned by this system. Reconciled i
 - **Exact signature:** `void(ABaseEnemyCharacter* Enemy)`
 - **Purpose:** Intended *(inferred from name/declaration)* to notify observers when a pooled enemy deactivates.
 - **Emission/invocation:** None confirmed in C++ source.
-- **Binding and receiver:** None confirmed in C++ source; Blueprint bindings unverified (UE-MCP unavailable).
+- **Binding and receiver:** None confirmed in C++ source; Blueprint bindings unverified (UE-MCP unavailable during the original inspection).
 - **Unbinding and lifetime:** N/A (never bound/emitted in C++).
 - **Downstream effect:** None in C++.
 - **Evidence/status:** Source-confirmed **unused** in C++; Blueprint usage unverified.
@@ -183,4 +183,4 @@ Canonical 9-field contracts for all delegates owned by this system. Reconciled i
 ## 6. Validation and Limitations
 
 - **Automated tests:** `Source/BornToEndure/Tests/PetDamageTests.cpp`, `PetStatusEffectTests.cpp`, and `WeaponEffectTests.cpp` test elemental resistance, generation guards, `AttackId` deduplication, status stacking/DoT/expiration, and enemy death reward gating. See [Testing and Debugging](../Reference/TestingAndDebugging.md). **Not executed in this documentation pass.**
-- **Unverified (UE-MCP unavailable):** `DT_EnemyData` balance values, `DA_Status_*` effect definitions, `BT_BaseEnemy` behavior tree structure, and any Blueprint `OnEnemyKilled` / `OnEnemyDeactivated` bindings.
+- **Unverified (UE-MCP unavailable during the original inspection):** `DT_EnemyData` balance values, `DA_Status_*` effect definitions, `BT_BaseEnemy` behavior tree structure, and any Blueprint `OnEnemyKilled` / `OnEnemyDeactivated` bindings.

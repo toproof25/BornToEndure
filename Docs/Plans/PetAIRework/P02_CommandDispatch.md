@@ -98,4 +98,3 @@ Initial run failed T02b–T02e because ownership judgment assumed Pet Actor Owne
 **Logs**　`C:/Users/Public/Documents/ESTsoft/CreatorTemp/` contains `BornToEndure-P02-UBT.log` and `BornToEndure-P02-Automation-Retry.log`. Initial failure recorded in `BornToEndure-P02-Automation.log` at same location.
 
 **Next work — P03 change plan**　Specify files/assets to verify test DA single StateTree Brain, same-Leaf intent replacement, Functional discovery/execution. Check existing BT Pet and performance-test references, then obtain change approval under AGENTS.md.
-

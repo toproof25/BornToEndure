@@ -1,6 +1,6 @@
 # Data and Asset Contracts
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, with uncommitted Pet AI StateTree/CommandPolicy changes in the worktree). `.uasset` row contents and Blueprint CDO overrides are **unverified (UE-MCP unavailable)** unless backed by C++ or `.ini` definitions.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, with uncommitted Pet AI StateTree/CommandPolicy changes in the worktree). `.uasset` row contents and Blueprint CDO overrides are **unverified (UE-MCP unavailable during the original inspection)** unless backed by C++ or `.ini` definitions.
 
 This document is the canonical reference for project-wide `UDataTable` row schemas, `UPrimaryDataAsset` / `UDataAsset` hierarchies, `AssetManager` primary asset registrations, GameplayTags, and custom collision channels. System-specific runtime behavior lives in the corresponding system documents under [`../Systems/`](../INDEX.md).
 
@@ -131,4 +131,4 @@ Configured in `Config/DefaultEngine.ini`:
 ## 5. Validation and Limitations
 
 - **Source-confirmed:** All row structs, DataAsset UPROPERTY definitions, `PrimaryAssetType` paths, GameplayTags, and custom collision channels above are verified directly from C++ headers and `Config/*.ini`.
-- **Unverified (UE-MCP unavailable):** Actual row keys/values inside `DT_*.uasset`, curve keys inside `CT_WaveDifficulty.uasset`, asset property assignments inside `DA_*.uasset`, and Blueprint collision preset overrides on `BP_*` actors were not inspected.
+- **Unverified (UE-MCP unavailable during the original inspection):** Actual row keys/values inside `DT_*.uasset`, curve keys inside `CT_WaveDifficulty.uasset`, asset property assignments inside `DA_*.uasset`, and Blueprint collision preset overrides on `BP_*` actors were not inspected.

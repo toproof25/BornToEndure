@@ -96,7 +96,7 @@ Use official UE documentation, installed engine source code, plugin source code,
 
 ## 5. Final Functional Specification
 
-This section is the source of truth for gameplay policy. The [implementation plan](../Plans/PetAIRework.md) records engine choices, phase scope, and evidence. Names for new APIs and values are proposed.
+This section is the source of truth for gameplay policy. The [implementation plan](../Plans/PetAIRework/INDEX.md) records engine choices, phase scope, and evidence. Names for new APIs and values are proposed.
 
 ### R01. Pet Selection and Command Dispatch
 
@@ -198,7 +198,7 @@ Keep future visit memory and candidate scoring behind the roaming provider. Deli
 | DELEGATED | Concrete names, record shape, engine or custom Tasks, event/Timer/Tick mix, fixture layout, test module choice and internal helper boundaries |
 | DEFERRED | Numeric tuning and measured cost, production interaction content, Mounted and EQS implementation, editor/runtime validation tracked by phase |
 
-C++ owns authoritative decisions and StateTree executes the selected action. Update execution when the effective target, purpose or owner changes. Protect a running cast and validate async identity before applying any result. Invalidate displaced execution before cancellation and process synchronous and delayed completions once. The [implementation plan](../Plans/PetAIRework.md) records technical defaults, order and execution lifetimes, phase dependencies and verification.
+C++ owns authoritative decisions and StateTree executes the selected action. Update execution when the effective target, purpose or owner changes. Protect a running cast and validate async identity before applying any result. Invalidate displaced execution before cancellation and process synchronous and delayed completions once. The [implementation plan](../Plans/PetAIRework/INDEX.md) records technical defaults, order and execution lifetimes, phase dependencies and verification.
 
 ## 8. Migration and Validation
 

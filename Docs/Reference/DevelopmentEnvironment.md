@@ -1,18 +1,12 @@
-﻿# BornToEndure — Development Environment
+# BornToEndure — Development Environment
 
 ## 1. Purpose
 
-This document records the configured development
-environment, verified tool capabilities, limitations
-and environment-specific blockers.
+This document records the configured development environment, verified tool capabilities, limitations and environment-specific blockers.
 
-It is an environment reference, not a source of edit
-authority. Apply AGENTS.md and the relevant
-AgentInstructions before performing work.
+It is an environment reference, not a source of edit authority. Apply AGENTS.md and the relevant AgentInstructions before performing work.
 
-Verify live project, Editor and tool state before use.
-Recorded capabilities may change after updates,
-plugin changes or server restarts.
+Verify live project, Editor and tool state before use. Recorded capabilities may change after updates, plugin changes or server restarts.
 
 ## 2. Engine and development tools
 
@@ -28,8 +22,7 @@ plugin changes or server restarts.
 | Official MCP | Epic Unreal MCP |
 | Agent clients | Codex / Google Antigravity |
 
-Recheck installed versions when relevant to
-compatibility, implementation or verification.
+Recheck installed versions when relevant to compatibility, implementation or verification.
 
 ## 3. MCP backend configuration
 
@@ -44,8 +37,7 @@ compatibility, implementation or verification.
 - Antigravity connection: currently unavailable.
 - Bridge port: 51051 (previously verified).
 - Context mode: prefer micro.
-- Follow the generated ue-mcp instructions in AGENTS.md
-  when using this backend.
+- Follow the generated ue-mcp instructions in AGENTS.md when using this backend.
 - Discover actual capabilities before use.
 
 ### Direct Epic Unreal MCP
@@ -56,15 +48,11 @@ compatibility, implementation or verification.
 - Endpoint: `http://127.0.0.1:8000/mcp`.
 - Tool discovery interface: verified.
 - Official Automation Test discovery: verified.
-- Actual test execution through this backend:
-  NOT RUN during the capability inspection.
+- Actual test execution through this backend: NOT RUN during the capability inspection.
 - Live MCP connection: VERIFIED on 2026-12-07 KST.
-- The EditorAppToolset.IsPIERunning call succeeded
-  and returned false.
-- The physical Antigravity MCP configuration file
-  location remains UNVERIFIED.
-- Do not infer a configuration file location from
-  the working endpoint or server identifier.
+- The EditorAppToolset.IsPIERunning call succeeded and returned false.
+- The physical Antigravity MCP configuration file location remains UNVERIFIED.
+- Do not infer a configuration file location from the working endpoint or server identifier.
 - Preserve the operational connection configuration.
 
 Configured Antigravity server entry:
@@ -79,14 +67,11 @@ Configured Antigravity server entry:
 }
 ~~~
 
-Do not change working server configuration or start
-duplicate servers without approval.
+Do not change working server configuration or start duplicate servers without approval.
 
 ## 4. Editor plugins and settings
 
-The following table records the intended configuration.
-Verify actual plugin and preference values locally
-before treating them as confirmed.
+The following table records the intended configuration. Verify actual plugin and preference values locally before treating them as confirmed.
 
 | Plugin or setting | Recorded state |
 |---|---|
@@ -103,35 +88,26 @@ before treating them as confirmed.
 
 Editor preference location:
 
-`Edit > Editor Preferences > General >
-Model Context Protocol`
+`Edit > Editor Preferences > General > Model Context Protocol`
 
 ### Game Features dependency
 
-- A GameFeatureData Asset Manager registration prompt
-  was observed after enabling MCP-related plugins.
-- Verify the actual Game Features plugin dependency
-  and `PrimaryAssetTypesToScan` configuration.
+- A GameFeatureData Asset Manager registration prompt was observed after enabling MCP-related plugins.
+- Verify the actual Game Features plugin dependency and `PrimaryAssetTypesToScan` configuration.
 - Registration state: CONFIGURED.
 - Verified on 2026-12-07 KST in `Config/DefaultGame.ini`.
-- `PrimaryAssetTypesToScan` contains a registration
-  for `GameFeatureData`.
+- `PrimaryAssetTypesToScan` contains a registration for `GameFeatureData`.
 - Runtime Game Feature activation was not tested.
-- GameFeatureData registration does not imply
-  architectural adoption of Game Feature Plugins.
-- Do not introduce Game Feature Plugins into gameplay
-  systems without separate approval.
-- Inspect relevant `.uproject` and `Config/` diffs
-  before accepting configuration changes.
-- Do not modify plugin or Asset Manager settings
-  without approval.
+- GameFeatureData registration does not imply architectural adoption of Game Feature Plugins.
+- Do not introduce Game Feature Plugins into gameplay systems without separate approval.
+- Inspect relevant `.uproject` and `Config/` diffs before accepting configuration changes.
+- Do not modify plugin or Asset Manager settings without approval.
 
 ## 5. Verified direct Epic Unreal MCP capabilities
 
 Inspection date: 2026-12-07 KST.
 
-Source: Antigravity live tool discovery, schema
-inspection and Automation Test discovery.
+Source: Antigravity live tool discovery, schema inspection and Automation Test discovery.
 
 ### Discovery interface
 
@@ -139,8 +115,7 @@ inspection and Automation Test discovery.
 - `describe_toolset`
 - `call_tool`
 
-Use exact identifiers and parameters returned by live
-discovery.
+Use exact identifiers and parameters returned by live discovery.
 
 ### Automation Test
 
@@ -162,8 +137,7 @@ Discovery and listing: VERIFIED.
 
 Execution schemas: VERIFIED.
 
-Actual test execution through direct Epic Unreal MCP:
-NOT RUN during this inspection.
+Actual test execution through direct Epic Unreal MCP: NOT RUN during this inspection.
 
 ### Editor
 
@@ -172,9 +146,7 @@ Verified Toolsets:
 - `EditorToolset.EditorAppToolset`
 - `EditorToolset.LogsToolset`
 
-The inspection also discovered Python-based Editor
-Toolsets, including Actor, Asset, Blueprint, Object
-and Scene tools.
+The inspection also discovered Python-based Editor Toolsets, including Actor, Asset, Blueprint, Object and Scene tools.
 
 EditorAppToolset exposes 21 operations, including:
 
@@ -204,8 +176,7 @@ Discovered operations:
 
 Capability: inspection only in the discovered Toolset.
 
-Direct BehaviorTree mutation was not exposed by the
-inspected Toolset.
+Direct BehaviorTree mutation was not exposed by the inspected Toolset.
 
 ### StateTree
 
@@ -227,34 +198,24 @@ Discovered operations:
 
 Capability: inspection only in the discovered Toolset.
 
-Direct StateTree mutation was not exposed by the
-inspected Toolset.
+Direct StateTree mutation was not exposed by the inspected Toolset.
 
 ### ImGui
 
-- Direct ImGui widget discovery and interaction:
-  UNVERIFIED.
-- Do not assume Slate or UMG tooling can inspect or
-  operate Dear ImGui widgets.
-- Prefer the existing shared test runner and supported
-  Unreal test execution routes.
+- Direct ImGui widget discovery and interaction: UNVERIFIED.
+- Do not assume Slate or UMG tooling can inspect or operate Dear ImGui widgets.
+- Prefer the existing shared test runner and supported Unreal test execution routes.
 - Preserve required Functional Test ImGui integration.
 
 ## 6. Backend capability and handoff boundaries
 
 - Use live-discovered supported operations.
 - Do not assume feature parity across MCP backends.
-- For unsupported mutations, use an approved supported
-  Editor workflow or report a handoff requirement.
-- StateTree and BehaviorTree mutations may require
-  the ue-mcp-capable agent or an approved manual or
-  supported Editor API workflow.
-- Do not bypass missing capabilities through
-  unapproved Python, console or filesystem operations.
-- Preserve one-operator Editor and build coordination
-  across both backends.
-- Do not mutate the same world, asset or map
-  concurrently.
+- For unsupported mutations, use an approved supported Editor workflow or report a handoff requirement.
+- StateTree and BehaviorTree mutations may require the ue-mcp-capable agent or an approved manual or supported Editor API workflow.
+- Do not bypass missing capabilities through unapproved Python, console or filesystem operations.
+- Preserve one-operator Editor and build coordination across both backends.
+- Do not mutate the same world, asset or map concurrently.
 
 ## 7. Pet AI test discovery snapshot
 
@@ -292,24 +253,20 @@ Discovered test paths:
 - BornToEndure.PetAI.P04.T04f.ArrivalPredicates
 - BornToEndure.PetAI.P04.SetupAssets
 
-This is a discovery snapshot, not the complete project
-regression inventory.
+This is a discovery snapshot, not the complete project regression inventory.
 
-The inspection does not supersede historical P04
-verification evidence recorded in the phase plan.
+The inspection does not supersede historical P04 verification evidence recorded in the phase plan.
 
-For execution procedures, see
-[TestingAndDebugging.md](TestingAndDebugging.md).
+For execution procedures, see [TestingAndDebugging.md](TestingAndDebugging.md).
 
 ## 8. Environment verification and maintenance
 
-- Revalidate relevant capabilities after engine,
-  plugin, MCP server or agent client changes.
-- Update this document only with observed environment
-  facts and clearly identified intended settings.
-- Distinguish configured, discovered, executed,
-  verified, failed and unverified states.
-- Preserve historical test evidence and actual
-  execution records in their owning documents.
-- Report unresolved environment blockers and
-  supported alternatives.
+- Revalidate relevant capabilities after engine, plugin, MCP server or agent client changes.
+- Update this document only with observed environment facts and clearly identified intended settings.
+- Distinguish configured, discovered, executed, verified, failed and unverified states.
+- Preserve historical test evidence and actual execution records in their owning documents.
+- Report unresolved environment blockers and supported alternatives.
+
+## 9. Native execution snapshot
+
+The P06 [Execution Plan](../Plans/PetAIRework/ExecutionPlans/P06_ChangePlan.md#8-execution-and-completion-record-2026-12-07-kst) records `D:\EpicGames\UE_5.8\Engine`, `Build.bat` and `UnrealEditor-Cmd.exe` with `-unattended -nop4 -nosplash -NullRHI` as its historical execution backend (2026-12-07 KST). Verify the actual installation, project path and supported execution mode before reuse. See the [native build and test procedure](TestingAndDebugging.md#native-build-and-test-procedure). No new build, tool connection or capability verification occurred in this documentation revision.

@@ -38,6 +38,29 @@ enum class EPetTargetEligibility : uint8
 	CannotBeDamaged
 };
 
+/** 액티브 스킬 시전 종료 사유입니다. */
+UENUM(BlueprintType)
+enum class EPetActiveSkillCastEndReason : uint8
+{
+	Completed = 0,
+	EffectFailed,
+	TargetLost,
+	Cancelled,
+	InvalidState
+};
+
+/** 액티브 스킬 시전 1건의 세대별 종료 결과입니다. */
+struct BORNTOENDURE_API FPetActiveSkillCastResult
+{
+	uint32 CastGeneration = 0;
+	FName SkillId = NAME_None;
+	EPetActiveSkillCastEndReason EndReason = EPetActiveSkillCastEndReason::InvalidState;
+	bool bWasSynchronous = false;
+};
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnActiveSkillCastEnded, const FPetActiveSkillCastResult&);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnEffectiveActiveSkillChanged, const UPetActiveSkillDataAsset*, uint32);
+
 struct FPetActiveSkillDebugInfo
 {
 	FName DefaultSkillId = NAME_None;
@@ -139,11 +162,35 @@ public:
 	void SetActiveSkillOverride(TSoftObjectPtr<UPetActiveSkillDataAsset> Skill, FName SourceId);
 	bool CanUseActiveSkill(const FCombatTargetRef& Target) const;
 	bool TryUseActiveSkill(const FCombatTargetRef& Target);
+	/**
+	 * 액티브 스킬 시전을 시작하고 세대 번호와 0초 동기 완료 결과를 반환합니다.
+	 * @param Target 고정 세대 대상 참조
+	 * @param OutCastGeneration 승인 시 증가된 시전 세대 번호
+	 * @param OutImmediateResult 0초 동기 완료 시 즉시 확정된 종료 결과
+	 * @return 시전 시작 승인 여부
+	 */
+	bool TryUseActiveSkillWithGeneration(const FCombatTargetRef& Target, uint32& OutCastGeneration,
+		TOptional<FPetActiveSkillCastResult>& OutImmediateResult);
 	void CancelActiveSkill();
 	void ClearActiveSkillEffects();
 	float GetActiveSkillCooldownRemaining() const;
 	FName GetDefaultActiveSkillId() const;
 	FPetActiveSkillDebugInfo GetActiveSkillDebugInfo() const;
+
+	const UPetActiveSkillDataAsset* GetEffectiveActiveSkill() const { return EffectiveActiveSkill.Get(); }
+	uint32 GetEffectiveActiveSkillLoadGeneration() const { return ActiveSkillLoadGeneration; }
+	bool IsActiveSkillLoading() const { return ActiveSkillLoadRequest.IsValid(); }
+	bool IsActiveSkillLoadFailed() const { return bActiveSkillLoadFailed; }
+	bool IsCastingActiveSkill() const { return ActiveSkillCast.IsSet(); }
+	uint32 GetActiveSkillCastGeneration() const { return ActiveSkillCastGeneration; }
+	bool HasActiveTimedEffectForSkill(FName SkillId) const;
+	/** 사거리 조건을 제외하고 현재 스킬 대상 적격성(적/Self 조건)을 검사합니다. */
+	bool IsActiveSkillTargetEligibleIgnoringRange(const UPetActiveSkillDataAsset& Skill, const FCombatTargetRef& Target) const;
+
+	/** 시전 정리 직후 1회 발행되는 세대별 시전 종료 알림입니다. */
+	FOnActiveSkillCastEnded OnActiveSkillCastEnded;
+	/** 유효 액티브 스킬 교체 또는 로드 실패 시 발행되는 알림입니다. */
+	FOnEffectiveActiveSkillChanged OnEffectiveActiveSkillChanged;
 
 	void StartAttack();
 	void StopAttack();
@@ -160,6 +207,8 @@ public:
 private:
 
 	void CompleteActiveSkillCast(uint32 ExpectedGeneration);
+	TOptional<FPetActiveSkillCastResult> CompleteActiveSkillCastInternal(uint32 ExpectedGeneration, bool bWasSynchronous);
+	void FinalizeActiveSkillCastEnd(const FPetActiveSkillCastResult& Result);
 	void RefreshActiveSkillLoad();
 	void ExpireTimedSkillEffect(FName SkillId, FGuid SourceId);
 	bool HasGuaranteedHitEffects() const;

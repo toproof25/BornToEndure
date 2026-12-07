@@ -282,10 +282,15 @@ void UPetCombatComponent::RefreshActiveSkillLoad()
 	const FName Source = bUseOverride ? ActiveSkillOverrideSource : NAME_None;
 	if (bShuttingDown || Candidate.IsNull())
 	{
+		const bool bHadSkill = EffectiveActiveSkill != nullptr;
 		EffectiveActiveSkill = nullptr;
 		EffectiveActiveSkillLease.Reset();
 		EffectiveActiveSkillSource = NAME_None;
 		bActiveSkillLoadFailed = false;
+		if (!bShuttingDown && bHadSkill)
+		{
+			OnEffectiveActiveSkillChanged.Broadcast(nullptr, Generation);
+		}
 		return;
 	}
 	if (Candidate.Get() && Candidate.Get() == EffectiveActiveSkill && EffectiveActiveSkillLease)
@@ -325,7 +330,12 @@ void UPetCombatComponent::RefreshActiveSkillLoad()
 					if (bFirstDefault && !Combat->ActiveSkillLoadRequest && !Combat->ActiveSkillOverride.IsNull())
 					{
 						Combat->RefreshActiveSkillLoad();
+						return;
 					}
+				}
+				if (Generation == Combat->ActiveSkillLoadGeneration && !Combat->bShuttingDown)
+				{
+					Combat->OnEffectiveActiveSkillChanged.Broadcast(Combat->EffectiveActiveSkill.Get(), Generation);
 				}
 				return;
 			}
@@ -344,14 +354,54 @@ void UPetCombatComponent::RefreshActiveSkillLoad()
 				Combat->RefreshActiveSkillLoad();
 				Combat->ActiveSkillOverride = Rejected;
 				Combat->ActiveSkillOverrideSource = RejectedSource;
+				return;
+			}
+			if (!Combat->bShuttingDown)
+			{
+				Combat->OnEffectiveActiveSkillChanged.Broadcast(nullptr, Generation);
 			}
 		});
+}
+
+bool UPetCombatComponent::IsActiveSkillTargetEligibleIgnoringRange(
+	const UPetActiveSkillDataAsset& Skill, const FCombatTargetRef& Target) const
+{
+	if (Skill.Effects.IsEmpty())
+	{
+		return false;
+	}
+	if (Skill.Target == EPetActiveSkillTarget::Enemy)
+	{
+		return EvaluateCombatTargetEligibility(Target, GetWorld()) == EPetTargetEligibility::Eligible;
+	}
+	if (Skill.Target == EPetActiveSkillTarget::Self)
+	{
+		return IsActiveSkillTargetEligible(Skill, Target, false);
+	}
+	return false;
+}
+
+bool UPetCombatComponent::HasActiveTimedEffectForSkill(FName SkillId) const
+{
+	const UWorld* World = GetWorld();
+	if (!World || SkillId.IsNone())
+	{
+		return false;
+	}
+	return ActiveTimedSkillEffects.ContainsByPredicate([SkillId, World](const FTimedSkillEffect& Entry)
+	{
+		return Entry.SkillId == SkillId && Entry.ExpiresAt > World->GetTimeSeconds();
+	});
 }
 
 bool UPetCombatComponent::IsActiveSkillTargetEligible(
 	const UPetActiveSkillDataAsset& Skill, const FCombatTargetRef& Target, bool bLogChecks) const
 {
 	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
+	if (!Pet || Skill.Effects.IsEmpty())
+	{
+		return false;
+	}
 	const ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(Target.Actor.Get());
 	const bool bValidEnemy = Target.IsCurrent() && IsValid(Enemy) && !Enemy->IsActorBeingDestroyed()
 		&& Enemy->IsCombatReady() && Enemy->CanBeDamaged() && Enemy->GetWorld() == GetWorld();
@@ -367,10 +417,9 @@ bool UPetCombatComponent::IsActiveSkillTargetEligible(
 	}
 	if (const auto* Healing = Effect.GetPtr<FPetSkillHealingAreaEffect>())
 	{
-		// AI Controller의 Actor Owner와 별개인 추적 플레이어 조회
+		// AI Controller의 Actor Owner와 별개인 추적 플레이어/소유자 조회
 		const APawn* FollowTarget = Pet->GetFollowPawn();
-		const APlayerCharacter* Player = Cast<APlayerCharacter>(FollowTarget);
-		const UPetManagerComponent* Manager = IsValid(Player) ? Player->GetPetManagerComp() : nullptr;
+		const UPetManagerComponent* Manager = IsValid(FollowTarget) ? FollowTarget->FindComponentByClass<UPetManagerComponent>() : nullptr;
 		if (!IsValid(Manager) || !Manager->GetPetList().Contains(Pet))
 		{
 			if (bLogChecks)
@@ -387,10 +436,10 @@ bool UPetCombatComponent::IsActiveSkillTargetEligible(
 			UE_VLOG(Pet, LogTemp, Log, TEXT("[UPetCombatComponent] 회복 대상 평가 추적대상=%s 소유펫=%d 반경=%.1f cm"),
 				*GetNameSafe(FollowTarget), Manager->GetPetList().Num(), Healing->RadiusCm);
 		}
-		return Manager->GetPetList().ContainsByPredicate([Pet, Player, Healing, bLogChecks](const APetCompanionCharacter* Ally)
+		return Manager->GetPetList().ContainsByPredicate([Pet, FollowTarget, Healing, bLogChecks](const APetCompanionCharacter* Ally)
 		{
 			const UPetStatComponent* Stats = IsValid(Ally) ? Ally->GetStatComponent() : nullptr;
-			const bool bCanCheckHealth = Stats && Ally->IsPetAlive() && Ally->GetFollowPawn() == Player;
+			const bool bCanCheckHealth = Stats && Ally->IsPetAlive() && Ally->GetFollowPawn() == FollowTarget;
 			const float CurrentHealth = bCanCheckHealth ? Stats->GetCurrentHealth() : 0.f;
 			const float MaxHealth = bCanCheckHealth ? Stats->GetFinalStat(EPetStatType::MaxHealth) : 0.f;
 			const bool bEligible = bCanCheckHealth && CurrentHealth < MaxHealth
@@ -448,6 +497,17 @@ bool UPetCombatComponent::EvaluateActiveSkillUse(const FCombatTargetRef& Target,
 
 bool UPetCombatComponent::TryUseActiveSkill(const FCombatTargetRef& Target)
 {
+	uint32 UnusedGeneration = 0;
+	TOptional<FPetActiveSkillCastResult> UnusedImmediateResult;
+	return TryUseActiveSkillWithGeneration(Target, UnusedGeneration, UnusedImmediateResult);
+}
+
+bool UPetCombatComponent::TryUseActiveSkillWithGeneration(const FCombatTargetRef& Target, uint32& OutCastGeneration,
+	TOptional<FPetActiveSkillCastResult>& OutImmediateResult)
+{
+	OutCastGeneration = 0;
+	OutImmediateResult.Reset();
+
 	if (!CanUseActiveSkill(Target))
 	{
 		return false;
@@ -485,6 +545,7 @@ bool UPetCombatComponent::TryUseActiveSkill(const FCombatTargetRef& Target)
 	}
 	ActiveSkillReadyAt = GetWorld()->GetTimeSeconds() + Skill->CooldownSeconds;
 	const uint32 Generation = ++ActiveSkillCastGeneration;
+	OutCastGeneration = Generation;
 	StopAttack();
 	if (Skill->CastSeconds > 0.f)
 	{
@@ -494,39 +555,81 @@ bool UPetCombatComponent::TryUseActiveSkill(const FCombatTargetRef& Target)
 	}
 	else
 	{
-		CompleteActiveSkillCast(Generation);
+		OutImmediateResult = CompleteActiveSkillCastInternal(Generation, true);
 	}
 	return true;
 }
 
 void UPetCombatComponent::CompleteActiveSkillCast(uint32 ExpectedGeneration)
 {
+	CompleteActiveSkillCastInternal(ExpectedGeneration, false);
+}
+
+void UPetCombatComponent::FinalizeActiveSkillCastEnd(const FPetActiveSkillCastResult& Result)
+{
+	// 시전 상태와 타이머 정리 완료 후 1회 통지
+	OnActiveSkillCastEnded.Broadcast(Result);
+
+	// 종료 중이 아니고 일반 공격 권한이 유지되는 경우(예: BT 펫)에만 공격 재개
+	if (!bShuttingDown && bHasNormalAttackAuthority && !ActiveSkillCast.IsSet())
+	{
+		StartAttack();
+	}
+}
+
+TOptional<FPetActiveSkillCastResult> UPetCombatComponent::CompleteActiveSkillCastInternal(
+	uint32 ExpectedGeneration, bool bWasSynchronous)
+{
 	if (!ActiveSkillCast.IsSet() || ExpectedGeneration != ActiveSkillCastGeneration)
 	{
 		UE_VLOG(GetOwner(), LogTemp, Log, TEXT("[UPetCombatComponent] 시전 완료 생략 시전중=%d 예상세대=%u 현재세대=%u"),
 			ActiveSkillCast.IsSet(), ExpectedGeneration, ActiveSkillCastGeneration);
-		return;
+		return {};
 	}
 
+	// 효과 실행·통지 전에 시전 상태와 타이머를 먼저 정리
 	FActiveSkillCast CastState = MoveTemp(ActiveSkillCast.GetValue());
 	ActiveSkillCast.Reset();
-	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
 	UWorld* World = GetWorld();
+	if (World)
+	{
+		World->GetTimerManager().ClearTimer(ActiveSkillCastTimer);
+	}
+
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetOwner());
 	const UPetActiveSkillDataAsset* Skill = CastState.Skill.Get();
-	if (!World || World->bIsTearingDown || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !Skill
-		|| bShuttingDown || !IsActiveSkillTargetEligible(*Skill, CastState.Target))
+
+	FPetActiveSkillCastResult Result;
+	Result.CastGeneration = ExpectedGeneration;
+	Result.SkillId = Skill ? Skill->SkillId : NAME_None;
+	Result.bWasSynchronous = bWasSynchronous;
+
+	if (!World || World->bIsTearingDown || !Pet || !Pet->IsPetReady() || !Pet->IsPetAlive()
+		|| !Skill || Skill->Effects.IsEmpty() || bShuttingDown)
 	{
 		UE_VLOG(GetOwner(), LogTemp, Log, TEXT("[UPetCombatComponent] 시전 완료 재검사 실패 스킬=%s 월드유효=%d 펫준비=%d 생존=%d 종료중=%d"),
 			*GetNameSafe(Skill), World && !World->bIsTearingDown, Pet && Pet->IsPetReady(), Pet && Pet->IsPetAlive(), bShuttingDown);
-		StartAttack();
-		return;
+		Result.EndReason = EPetActiveSkillCastEndReason::InvalidState;
+		FinalizeActiveSkillCastEnd(Result);
+		return Result;
 	}
 
-	// 준비된 효과별 실행과 실패 회수
+	if (!IsActiveSkillTargetEligible(*Skill, CastState.Target))
+	{
+		UE_VLOG(GetOwner(), LogTemp, Log, TEXT("[UPetCombatComponent] 시전 완료 대상 적격성 실패 스킬=%s"), *GetNameSafe(Skill));
+		const bool bNeedsEnemyTarget = Skill->Target == EPetActiveSkillTarget::Enemy
+			|| (Skill->Target == EPetActiveSkillTarget::Self && !Skill->Effects[0].GetPtr<FPetSkillHealingAreaEffect>());
+		Result.EndReason = bNeedsEnemyTarget ? EPetActiveSkillCastEndReason::TargetLost : EPetActiveSkillCastEndReason::InvalidState;
+		FinalizeActiveSkillCastEnd(Result);
+		return Result;
+	}
+
+	// 준비된 효과별 실행과 연출 성공 여부 분리
 	const FInstancedStruct& Entry = Skill->Effects[0];
 	const FPetActiveSkillEffect* Effect = Entry.GetPtr<FPetActiveSkillEffect>();
 	const FVector Origin = Pet->GetActorLocation();
-	bool bSucceeded = true;
+	bool bEffectSucceeded = false;
+	bool bSpawnGenericVfx = false;
 	if (const auto* Projectile = Entry.GetPtr<FPetSkillProjectileEffect>())
 	{
 		bool bProjectileFired = false;
@@ -556,14 +659,16 @@ void UPetCombatComponent::CompleteActiveSkillCast(uint32 ExpectedGeneration)
 			}
 			Pool->RemovePoolActor(ProjectileClass);
 		}
-		StartAttack();
-		return;
+		bEffectSucceeded = bProjectileFired;
+		bSpawnGenericVfx = false;
 	}
-	if (const auto* AreaDamage = Entry.GetPtr<FPetSkillAreaDamageEffect>())
+	else if (const auto* AreaDamage = Entry.GetPtr<FPetSkillAreaDamageEffect>())
 	{
 		CastState.AttackSpec.DamageContext.Origin = ECombatAttackOrigin::Area;
 		CastState.AttackSpec.AttackInstanceId = FGuid::NewGuid();
 		FWeaponEffectExecutor::ExecuteSkillAreaHit(*World, *Pet, Origin, AreaDamage->RadiusCm, CastState.AttackSpec);
+		bEffectSucceeded = true;
+		bSpawnGenericVfx = true;
 	}
 	else if (const auto* Healing = Entry.GetPtr<FPetSkillHealingAreaEffect>())
 	{
@@ -584,35 +689,36 @@ void UPetCombatComponent::CompleteActiveSkillCast(uint32 ExpectedGeneration)
 		{
 			Area->StopArea();
 		}
-		bSucceeded = false; // 회복 장판이 자체 월드 연출을 관리
+		bEffectSucceeded = bAreaInitialized;
+		bSpawnGenericVfx = false; // 회복 장판이 자체 월드 연출을 관리
 	}
 	else
 	{
 		const auto* Modifier = Entry.GetPtr<FPetSkillSelfStatEffect>();
 		const auto* Guaranteed = Entry.GetPtr<FPetSkillGuaranteedHitEffects>();
 		UPetStatComponent* Stats = Pet->GetStatComponent();
-		if ((!Modifier && !Guaranteed) || (Modifier && (!Stats || Stats->IsApplyingModifiers())))
+		if ((Modifier || Guaranteed) && (!Modifier || (Stats && !Stats->IsApplyingModifiers())))
 		{
-			StartAttack();
-			return;
-		}
-		FTimedSkillEffect& Timed = ActiveTimedSkillEffects.AddDefaulted_GetRef();
-		Timed.SkillId = Skill->SkillId;
-		Timed.SourceId = FGuid::NewGuid();
-		const float Duration = Modifier ? Modifier->DurationSeconds : Guaranteed->DurationSeconds;
-		Timed.ExpiresAt = World->GetTimeSeconds() + Duration;
-		Timed.bGuaranteesHitEffects = Guaranteed != nullptr;
-		const FGuid SourceId = Timed.SourceId;
-		World->GetTimerManager().SetTimer(Timed.Timer,
-			FTimerDelegate::CreateUObject(this, &UPetCombatComponent::ExpireTimedSkillEffect, Skill->SkillId, SourceId),
-			Duration, false);
-		if (Modifier)
-		{
-			Stats->ReplaceModifiersForSource(SourceId, Modifier->Modifiers);
+			FTimedSkillEffect& Timed = ActiveTimedSkillEffects.AddDefaulted_GetRef();
+			Timed.SkillId = Skill->SkillId;
+			Timed.SourceId = FGuid::NewGuid();
+			const float Duration = Modifier ? Modifier->DurationSeconds : Guaranteed->DurationSeconds;
+			Timed.ExpiresAt = World->GetTimeSeconds() + Duration;
+			Timed.bGuaranteesHitEffects = Guaranteed != nullptr;
+			const FGuid SourceId = Timed.SourceId;
+			World->GetTimerManager().SetTimer(Timed.Timer,
+				FTimerDelegate::CreateUObject(this, &UPetCombatComponent::ExpireTimedSkillEffect, Skill->SkillId, SourceId),
+				Duration, false);
+			if (Modifier)
+			{
+				Stats->ReplaceModifiersForSource(SourceId, Modifier->Modifiers);
+			}
+			bEffectSucceeded = true;
+			bSpawnGenericVfx = true;
 		}
 	}
 
-	if (bSucceeded && !World->bIsTearingDown && IsValid(Pet) && !Pet->IsActorBeingDestroyed())
+	if (bEffectSucceeded && bSpawnGenericVfx && Effect && !World->bIsTearingDown && IsValid(Pet) && !Pet->IsActorBeingDestroyed())
 	{
 		if (UNiagaraSystem* Niagara = Effect->Niagara.Get())
 		{
@@ -623,7 +729,10 @@ void UPetCombatComponent::CompleteActiveSkillCast(uint32 ExpectedGeneration)
 			UGameplayStatics::PlaySoundAtLocation(Pet, Sound, Origin);
 		}
 	}
-	StartAttack();
+
+	Result.EndReason = bEffectSucceeded ? EPetActiveSkillCastEndReason::Completed : EPetActiveSkillCastEndReason::EffectFailed;
+	FinalizeActiveSkillCastEnd(Result);
+	return Result;
 }
 
 void UPetCombatComponent::CancelActiveSkill()
@@ -632,13 +741,20 @@ void UPetCombatComponent::CancelActiveSkill()
 	{
 		return;
 	}
+
+	FPetActiveSkillCastResult Result;
+	Result.CastGeneration = ActiveSkillCastGeneration;
+	Result.SkillId = ActiveSkillCast->Skill.IsValid() ? ActiveSkillCast->Skill->SkillId : NAME_None;
+	Result.EndReason = bShuttingDown ? EPetActiveSkillCastEndReason::InvalidState : EPetActiveSkillCastEndReason::Cancelled;
+	Result.bWasSynchronous = false;
+
 	++ActiveSkillCastGeneration;
 	ActiveSkillCast.Reset();
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(ActiveSkillCastTimer);
 	}
-	StartAttack();
+	FinalizeActiveSkillCastEnd(Result);
 }
 
 void UPetCombatComponent::ExpireTimedSkillEffect(FName SkillId, FGuid SourceId)

@@ -1,6 +1,6 @@
 # Pet Lifecycle, Stats, Items, and Synergies
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, including uncommitted 4-slot reservation, async spawn, and command state integration on `UPetManagerComponent` and `APetCompanionCharacter`). `DT_Pet`, `DA_Pet_*`, `DA_Synergy_*`, and `BP_PetCompanionCharacter*` asset defaults are **unverified (UE-MCP unavailable)**.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, including uncommitted 4-slot reservation, async spawn, and command state integration on `UPetManagerComponent` and `APetCompanionCharacter`). `DT_Pet`, `DA_Pet_*`, `DA_Synergy_*`, and `BP_PetCompanionCharacter*` asset defaults are **unverified (UE-MCP unavailable during the original inspection)**.
 
 ## 1. Purpose and Boundaries
 
@@ -240,4 +240,4 @@ Canonical 9-field contracts for all 10 delegates and 2 async `TFunction` callbac
 ## 6. Validation and Limitations
 
 - **Automated tests:** `PetLifecycleTests.cpp`, `PetItemStatTests.cpp`, `PetHealthTests.cpp`, `PetSynergyTests.cpp`, `PetCommandDispatchTests.cpp`, and `WeaponEffectTests.cpp` cover 4-slot spawn/rollback, stat precedence, item transactions, Downed transitions, and synergy conflict resolution. See [Testing and Debugging](../Reference/TestingAndDebugging.md). **Not executed in this documentation pass.**
-- **Unverified (UE-MCP unavailable):** Actual `DT_Pet`, `DA_Pet_*`, `DA_Synergy_*`, and `BP_PetCompanionCharacter*` asset properties.
+- **Unverified (UE-MCP unavailable during the original inspection):** Actual `DT_Pet`, `DA_Pet_*`, `DA_Synergy_*`, and `BP_PetCompanionCharacter*` asset properties.

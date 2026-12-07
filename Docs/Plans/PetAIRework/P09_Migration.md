@@ -36,6 +36,8 @@ The following preserves the original plan, including historical implementation s
 
 **Status:** PLANNED
 
+**Review gate (planned):** R3. Integrated review of I01–I09, migration, rollback and Shipping/Cook evidence before final closure. See [INDEX.md](INDEX.md#risk-based-review-gates) for evidence requirements.
+
 **Objective**　Migrate Pets whose references have been checked first; decide whether to retire old paths based on final integration evidence.
 
 **Requirements**　R01–R13, D01–D08 integration, F01–F05 boundary regression, H07 H08 M05 M06
@@ -94,4 +96,3 @@ The following preserves the original plan, including historical implementation s
 <a id="progress-record"></a>
 
 **Progress Record**　Implementation NOT RUN · no files/assets changed · tests NOT RUN · open items/decisions and next-phase condition: do not mark overall complete before evidence for every final requirement is confirmed.
-

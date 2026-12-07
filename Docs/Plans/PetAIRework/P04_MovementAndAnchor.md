@@ -117,4 +117,3 @@ All P04 automation and PIE Functional checks passed on 2026-12-07 KST:
 - [x] **T04e — Synchronous replacement and late ExitState.** Passed in `BornToEndure.PetAI.P04.T04e.MoveLifecycleDouble` and `T04e.LateExitState` (`Saved/Logs/P04-UnitAndIsolated-Verification.log`).
 - [x] **T04f — Purpose-specific arrival and roam limits.** Passed in `BornToEndure.PetAI.P04.T04f.ArrivalPredicates` (`Saved/Logs/P04-UnitAndIsolated-Verification.log`) and `FT_PetCommands_T04_Roam` in PIE (`Saved/Logs/BornToEndure.log`).
 - [x] **Editor fixture & shared ImGui verification.** User placed terrain fixtures and Functional Test actors in `L_PetCommands`, rebuilt navigation, and ran all 5 scenarios to pass in the shared `Pet AI 시험` ImGui panel.
-

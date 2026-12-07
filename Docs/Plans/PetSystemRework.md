@@ -1,4 +1,4 @@
-﻿# BornToEndure Pet System Rework Plan
+# BornToEndure Pet System Rework Plan
 
 ## 0. 문서 정보
 

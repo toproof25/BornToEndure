@@ -1,6 +1,6 @@
 # Game Flow and Session
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Map world overrides (`MainLobby.umap`, `PetTest.umap`), Blueprint GameMode/Controller CDOs (`BP_BornToEndureGameInstance`, `BP_BornToEndureGameModeBase`, `BP_DefaultGameModeBase`, `BP_DefaultPlayerController`, `BP_LobbyPlayerController`), `CT_WaveDifficulty`, and `DT_EnemySpawnWave` row data are **unverified (UE-MCP unavailable)**.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Map world overrides (`MainLobby.umap`, `PetTest.umap`), Blueprint GameMode/Controller CDOs (`BP_BornToEndureGameInstance`, `BP_BornToEndureGameModeBase`, `BP_DefaultGameModeBase`, `BP_DefaultPlayerController`, `BP_LobbyPlayerController`), `CT_WaveDifficulty`, and `DT_EnemySpawnWave` row data are **unverified (UE-MCP unavailable during the original inspection)**.
 
 ## 1. Purpose and Boundaries
 
@@ -128,4 +128,4 @@ This system declares **no custom project delegates**. It binds to engine and cro
 ## 6. Validation and Limitations
 
 - **Automated tests:** `PetCommandDispatchTests.cpp` exercises `ADefaultPlayerController::SetFocusTarget` / `ClearFocusTarget` / `CaptureFocusTarget`. `GameDebugActor` provides manual ImGui controls to invoke `StartGame()` and `SkipToNextWave()`. See [Testing and Debugging](../Reference/TestingAndDebugging.md). **Not executed in this documentation pass.**
-- **Unverified (UE-MCP unavailable):** Level-specific GameMode overrides on `MainLobby.umap` / `PetTest.umap`, Blueprint `GameplayLevel` / `LobbyLevel` soft references, `DT_EnemySpawnWave` rows, and `CT_WaveDifficulty` curve values.
+- **Unverified (UE-MCP unavailable during the original inspection):** Level-specific GameMode overrides on `MainLobby.umap` / `PetTest.umap`, Blueprint `GameplayLevel` / `LobbyLevel` soft references, `DT_EnemySpawnWave` rows, and `CT_WaveDifficulty` curve values.

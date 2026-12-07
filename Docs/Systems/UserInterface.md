@@ -1,6 +1,6 @@
 # User Interface (UMG)
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). All Widget Blueprint layouts, Designer slot properties, animations, styling, and Blueprint-side bindings inside `Content/UI/**/*.uasset` are **unverified (UE-MCP unavailable)**.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). All Widget Blueprint layouts, Designer slot properties, animations, styling, and Blueprint-side bindings inside `Content/UI/**/*.uasset` are **unverified (UE-MCP unavailable during the original inspection)**.
 
 ## 1. Purpose and Boundaries
 
@@ -248,4 +248,4 @@ Canonical 9-field contracts for all 10 UI-declared delegates. Reconciled in [Del
 
 ## 6. Validation and Limitations
 
-- **Unverified (UE-MCP unavailable):** All `WBP_*.uasset` Widget Blueprint trees, exact `BindWidget` name/type compliance in Designer, Blueprint event graph bindings, Z-order visual layering, focus/navigation ergonomics, and PIE runtime rendering require Editor/PIE inspection.
+- **Unverified (UE-MCP unavailable during the original inspection):** All `WBP_*.uasset` Widget Blueprint trees, exact `BindWidget` name/type compliance in Designer, Blueprint event graph bindings, Z-order visual layering, focus/navigation ergonomics, and PIE runtime rendering require Editor/PIE inspection.

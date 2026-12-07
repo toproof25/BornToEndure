@@ -1,6 +1,6 @@
 # Testing, Debugging, and Validation Coverage
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, including uncommitted `PetCommandPolicyTests.cpp`, `PetCommandDispatchTests.cpp`, and the Editor module `Source/BornToEndurePetAITests/`). **No builds, Automation tests, Functional Tests, or PIE sessions were executed during this documentation pass.**
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, including uncommitted `PetCommandPolicyTests.cpp`, `PetCommandDispatchTests.cpp`, and the Editor module `Source/BornToEndurePetAITests/`). **No builds, Automation tests, Functional Tests, or PIE sessions were executed during this documentation pass.** The source snapshot predates some later recorded implementation and QA changes; later phase results are attributed to their owning records, not newly verified here.
 
 ## 1. Purpose and Boundaries
 
@@ -35,12 +35,144 @@ Registered as an `Editor` module in `BornToEndure.uproject` (`BornToEndurePetAIT
 
 | File | Key Types & Role |
 |---|---|
-| `BornToEndurePetAITestsModule.cpp` | Editor module entry point; binds `FWorldDelegates::OnWorldTickStart` and `OnWorldCleanup`, detects PIE on `/Game/Tests/PetAI/L_PetCommands`, discovers all placed `APetCommandsFunctionalTest` actors, mounts a shared ImGui panel (`"Pet AI 시험###PetAI_SharedRunner"`) via `FImGuiDelegates::OnWorldDebug(World)`, and supports scenario selection, individual and sequential `Run All` batch execution (halting on cleanup failure), safe `Abort`, `Reset` with diagnostic retention, explicit diagnostic clearing, and color-coded status (`Not Run`, `Preparing`, `Running`, `Passed`, `Failed`, `Timed Out`, `Aborted`, `Skipped`) |
+| `BornToEndurePetAITestsModule.cpp` | Pet-specific QA adapter and execution orchestrator. Discovers `APetCommandsFunctionalTest` actors in `/Game/Tests/PetAI/L_PetCommands`, supplies scenario metadata and diagnostic snapshots to the shared GameQA Dashboard, queues execution requests, and processes Functional Test operations during `OnWorldTickStart`. Owns per-world panel state, sequential batches, execution coordination and teardown. |
 | `StateTreeTransitionProbeTask.{h,cpp}` | Test-only `FPetSTTask_TransitionProbe` + controller-keyed `FPetSTProbeRegistry` tracking enter/exit/tick counts, unique `TokenId`s, committed keys, and injected `Succeeded`/`Failed` run statuses |
-| `PetAIWorldScenario.{h,cpp}` | `FPetAIWorldScenarioRunner` (`T03b_IdleDowned`, `T04_FollowGuardRecall`, `T04a_BoundaryHysteresis`, `T04cd_DisconnectedAndOffset`, `T04f_RoamProvider`, `T05a_TargetRetention`, `T05b_GuardCombatAndStop`, `T05e_FreeRoamCombat`), `FPetAITestAssetBuilder` (`P03`/`P04`/`P05`), `APetCommandsFunctionalTest` (`AFunctionalTest` BP adapter with `RequestAbort`/`ResetRunnerState`), and P04/P05 Automation tests (`BornToEndure.PetAI.P04.*`, `BornToEndure.PetAI.P05.SetupAssets`, `P05.PIE.TargetRetention`, `P05.PIE.GuardCombat`, `P05.PIE.FreeRoam`) |
-| `PetStateTreeExecutionTests.cpp` | 6 `EditorContext | EngineFilter` suites under prefix `BornToEndure.Pet.P03.` (`SetupAssets`, `T03a.BTSTCoexistence`, `T03c.PreloadFailure`, `T03d.BrainOwnershipLifecycle`, `T03e.EventAndSameLeaf`, `T03f.FourPetInstanceDataIsolation`) verifying single-brain ownership, `PossessGeneration` fencing, key-change re-entry, completion fallback to `Idle`, and 4-Pet instance-data isolation |
+| `PetAIWorldScenario.{h,cpp}` | `FPetAIWorldScenarioRunner` (`T03b_IdleDowned`, `T04_FollowGuardRecall`, `T04a_BoundaryHysteresis`, `T04cd_DisconnectedAndOffset`, `T04f_RoamProvider`, `T05a_TargetRetention`, `T05b_GuardCombatAndStop`, `T05e_FreeRoamCombat`, `T06b_CastProtection`, `T06e_StopSkillTactics`, `T06g_SkillApproachInvalidation`), `FPetAITestAssetBuilder` (`P03`/`P04`/`P05`/`P06`), `APetCommandsFunctionalTest` (`AFunctionalTest` BP adapter with `RequestAbort`/`ResetRunnerState`), and P04/P05/P06 Automation tests (`BornToEndure.PetAI.P04.*`, `BornToEndure.PetAI.P05.*`, `BornToEndure.PetAI.P06.SetupAssets`, `P06.PIE.T06b_CastProtection`, `P06.PIE.T06e_StopSkillTactics`, `P06.PIE.T06g_SkillApproachInvalidation`) |
+| `PetAISkillExecutionTests.cpp` | 5 `EditorContext \| EngineFilter` suites (`BornToEndure.PetAI.P06.T06a.FocusEligibilityAndAutoSkill`, `T06c.AbnormalTerminationAndSyncCast`, `T06d.SkillReplacementDuringCast`, `T06e.StopSkillPolicyTable`, `T06f.SelfSkillAndAttackResume`) verifying Focus/cooldown/OwnerPlayer/Self eligibility, AutoSkill reevaluation, 0s sync vs delayed cast & reentrancy, Downed/removal cleanup, skill replacement isolation, D02/D03/D07/D08 policy & runtime resume |
+| `PetStateTreeExecutionTests.cpp` | 6 `EditorContext \| EngineFilter` suites under prefix `BornToEndure.Pet.P03.` (`SetupAssets`, `T03a.BTSTCoexistence`, `T03c.PreloadFailure`, `T03d.BrainOwnershipLifecycle`, `T03e.EventAndSameLeaf`, `T03f.FourPetInstanceDataIsolation`) verifying single-brain ownership, `PossessGeneration` fencing, key-change re-entry, completion fallback to `Idle`, and 4-Pet instance-data isolation |
+| `QA/GameQADashboard.h` | Shared dashboard view, row, configuration, selection/filter state and returned command contracts. |
+| `QA/GameQADashboard.cpp` | Shared ImGui renderer, filtering, presented-state resolution, summary and diagnostic presentation. |
+| `QA/GameQADashboardStyle.h` | Shared colors, spacing, layout and visual styling. |
+| `QA/GameQATestTypes.h` | Common test states, diagnostic snapshots, terminal-state classification and result aggregation. |
+| `QA/GameQATestTypesTests.cpp` | Automation coverage for common QA state, filtering and presented-state contracts. |
 
 ---
+
+### Shared GameQA Dashboard Architecture
+
+The shared GameQA presentation layer currently resides in `Source/BornToEndurePetAITests/QA/`. It is reusable at the presentation-contract level but is not yet an independent Editor module or a generic test execution framework.
+
+#### Responsibility boundaries
+
+| Layer | Responsibility |
+|---|---|
+| System-specific scenario runner | Environment preparation, actual gameplay execution, assertions, termination and cleanup |
+| Functional Test Actor | Unreal Functional Testing integration and scenario configuration |
+| System-specific module adapter | Actor discovery, metadata, execution coordination, diagnostics and command processing |
+| GameQA Dashboard | Common rendering, filtering, selection, result presentation and user requests |
+| GameQA Style | Shared visual appearance and layout conventions |
+
+The Dashboard does not execute gameplay, own test Actors or runners, invoke Functional Testing APIs, or determine scenario success.
+
+#### Shared contracts
+
+- `FGameQADashboardRow`: scenario identity, metadata and diagnostic snapshot.
+- `FGameQADashboardConfig`: window identity, title, environment and display information.
+- `FGameQADashboardState`: persistent selection, search and filter state per panel.
+- `FGameQADashboardView`: read-only per-frame presentation data.
+- `FGameQADashboardAction`: returned command and original entry index.
+- `FGameQATestDiagnostic`: observed execution identity, stage, timing, cleanup result, summary and live details.
+- `FGameQATestCounts`: common state classification and result aggregation.
+
+The shared rendering entry point is:
+
+`GameQA::DrawDashboard(const FGameQADashboardView& View, FGameQADashboardState& State)`
+
+It returns `FGameQADashboardAction`.
+
+The caller owns row data, configuration strings and referenced arrays. All references must remain valid throughout the draw call. Row order must match original execution indices.
+
+#### Pet Functional Test integration
+
+`DiscoverTests()` discovers placed `APetCommandsFunctionalTest` Actors when the supported PIE panel is initialized. Entries are ordered by Actor name.
+
+`GetScenarioMeta()` supplies title, purpose, prerequisites and expected behavior.
+
+`SyncDiagnostics()` copies observed runner state into common QA diagnostics.
+
+`DrawPanel()` constructs the shared view, calls `GameQA::DrawDashboard()` and forwards returned actions through `ApplyDashboardAction()`.
+
+Actual execution requests and runner operations are processed during `OnWorldTickStart()`, outside the renderer.
+
+The current panel is configured as `Pet QA | Compact v3###PetAI_CompactDashboard_v3` for `/Game/Tests/PetAI/L_PetCommands`.
+
+#### Editor execution
+
+- Editor build target: `BornToEndureEditor Win64 Development`.
+- Test map: `/Game/Tests/PetAI/L_PetCommands`.
+- ImGui input hint: `Alt+Q` (verify active binding).
+- Default log hint: `Saved/Logs/BornToEndure.log`.
+- Dashboard registration occurs during supported PIE world initialization.
+- Restart PIE to rediscover newly placed test Actors.
+
+#### Adding a Pet Functional Test
+
+1. Define the scenario, prerequisites, assertions and cleanup requirements.
+2. Extend the existing `FPetAIWorldScenarioRunner` in `PetAIWorldScenario.{h,cpp}`.
+3. Register meaningful scenario metadata through `GetScenarioMeta()`.
+4. Reuse the existing Functional Test Actor/Blueprint and `L_PetCommands` map. Configure the correct `ScenarioId`.
+5. Update the existing asset builder when persistent automated asset setup is required.
+6. Build the Editor target and execute the required Automation and Functional Tests.
+7. Verify discovery, execution, diagnostic presentation and cleanup in the shared Dashboard.
+
+Scenario discovery does not establish that the scenario is implemented correctly. An unknown ScenarioId may still appear through fallback metadata.
+
+Ordinary scenario additions do not require modifications to the shared Dashboard, style or common state contracts.
+
+#### Execution and diagnostic semantics
+
+| Command | Behavior |
+|---|---|
+| RunAll | Sequentially execute all discovered entries |
+| RunSelected | Execute the selected original entry |
+| RetryFailed | Sequentially retry Failed and Timed Out entries |
+| Abort | Request termination of the current execution or batch |
+| Reset | Reset runner readiness while retaining diagnostics |
+| ClearDiagnostics | Clear retained diagnostics and batch history |
+
+Search and display filters do not change execution indices or the scope of RunAll and RetryFailed.
+
+Current-batch queued entries must not present retained previous results as current execution results. `GetPresentedState()` resolves this presentation distinction.
+
+**Required execution contract:** Each new execution must have a fresh execution identity. Stale or duplicate terminal results must not be counted in the current batch.
+
+The current adapter resets runner state and tracks execution identity changes. Complete protection against stale terminal-result aggregation requires runtime verification.
+
+Unknown is not a successful or confirmed terminal state. Cleanup failure must remain visible separately from assertion outcomes and prevent unsafe batch continuation.
+
+Reset, cancellation and result clearing must remain distinct operations.
+
+#### QA Foundation Automation
+
+Defined in `QA/GameQATestTypesTests.cpp`:
+
+| Test | Coverage |
+|---|---|
+| `BornToEndure.QA.Foundation.StateContract` | Common state classification and aggregation |
+| `BornToEndure.QA.Foundation.DashboardFilter` | Search, filtering and original selection/index behavior |
+| `BornToEndure.QA.Foundation.DashboardPresentedState` | Current-batch presentation and previous-result isolation |
+
+These tests verify common logical contracts. They do not establish actual ImGui rendering, font, DPI, input, Unreal Editor or PIE compatibility.
+
+#### Cross-system expansion
+
+Future Combat, Damage, Enemy and integration test systems should provide their own scenario execution and adapter logic while reusing the common GameQA contracts and renderer.
+
+An independent Editor-only `BornToEndureQA` module is a proposed extraction, not current infrastructure.
+
+Consider extraction when another system has a concrete reuse requirement. Preserve module boundaries, public-header visibility, API exports, build dependencies, existing Functional Test UCLASS identities and Blueprint references.
+
+Do not introduce speculative generic runners, new modules or test maps without a demonstrated requirement and approved implementation plan.
+
+#### Verification limitations
+
+Compact v3 source inspection establishes the presentation contracts and Pet adapter integration structure.
+
+Actual Unreal build and Automation results must be recorded from observed project execution evidence. Mock compilation or simulated rendering is insufficient.
+
+Live PIE interaction, repeated execution identity handling, abort/cleanup completion, visual layout and multi-world behavior require separate verification. Multi-world and multiplayer test support is not established.
+
+For QA integration changes, check fresh execution identity before accepting a terminal result, stale/duplicate result exclusion, no next start before actual abort/cleanup completion, and cleanup failure independently of assertion PASS. The Compact v3 adapter has identity tracking, but these end-to-end invariants remain verification targets. Current notification importance also depends on message text; consider typed severity when cross-system reuse demonstrates a need.
 
 ### P04 navigation and return validation
 
@@ -51,7 +183,7 @@ Registered as an `Editor` module in `BornToEndure.uproject` (`BornToEndurePetAIT
   - `BornToEndure.PetAI.P04.T04f.ArrivalPredicates` verifies distinct arrival decisions across `NormalAttack`, `ActiveSkill`, `Interaction`, `Return`, and `Roam` at the same projected point, plus Guard outside-to-inside return vs inside-only combat boundary rules.
 - **PIE / Functional Automation (`/Game/Tests/PetAI/L_PetCommands`):**
   - `BornToEndure.PetAI.P04.SetupAssets` is an authoring action excluded from routine regression runs.
-  - `BornToEndure.PetAI.P04.PIE.Return` (`T04_FollowGuardRecall`), `PIE.Boundary` (`T04a_BoundaryHysteresis`), `PIE.Roam` (`T04f_RoamProvider`), and `PIE.Terrain` (`T04cd_DisconnectedAndOffset`) run through `FPetAIWorldScenarioRunner` in `L_PetCommands` PIE and can also be run individually or sequentially via the shared `Pet AI 시험` ImGui panel (`Saved/Logs/BornToEndure.log`).
+  - `BornToEndure.PetAI.P04.PIE.Return` (`T04_FollowGuardRecall`), `PIE.Boundary` (`T04a_BoundaryHysteresis`), `PIE.Roam` (`T04f_RoamProvider`), and `PIE.Terrain` (`T04cd_DisconnectedAndOffset`) run through `FPetAIWorldScenarioRunner` in `L_PetCommands` PIE and can also be run individually or sequentially via the shared `Pet QA | Compact v3###PetAI_CompactDashboard_v3` ImGui panel (`Saved/Logs/BornToEndure.log`).
   - `T04cd_DisconnectedAndOffset` (`PIE.Terrain`) expects user-placed fixture actors labeled `PetAI_P04Fixture_IslandA`, `PetAI_P04Fixture_IslandB`, and `PetAI_P04Fixture_NarrowLedge` with rebuilt navigation; if any is absent, the scenario cleanly reports `Skipped` with the exact missing actor labels.
   - The functional runner's transient Editor-world fallback has no saved map navigation and is reserved for `T03b_IdleDowned`.
 
@@ -61,7 +193,27 @@ Registered as an `Editor` module in `BornToEndure.uproject` (`BornToEndurePetAIT
   - `BornToEndure.PetAI.P05.T05m.TargetEligibility`, `T05d.FailedTargetBackoff`, `T05c.PoolReuseGeneration`, `T05g.PreStopProjectileLifetime`, and `T05f.RoamFailureAndPriority`.
 - **PIE / Functional Automation (`/Game/Tests/PetAI/L_PetCommands`):**
   - `BornToEndure.PetAI.P05.SetupAssets` is an authoring action excluded from routine regression runs; it recompiles `/Game/AI/Pet/ST_PetCommand` with P05 leaves and places `FT_PetCommands_T05a_TargetRetention`, `FT_PetCommands_T05b_GuardCombat`, and `FT_PetCommands_T05e_FreeRoam` in `L_PetCommands`.
-  - `BornToEndure.PetAI.P05.PIE.TargetRetention` (`T05a_TargetRetention`), `BornToEndure.PetAI.P05.PIE.GuardCombat` (`T05b_GuardCombatAndStop`, spawning a temporary `ECC_WorldStatic` LOS obstacle dynamically and destroying it in `Cleanup()`), and `BornToEndure.PetAI.P05.PIE.FreeRoam` (`T05e_FreeRoamCombat`) run through `FPetAIWorldScenarioRunner` in `L_PetCommands` PIE and are registered in the shared `Pet AI 시험` ImGui panel (`Saved/Logs/P05_FullVerification.log`).
+  - `BornToEndure.PetAI.P05.PIE.TargetRetention` (`T05a_TargetRetention`), `BornToEndure.PetAI.P05.PIE.GuardCombat` (`T05b_GuardCombatAndStop`, spawning a temporary `ECC_WorldStatic` LOS obstacle dynamically and destroying it in `Cleanup()`), and `BornToEndure.PetAI.P05.PIE.FreeRoam` (`T05e_FreeRoamCombat`) run through `FPetAIWorldScenarioRunner` in `L_PetCommands` PIE and are listed in the current shared `Pet QA | Compact v3###PetAI_CompactDashboard_v3` ImGui panel according to the supplied adapter and metadata. Historical P05 verification: `Saved/Logs/P05_FullVerification.log`; this is not a new Compact v3 UI execution result.
+
+### P06 active skill validation
+
+- **Automation and isolated-world tests (`PetAISkillExecutionTests.cpp`):**
+  - `BornToEndure.PetAI.P06.T06a.FocusEligibilityAndAutoSkill`
+  - `BornToEndure.PetAI.P06.T06c.AbnormalTerminationAndSyncCast`
+  - `BornToEndure.PetAI.P06.T06d.SkillReplacementDuringCast`
+  - `BornToEndure.PetAI.P06.T06e.StopSkillPolicyTable`
+  - `BornToEndure.PetAI.P06.T06f.SelfSkillAndAttackResume`
+
+- **PIE / Functional Automation (`/Game/Tests/PetAI/L_PetCommands`):**
+  - `BornToEndure.PetAI.P06.PIE.T06b_CastProtection`
+  - `BornToEndure.PetAI.P06.PIE.T06e_StopSkillTactics`
+  - `BornToEndure.PetAI.P06.PIE.T06g_SkillApproachInvalidation`
+
+- `BornToEndure.PetAI.P06.SetupAssets` is an asset-authoring operation excluded from routine regression runs.
+
+- P06 verification covers skill eligibility, automatic skill evaluation, protected casting, synchronous and delayed termination, skill replacement, Stop/tactic policy, attack resumption and approach invalidation.
+
+- The P06 implementation documentation reports 8/8 phase tests and 25/25 designated regression tests passed on 2026-12-07 KST via `UnrealEditor-Cmd.exe` (`Saved/Logs/P06_Tests.log`, `Saved/Logs/P06_Regressions.log`, `Saved/Logs/P06_Regression_T05a.log`; asset setup: `Saved/Logs/P06_SetupAssets.log`). See [Pet AI and Tactical Commands](../Systems/PetAIAndCommands.md#6-validation-and-limitations). This historical result does not establish Compact v3 Dashboard verification.
 
 ## 4. Runtime Debug Tools and Legacy Benchmark Actors
 
@@ -104,41 +256,29 @@ All plugin/engine delegates used exclusively by tests and debug tools are reconc
 
 ## MCP-backed Automation and Functional Test execution
 
-Environment and backend capability reference:
-[DevelopmentEnvironment.md](DevelopmentEnvironment.md).
+Environment and backend capability reference: [DevelopmentEnvironment.md](DevelopmentEnvironment.md).
 
 ### Backend selection
 
 - Codex: existing project-scoped ue-mcp.
-- Antigravity: direct Epic Unreal MCP when ue-mcp
-  is unavailable.
-- Native Unreal Automation and approved command-line
-  execution remain supported verification routes.
-- Reuse the existing shared test runner and ImGui
-  integration.
+- Antigravity: direct Epic Unreal MCP when ue-mcp is unavailable.
+- Native Unreal Automation and approved command-line execution remain supported verification routes.
+- Reuse the existing shared test runner and ImGui integration.
 
 ### Direct Epic Unreal MCP workflow
 
-1. Verify the active project, engine version, Editor
-   connection and current PIE/map state.
-2. Discover AutomationTestToolset using the available
-   Toolset discovery interface.
+1. Verify the active project, engine version, Editor connection and current PIE/map state.
+2. Discover AutomationTestToolset using the available Toolset discovery interface.
 3. Inspect the actual execution and result schemas.
-4. Call DiscoverTests and wait for the reported
-   discovery-ready state.
+4. Call DiscoverTests and wait for the reported discovery-ready state.
 5. Call ListTests with the relevant name/tag filters.
-6. Verify exact discovered test paths, prerequisites,
-   fixtures, maps, execution mode and expected results.
-7. Execute approved tests using RunTests or
-   RunTestsByFilter.
-8. Poll GetTestStatus until a terminal result is
-   observed or the approved timeout is reached.
+6. Verify exact discovered test paths, prerequisites, fixtures, maps, execution mode and expected results.
+7. Execute approved tests using RunTests or RunTestsByFilter.
+8. Poll GetTestStatus until a terminal result is observed or the approved timeout is reached.
 9. Collect GetTestResults and relevant log evidence.
-10. Verify cleanup, final Editor/PIE state and test
-    environment readiness.
+10. Verify cleanup, final Editor/PIE state and test environment readiness.
 
-Do not treat a successful MCP response as a
-successful test.
+Do not treat a successful MCP response as a successful test.
 
 ### Pet AI P04 example
 
@@ -156,49 +296,36 @@ Example listing parameters:
 - tagFilter: empty string
 - limit: 200
 
-Supported execution approaches observed in the
-inspected schema:
+Supported execution approaches observed in the inspected schema:
 
-- RunTests: exact full test path array returned by
-  ListTests.
-- RunTestsByFilter: prefix expression
-  `StartsWith:BornToEndure.PetAI.P04` or
-  `^BornToEndure.PetAI.P04`.
+- RunTests: exact full test path array returned by ListTests.
+- RunTestsByFilter: prefix expression `StartsWith:BornToEndure.PetAI.P04` or `^BornToEndure.PetAI.P04`.
 
-These are execution candidates, not previously
-executed direct-MCP commands.
+These are execution candidates, not previously executed direct-MCP commands.
 
-Before executing a complete prefix, verify whether
-all matching tests can share the same execution
-environment and prerequisites.
+Before executing a prefix filter, inspect the exact matching tests and exclude asset-authoring operations such as `SetupAssets` from routine regression runs.
 
-Run asset/setup checks as required before scenarios
-that depend on them. Separate regular Automation,
-PIE and Functional scenarios when necessary.
+Prefer explicit test paths when a prefix includes mutation operations or incompatible execution modes. Verify execution environments and prerequisites.
+
+Run asset/setup checks as required before scenarios that depend on them. Separate regular Automation, PIE and Functional scenarios when necessary.
 
 ### Functional Tests and ImGui
 
-- Functional Test assertions and scenario state
-  belong to the existing shared test infrastructure.
+- Functional Test assertions and scenario state belong to the existing shared test infrastructure.
 - ImGui controls and displays actual runner state.
-- Preserve individual and sequential batch execution,
-  readiness, reset, cleanup and diagnostics.
-- Direct MCP execution does not replace required
-  ImGui integration or visual/manual verification.
+- Preserve individual and sequential batch execution, readiness, reset, cleanup and diagnostics.
+- Direct MCP execution does not replace required ImGui integration or visual/manual verification.
 - Direct ImGui widget interaction is not assumed.
 
 ### Native execution fallback
 
-If MCP test execution is unavailable, unreliable or
-incompatible with the required scenario, use an
-approved native Unreal Automation route or the
-verified command-line procedure.
+Use the [native build and test procedure](#native-build-and-test-procedure) for path discovery, coordinated build targets, asset-authoring and verification evidence.
 
-Do not blindly repeat a reflective Functional Testing
-call that has produced an Editor assertion.
+If MCP test execution is unavailable, unreliable or incompatible with the required scenario, use an approved native Unreal Automation route or the verified command-line procedure.
 
-Recheck current Editor state and preserve failure
-evidence before selecting an alternative.
+Do not blindly repeat a reflective Functional Testing call that has produced an Editor assertion.
+
+Recheck current Editor state and preserve failure evidence before selecting an alternative.
 
 ### Evidence and completion
 
@@ -212,9 +339,29 @@ Record:
 - PIE and cleanup results.
 - Unverified or deferred checks.
 
-Test discovery, available schemas, accepted execution
-requests and process exit codes alone do not establish
-test success.
+Test discovery, available schemas, accepted execution requests and process exit codes alone do not establish test success.
 
-Apply AGENTS.md approval, coordination and verification
-requirements throughout.
+Apply AGENTS.md approval, coordination and verification requirements throughout.
+
+## Native build and test procedure
+
+The P05/P06 phase records report native Unreal build and command-line execution; P06's [Execution Plan record](../Plans/PetAIRework/ExecutionPlans/P06_ChangePlan.md#8-execution-and-completion-record-2026-12-07-kst) records the backend and flags. These are historical implementation reports, not a new execution in this documentation revision.
+
+1. Resolve the active project `.uproject` and installed UE 5.8 engine directory; verify actual paths, branch, worktree, targets and permissions. See [Development Environment](DevelopmentEnvironment.md). Do not reuse historical absolute paths blindly.
+2. Coordinate exclusive access to the Editor/build outputs, inspect unsaved packages and PIE, and close the Editor normally when a full UBT build requires it. Never interrupt another worker's session.
+3. Use `Build.bat` for the approved Editor target; build the Game target when module boundaries or the approved verification require it. Inspect UHT/UBT exit codes and relevant diagnostics. Check the Game receipt for exclusion of Editor test modules when relevant.
+4. If explicitly approved and required, execute exact asset-authoring test paths (such as `BornToEndure.PetAI.P06.SetupAssets`) via the supported native Editor route. Verify compile, save, persistence and affected asset state. This is a mutation, not a routine test run.
+5. Run exact discovered test IDs or verified safe filters; separate incompatible environments. Exclude `SetupAssets` from routine regressions. Keep full logs/reports on disk, inspect relevant diagnostics, reconcile individual results, counts and termination, and verify cleanup. Do not infer success from process exit alone.
+6. Choose actual PIE/Editor interaction for input, visuals, fonts, DPI or scenarios requiring a representative world/graphics. `-NullRHI` is not visual verification. Record pending manual checks.
+
+PowerShell command template (substitute verified paths and the exact approved test ID; no commands were executed in this revision):
+
+```powershell
+$engineRoot = '<verified UE 5.8 Engine directory>'
+$projectFile = '<verified absolute .uproject path>'
+$testId = '<exact discovered and approved Automation test ID>'
+& "$engineRoot/Build/BatchFiles/Build.bat" BornToEndureEditor Win64 Development "-Project=$projectFile" -WaitMutex -NoHotReloadFromIDE
+& "$engineRoot/Binaries/Win64/UnrealEditor-Cmd.exe" $projectFile -unattended -nop4 -nosplash "-ExecCmds=Automation RunTests $testId" '-TestExit=Automation Test Queue Empty' -log
+```
+
+Use `BornToEndure Win64 Development` with the same verified project argument when the Game build is required. P06 reports using `-NullRHI` for compatible command-line checks; do not add it to a run that requires rendering. Log names and paths must be taken from the actual run. Historical evidence remains in the owning phase records.

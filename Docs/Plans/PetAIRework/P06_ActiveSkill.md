@@ -25,13 +25,18 @@ Read the listed prior phase Output Contracts and relevant Progress Record / test
 
 ## Output Contracts
 
-PLANNED output, not delivered: ActiveSkill approach/eligibility, cast generation/termination and protected interval; D02/D03/D07/D08 newest-intent and attack-resume handling. P07 consumes this contract in actual direct attack/interaction crossover; P08 displays actual skill state. Completion requires T06 and designated regressions.
+DELIVERED (2026-12-07 KST):
+- `UPetCombatComponent` (`PetCombatComponent.h/.cpp`): `EPetActiveSkillCastEndReason`, `FPetActiveSkillCastResult`, `OnActiveSkillCastEnded`, `OnEffectiveActiveSkillChanged`, `TryUseActiveSkillWithGeneration`, shared cleanup before broadcast, authority-gated normal-attack resume (`!bShuttingDown && bHasNormalAttackAuthority && !ActiveSkillCast.IsSet()`), `IsActiveSkillTargetEligibleIgnoringRange`, `HasActiveTimedEffectForSkill`.
+- `PetCommandPolicy` (`PetCommandPolicy.h/.cpp`): `EPetCommandReason::InvalidTarget` and `FPetCommandEligibility::bTargetSpecified` (default `true`).
+- `APetCompanionCharacter` (`PetCompanionCharacter.h/.cpp`): `BuildCommandEligibility` (Focus unset/stale, cooldown, timed effect, `OwnerPlayer`, Self conditions), `EnterActiveSkillCasting`, `FinishActiveSkillCommand` (populating `Context.Pending`/`Context.Resume`).
+- `PetStateTreeTasks` & `APetCompanionAIController`: `EPetAIAction::Casting`, `FPetSTTask_Casting`, `FindActiveSkillPosition` (3D `CastRangeCm` + `ECC_WorldStatic` LOS), `ActiveSkill` approach/revalidation, `Start/Update/StopActiveSkillCast`, 0s sync vs delayed single-application reconciliation, D02/D03/D07/D08 runtime handling, `AutoSkill` reevaluation, and delegate unbinding on `StopForDowned`/`OnUnPossess`/`EndPlay`/`StopActiveBrain`.
+- Assets & Tests: `/Game/AI/Pet/ST_PetCommand` recompiled with highest-priority `Casting` leaf under `Autonomous`; `/Game/Tests/PetAI/L_PetCommands` updated with `FT_PetCommands_T06b_CastProtection`, `FT_PetCommands_T06e_StopSkillTactics`, `FT_PetCommands_T06g_SkillApproachInvalidation` (registered in `Pet AI 시험` ImGui panel); `PetAISkillExecutionTests.cpp` (`T06a`, `T06c`, `T06d`, `T06e` policy, `T06f`). P07 consumes this contract in actual direct attack/interaction crossover; P08 displays actual skill state.
 
 ## Source Phase Plan and Progress Record
 
 The following preserves the original plan, including historical implementation snapshots, Proposed names, source prerequisites, tests, risks, rollback and progress. Latest recorded results take precedence over historical descriptions of what was still planned; check the live branch before acting.
 
-**Status:** PLANNED
+**Status:** COMPLETE
 
 **Objective**　Distinguish skill-specific approach from actual cast; verify per-generation termination and subsequent intent.
 
@@ -91,5 +96,12 @@ The following preserves the original plan, including historical implementation s
 
 <a id="progress-record"></a>
 
-**Progress Record**　Implementation NOT RUN · no files/assets changed · tests NOT RUN · open items/decisions and next-phase condition: proceed to P07 after verifying skill approach, normal/failure termination, latest intent.
+**Progress Record**
 
+- **Status:** COMPLETE (2026-12-07 KST).
+- **Builds:** `BornToEndureEditor Win64 Development` and `BornToEndure Win64 Development` succeeded (exit 0; `Binaries/Win64/BornToEndure.target` excludes `BornToEndurePetAITests`)
+- **Asset setup:** `BornToEndure.PetAI.P06.SetupAssets` passed (`Saved/Logs/P06_SetupAssets.log`), updating `/Game/AI/Pet/ST_PetCommand` and `/Game/Tests/PetAI/L_PetCommands`
+- **P06 Tests** (`Saved/Logs/P06_Tests.log`): 8/8 passed (`T06a`, `T06b`, `T06c`, `T06d`, `T06e` policy & PIE, `T06f`, `T06g`)
+- **Regressions** (`Saved/Logs/P06_Regressions.log`, `Saved/Logs/P06_Regression_T05a.log`): 25/25 passed (`ActiveSkill.Definition`, `P04.Health`, `CommandPolicy` T01a–T01m, `CommandDispatch` T02a–T02e, `PetAI.P04.*`, `PetAI.P05.PIE.*`)
+- **Pending user manual check:** visual PIE inspection in `L_PetCommands` via `Alt+Q` `Pet AI 시험` ImGui panel
+- **Next at the time of this record:** Ready to proceed to P07. See [INDEX.md](INDEX.md) for current phase status.

@@ -1,6 +1,6 @@
 # Object Pooling and Effect Streaming
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Asset contents under `/Game/Data/Sounds` and `/Game/Data/Niagara` are **unverified (UE-MCP unavailable)**.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Asset contents under `/Game/Data/Sounds` and `/Game/Data/Niagara` are **unverified (UE-MCP unavailable during the original inspection)**.
 
 ## 1. Purpose and Boundaries
 

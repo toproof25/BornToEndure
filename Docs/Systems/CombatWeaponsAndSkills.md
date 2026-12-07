@@ -1,6 +1,6 @@
 # Combat, Weapons, and Active Skills
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Blueprint weapon/projectile subclasses (`BP_RifleWeapon*`, `BP_BulletProjectile`, `BP_ArrowProjectile`) and DataAsset values (`DA_Weapon_*`, `DA_WeaponEffect_*`, `DA_Skill_*`) are **unverified (UE-MCP unavailable)**.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Blueprint weapon/projectile subclasses (`BP_RifleWeapon*`, `BP_BulletProjectile`, `BP_ArrowProjectile`) and DataAsset values (`DA_Weapon_*`, `DA_WeaponEffect_*`, `DA_Skill_*`) are **unverified (UE-MCP unavailable during the original inspection)**.
 
 ## 1. Purpose and Boundaries
 
@@ -112,6 +112,7 @@ flowchart TD
 - `UPetCombatComponent::PrepareWeapon` spawns/initializes a candidate into `PreparedWeapon` without disrupting the active `DefaultWeaponClassTest`.
 - `CommitPreparedWeapon` stops basic attacks, swaps active weapon, destroys the previous weapon, and restarts attack if a target is active. `DiscardPreparedWeapon` destroys only the candidate.
 - `ShutdownCombat` is idempotent (`bShuttingDown`), clears timers/effects, unbinds FX delegates, and cleans up weapons.
+- **Active skill cast termination & authority-gated resume (`UPetCombatComponent`):** `TryUseActiveSkillWithGeneration` returns the assigned `CastGeneration` and optional synchronous `FPetActiveSkillCastResult` (`CastSeconds <= 0`). `CompleteActiveSkillCastInternal` and `CancelActiveSkill` clear `ActiveSkillCast` and `ActiveSkillCastTimer` *before* broadcasting `OnActiveSkillCastEnded(Result)` (separating `bEffectSucceeded` from generic VFX spawning so `FPetSkillHealingAreaEffect` reports `Completed` when initialized), and call `StartAttack()` afterward only when `!bShuttingDown && bHasNormalAttackAuthority && !ActiveSkillCast.IsSet()` (preserving legacy BT Pets while preventing unrequested normal-attack restarts on StateTree Pets). `IsActiveSkillTargetEligibleIgnoringRange` and `HasActiveTimedEffectForSkill` expose read-only eligibility checks; `HealingArea` resolves `UPetManagerComponent` via `FollowTarget->FindComponentByClass<UPetManagerComponent>()`.
 - `UWeaponAreaSubsystem::TryActivateArea` inserts the slot *before* calling `RequestPoolActor` (preventing reentrant over-allocation) and rolls back via `ReleaseArea` + `ReturnPoolActor` on failure. `Deinitialize` returns all active areas and removes the `AWeaponAreaActor` pool.
 
 ### Verified Constants & Budget Limits
@@ -165,6 +166,28 @@ Canonical 9-field contracts for all delegates and callback aliases owned by this
 - **Unbinding and lifetime:** Unbound via `NiagaraDelegate.Unbind()` in `UPetCombatComponent::ShutdownCombat`.
 - **Downstream effect:** None at runtime (never executed).
 - **Evidence/status:** Source-confirmed **bound but never invoked**.
+
+### `FOnActiveSkillCastEnded` / `UPetCombatComponent::OnActiveSkillCastEnded`
+- **Identity and type:** Native multicast delegate (global scope), type `FOnActiveSkillCastEnded`, member `UPetCombatComponent::OnActiveSkillCastEnded`.
+- **Declaration and owner:** `Source/BornToEndure/Component/PetCombatComponent.h` (`DECLARE_MULTICAST_DELEGATE_OneParam`), owned by `UPetCombatComponent`.
+- **Exact signature:** `void(const FPetActiveSkillCastResult&)`
+- **Purpose:** Notifies subscribers exactly once per cast generation after shared cast cleanup (`ActiveSkillCast.Reset()`, `ClearTimer(ActiveSkillCastTimer)`) with `CastGeneration`, `SkillId`, `EPetActiveSkillCastEndReason` (`Completed`, `EffectFailed`, `TargetLost`, `Cancelled`, `InvalidState`), and `bWasSynchronous`.
+- **Emission/invocation:** `UPetCombatComponent::FinalizeActiveSkillCastEnd` (`PetCombatComponent.cpp`), called from `CompleteActiveSkillCastInternal` (0s sync and delayed timer completion) and `CancelActiveSkill`.
+- **Binding and receiver:** `APetCompanionAIController::BindCombatDelegates` binds `APetCompanionAIController::HandleActiveSkillCastEnded` via `AddUObject` (also subscribed by P06 tests).
+- **Unbinding and lifetime:** Explicitly removed in `APetCompanionAIController::UnbindCombatDelegates` from `StopForDowned`, `OnUnPossess`, `EndPlay`, and `StopActiveBrain`.
+- **Downstream effect:** Reconciles 0s synchronous and delayed cast completion exactly once in `APetCompanionAIController::FinalizeTrackedSkillCast`, finalizing manual commands (`APetCompanionCharacter::FinishActiveSkillCommand`) or resuming autonomous behavior/D08 combat targets.
+- **Evidence/status:** Source-confirmed and verified in P06 Automation & PIE tests (2026-12-07 KST).
+
+### `FOnEffectiveActiveSkillChanged` / `UPetCombatComponent::OnEffectiveActiveSkillChanged`
+- **Identity and type:** Native multicast delegate (global scope), type `FOnEffectiveActiveSkillChanged`, member `UPetCombatComponent::OnEffectiveActiveSkillChanged`.
+- **Declaration and owner:** `Source/BornToEndure/Component/PetCombatComponent.h` (`DECLARE_MULTICAST_DELEGATE_TwoParams`), owned by `UPetCombatComponent`.
+- **Exact signature:** `void(const UPetActiveSkillDataAsset*, uint32)`
+- **Purpose:** Notifies subscribers when `EffectiveActiveSkill` is cleared, replaced after async preload completion, or fails to load (paired with `ActiveSkillLoadGeneration`).
+- **Emission/invocation:** `UPetCombatComponent::RefreshActiveSkillLoad` (`PetCombatComponent.cpp`), guarded by `!bShuttingDown` and matching `ActiveSkillLoadGeneration`.
+- **Binding and receiver:** `APetCompanionAIController::BindCombatDelegates` binds `APetCompanionAIController::HandleEffectiveActiveSkillChanged` via `AddUObject`.
+- **Unbinding and lifetime:** Explicitly removed in `APetCompanionAIController::UnbindCombatDelegates` from `StopForDowned`, `OnUnPossess`, `EndPlay`, and `StopActiveBrain`.
+- **Downstream effect:** Triggers `APetCompanionAIController::EvaluateAutonomousBehavior` to invalidate stale pre-cast `ActiveSkill` approaches (`SkillUnavailable`) or reevaluate autonomous `AutoSkill`.
+- **Evidence/status:** Source-confirmed and verified in P06 Automation & PIE tests (2026-12-07 KST).
 
 ### `::FSpawnSoundAtLocation` / `ABaseWeapon::SoundDelegate`
 - **Identity and type:** Native single-cast delegate (global scope; note name collision with `UPetCombatComponent::FSpawnSoundAtLocation`), type `FSpawnSoundAtLocation`, member `ABaseWeapon::SoundDelegate`.
@@ -243,4 +266,4 @@ Canonical 9-field contracts for all delegates and callback aliases owned by this
 ## 6. Validation and Limitations
 
 - **Automated tests:** `PetDamageTests.cpp`, `WeaponEffectTests.cpp`, `PetActiveSkillTests.cpp`, and `WeaponEquipTestFixture.h` test hit resolution, cascade budgets, explosions, ground areas, active skill casting/cooldowns/overrides, and preloader lease lifetimes. See [Testing and Debugging](../Reference/TestingAndDebugging.md). **Not executed in this documentation pass.**
-- **Unverified (UE-MCP unavailable):** Blueprint weapon/projectile collision channels, socket transforms, and DataAsset tuning values (`DA_Weapon_*`, `DA_WeaponEffect_*`, `DA_Skill_*`).
+- **Unverified (UE-MCP unavailable during the original inspection):** Blueprint weapon/projectile collision channels, socket transforms, and DataAsset tuning values (`DA_Weapon_*`, `DA_WeaponEffect_*`, `DA_Skill_*`).

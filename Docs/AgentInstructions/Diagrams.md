@@ -1,8 +1,9 @@
-﻿# BornToEndure — Adaptive Mermaid diagrams
+# BornToEndure — Adaptive Mermaid diagrams
 
 Apply when diagrams are requested or useful under the root diagram rule, including diagrams in project documentation.
 
 ## Diagrams — adaptive Mermaid
+
 - Omit Mermaid for simple edits unless requested; favor for nontrivial behavior/ownership/flow/states when helpful. One if clear; split if needed. Honor explicit include/omit requests.
 - Prefer `flowchart TD`; use `flowchart LR` if clearer or requested. Flowcharts for branches, sequence diagrams for calls/delegates, state diagrams for transitions.
 - Show relevant current/proposed/confirmed paths; mark proposals/unverified behavior. Static relationships ≠ runtime proof. Show material guards/failures; no invented relationships/order as fact.

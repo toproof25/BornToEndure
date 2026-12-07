@@ -75,4 +75,3 @@ The following preserves the original plan, including historical implementation s
 | T00c · Functional transfer | Installed header confirmed `AFunctionalTest` Blueprint inheritance declaration. `FunctionalTestingEditor` disabled, `/Game` derived BP 0, `PetTest` placed instance 0, command-line `Project.Functional Tests` filter matched 0. Verify actual class-picker candidates and normal discovery/execution in P03 isolated map. Module need not finalized in P00 |
 
 **Logs**　`Saved/Logs/P00-Pet-Automation-20261206-120152.log` · `P00-Fire-20261206-120308.log` · `P00-Status-20261206-120344.log` · `P00-Functional-20261206-120419.log`. UBT log is `%LOCALAPPDATA%/UnrealBuildTool/Log.txt` and may be overwritten by subsequent calls.
-

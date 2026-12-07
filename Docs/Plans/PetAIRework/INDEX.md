@@ -1,11 +1,11 @@
 # Pet AI Rework — Execution Index
 
-Baseline: 2026-12-06 KST · `main@b5341ca`. Status snapshot: P00–P05 COMPLETE; P06–P09 PLANNED. P05 completion evidence is dated 2026-12-07 KST. The next phase is **P06**, not a rerun of P05. Production Pets still use their existing Behavior Trees; Pilot uses `/Game/AI/Pet/ST_PetCommand` (with P05 combat/roaming leaves). I01–I09 remain unexecuted.
+Baseline: 2026-12-06 KST · `main@b5341ca`. Status snapshot: P00–P06 COMPLETE; P07–P09 PLANNED. P06 completion evidence is dated 2026-12-07 KST. The next phase is **P07**, not a rerun of P06. Production Pets still use their existing Behavior Trees; Pilot uses `/Game/AI/Pet/ST_PetCommand` (with P06 `Casting` leaf and P05 combat/roaming leaves). I01–I09 remain unexecuted.
 
 ## Authority and routing
 
 - Project-root `AGENTS.md` controls approvals, scope, safety, testing, reporting and documentation. This package is a plan, not permission to edit. It does not create another approval process.
-- [PetAIReworkPlanning.md](../../Guides/PetAIReworkPlanning.md) remains the authoritative approved R01–R13 / D01–D08 policy and F01–F05 extension-contract source. It is an existing external repository dependency, not included or reconstructed in this archive.
+- [PetAIReworkPlanning.md](../../Guides/PetAIReworkPlanning.md) remains the authoritative approved R01–R13 / D01–D08 policy and F01–F05 extension-contract source. It is included in the project documentation at the linked path; retain its authoritative approved policy and extension contracts.
 - [Architecture.md](Architecture.md) preserves the overall design, baseline observations, ownership and common contracts.
 - [Validation.md](Validation.md) preserves common build/test conventions; [IntegrationAndTraceability.md](IntegrationAndTraceability.md) preserves all traceability, integration and legacy retirement criteria.
 - The phase files preserve exact source requirements, Proposed implementation details, scenarios, acceptance criteria, rollback and records. Their navigation headers identify prior phase outputs. The live source and assets establish implementation facts, not a license to change approved behavior. If a relevant plan/implementation conflict affects approved behavior or scope, follow AGENTS.md.
@@ -14,14 +14,10 @@ Baseline: 2026-12-06 KST · `main@b5341ca`. Status snapshot: P00–P05 COMPLETE;
 ## Phase Context Loading
 
 - Read the active phase document in full.
-- Read only the relevant architecture and validation
-  sections required by that phase.
-- For predecessor phases, read Output Contracts and
-  relevant Progress Records first.
-- Read full predecessor documents only when required
-  to resolve dependencies, inconsistencies or risks.
-- Verify current source and asset state instead of
-  relying solely on historical implementation records.
+- Read only the relevant architecture and validation sections required by that phase.
+- For predecessor phases, read Output Contracts and relevant Progress Records first.
+- Read full predecessor documents only when required to resolve dependencies, inconsistencies or risks.
+- Verify current source and asset state instead of relying solely on historical implementation records.
 - Do not reload unrelated completed or future phases.
 
 ## Phase map
@@ -34,10 +30,20 @@ Baseline: 2026-12-06 KST · `main@b5341ca`. Status snapshot: P00–P05 COMPLETE;
 | P03 | [P03_StateTreeExecutor.md](P03_StateTreeExecutor.md) | COMPLETE | [P02_CommandDispatch.md](P02_CommandDispatch.md), [P01_CommandPolicy.md](P01_CommandPolicy.md), [P00_Baseline.md](P00_Baseline.md) |
 | P04 | [P04_MovementAndAnchor.md](P04_MovementAndAnchor.md) | COMPLETE | [P03_StateTreeExecutor.md](P03_StateTreeExecutor.md), [P00_Baseline.md](P00_Baseline.md), [P02_CommandDispatch.md](P02_CommandDispatch.md), [P01_CommandPolicy.md](P01_CommandPolicy.md) |
 | P05 | [P05_CombatAndRoaming.md](P05_CombatAndRoaming.md) | COMPLETE | [P04_MovementAndAnchor.md](P04_MovementAndAnchor.md), [P03_StateTreeExecutor.md](P03_StateTreeExecutor.md), [P02_CommandDispatch.md](P02_CommandDispatch.md), [P01_CommandPolicy.md](P01_CommandPolicy.md), [P00_Baseline.md](P00_Baseline.md) |
-| P06 | [P06_ActiveSkill.md](P06_ActiveSkill.md) | PLANNED | [P04_MovementAndAnchor.md](P04_MovementAndAnchor.md), [P05_CombatAndRoaming.md](P05_CombatAndRoaming.md), [P02_CommandDispatch.md](P02_CommandDispatch.md), [P01_CommandPolicy.md](P01_CommandPolicy.md), [P03_StateTreeExecutor.md](P03_StateTreeExecutor.md), [P00_Baseline.md](P00_Baseline.md) |
+| P06 | [P06_ActiveSkill.md](P06_ActiveSkill.md) | COMPLETE | [P04_MovementAndAnchor.md](P04_MovementAndAnchor.md), [P05_CombatAndRoaming.md](P05_CombatAndRoaming.md), [P02_CommandDispatch.md](P02_CommandDispatch.md), [P01_CommandPolicy.md](P01_CommandPolicy.md), [P03_StateTreeExecutor.md](P03_StateTreeExecutor.md), [P00_Baseline.md](P00_Baseline.md) |
 | P07 | [P07_DirectCommands.md](P07_DirectCommands.md) | PLANNED | [P02_CommandDispatch.md](P02_CommandDispatch.md), [P04_MovementAndAnchor.md](P04_MovementAndAnchor.md), [P05_CombatAndRoaming.md](P05_CombatAndRoaming.md), [P06_ActiveSkill.md](P06_ActiveSkill.md), [P01_CommandPolicy.md](P01_CommandPolicy.md), [P03_StateTreeExecutor.md](P03_StateTreeExecutor.md) |
 | P08 | [P08_InputAndImGui.md](P08_InputAndImGui.md) | PLANNED | [P00_Baseline.md](P00_Baseline.md), [P02_CommandDispatch.md](P02_CommandDispatch.md), [P03_StateTreeExecutor.md](P03_StateTreeExecutor.md), [P04_MovementAndAnchor.md](P04_MovementAndAnchor.md), [P05_CombatAndRoaming.md](P05_CombatAndRoaming.md), [P06_ActiveSkill.md](P06_ActiveSkill.md), [P07_DirectCommands.md](P07_DirectCommands.md), [P01_CommandPolicy.md](P01_CommandPolicy.md) |
 | P09 | [P09_Migration.md](P09_Migration.md) | PLANNED | [P00_Baseline.md](P00_Baseline.md), [P01_CommandPolicy.md](P01_CommandPolicy.md), [P02_CommandDispatch.md](P02_CommandDispatch.md), [P03_StateTreeExecutor.md](P03_StateTreeExecutor.md), [P04_MovementAndAnchor.md](P04_MovementAndAnchor.md), [P05_CombatAndRoaming.md](P05_CombatAndRoaming.md), [P06_ActiveSkill.md](P06_ActiveSkill.md), [P07_DirectCommands.md](P07_DirectCommands.md), [P08_InputAndImGui.md](P08_InputAndImGui.md) |
+
+## Risk-based review gates
+
+Apply the review policy in `Docs/AgentInstructions/Testing.md`. The following are planned gates, not completed reviews. Earlier phase completion records are preserved; inspect predecessor evidence only as needed for the active task.
+
+| Phase | Review level | Focus and required evidence | Gate |
+|---|---|---|---|
+| P07 | R2 | Direct commands, generation/authority, reservation/cleanup, P05/P06 compatibility; review actual diff, affected tests and evidence | Before dependent P08 implementation |
+| P08 | R1; R2 if shared execution or cross-module/lifetime contracts change | Input focus and HUD lifecycle, PetTest access, GameQA reuse, isolation/cleanup; review actual diff and T08 evidence if triggered | Resolve triggered gate before P09 |
+| P09 | R3 | End-to-end I01–I09, DA rollout/rollback, legacy references, Shipping/Cook isolation and outstanding evidence | Before final closure or legacy removal authorization |
 
 ## Completion and handoff
 

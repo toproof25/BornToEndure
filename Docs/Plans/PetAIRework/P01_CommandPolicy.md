@@ -84,4 +84,3 @@ The following preserves the original plan, including historical implementation s
 **Progress Record**　2026-12-06 KST · UE 5.8.4 `BornToEndureEditor Win64 Development` build passed. Policy/test source compilation and Editor module linking confirmed. UBT log `%LOCALAPPDATA%/UnrealBuildTool/Log.txt` may be overwritten by subsequent builds.
 
 `BornToEndure.Pet.CommandPolicy` Automation: 6 discovered, 6 executed, 6 passed (T01a, T01b, T01c, T01d, T01e, T01m). Individual results in `Saved/Logs/P01-PetCommandPolicy-Verification.log`. Full Pet regression and PIE NOT RUN in P01. Fixed slots and recipient integration completed in P02.
-

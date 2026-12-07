@@ -119,6 +119,7 @@ private:
 
 	void HandlePetStatChanged(EPetStatType StatType, float NewValue);
 	void EnterDowned();
+	FPetCommandEligibility BuildCommandEligibility(const FPetCommand& Command) const;
 	bool IsFriendlyDamage(const FCombatDamageContext* Context,
 		AController* EventInstigator, AActor* DamageCauser) const;
 
@@ -169,6 +170,13 @@ public:
 
 	/** 현재 Recall 실행과 일치하는 이동 결과만 원래 주문에 종결로 반영합니다. */
 	void FinishRecall(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration, bool bArrived);
+
+	/** 현재 수동 스킬 실행이 실제 시전 보호 구간(Casting)에 진입했음을 정책에 확정합니다. */
+	bool EnterActiveSkillCasting(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration);
+
+	/** 현재 수동 스킬 실행의 완료·실패·취소 결과를 정책에 반영하고 대기/재개 명령을 재검증합니다. */
+	void FinishActiveSkillCommand(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration,
+		EPetCommandSignal Signal, EPetCommandReason Reason);
 
 
 	//FText GetPetName() const { return PetBaseData ? PetBaseData->GetPetName() : FText::FromName(NAME_None); }

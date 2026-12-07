@@ -1,5 +1,7 @@
 # Translation and Decomposition Audit
 
+> Historical record of the original modular translation package, not the current project status or archive inventory. See [INDEX.md](INDEX.md) for current phase status and the repository documentation for current implementation. Original mapping and verification limitations are retained below.
+
 This is a non-operative audit of document migration, not a new project policy or verification result. Source: `PetAIRework(6).md` (latest supplied revision). All source line numbers below are physical UTF-8 text lines after newline normalization, not generated display line numbers.
 
 ## Coverage

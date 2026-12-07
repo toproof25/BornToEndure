@@ -48,6 +48,10 @@ EReason Validate(const FPetCommand& Command, const FPetCommandEligibility& Input
 		{
 			return EReason::UnsupportedTarget;
 		}
+		if (Command.Kind != EKind::SupportSkill && !Input.bTargetSpecified)
+		{
+			return EReason::InvalidTarget;
+		}
 		if (Command.Kind != EKind::SupportSkill && !Input.bTargetCurrent)
 		{
 			return EReason::TargetLost;

@@ -1,6 +1,6 @@
 # Pet AI Redesign and Migration Plan
 
-Baseline: 2026-12-06 KST · main baseline commit `b5341ca` · **P00 COMPLETE · P01 COMPLETE · P02 COMPLETE · P03 COMPLETE · P04 COMPLETE · P05 PLANNED**
+Historical baseline: 2026-12-06 KST · main baseline commit `b5341ca` · **P00 COMPLETE · P01 COMPLETE · P02 COMPLETE · P03 COMPLETE · P04 COMPLETE · P05 PLANNED** at that snapshot. See [INDEX.md](INDEX.md) for current phase status.
 
 Use R01–R13 and D01–D08 in the [planning guide](../../Guides/PetAIReworkPlanning.md) as the source of approved policy. F01–F05 are extension contracts. The guide governs approved policy; this plan governs technical defaults and verification. Select Proposed names, internal data structures, engine Tasks, and test module organization based on evidence. Apply AGENTS.md to phase implementation and change approval; this plan creates no additional approval process.
 
@@ -149,7 +149,7 @@ Preserve DT rows and existing equipment, stats, synergy, status effects, attack,
 
 Mounted contract is limited to Player movement authority, stationary actions within range, and Recall rejection. EQS is a replacement point for the verified location-candidate provider contract. Actual device attacks/autonomous interaction, reservation extension, search-location memory/evaluation, and failure reactions are for approved subsequent content scope.
 
-**Default test isolation design.** BornToEndure is currently the only project module in Game/Editor targets and uproject; core Pet/Debug classes are declared `BORNTOENDURE_API`. Proposed Editor test module owns reflected test types and Functional adapters and references Runtime. Verify actual member exports and loading/unloading in P03. P07 Runtime interaction depends on minimal eligibility/start/result contract, implemented by the test Actor. Default P08 ImGui queries common execution callbacks valid in the World; verify registration/unregistration/World shutdown. Distinguish Editor Development from Game Development targets to check reverse references from Runtime. A simpler structure offering equivalent isolation and verification is also acceptable. In P09 verify recursive production DA/ST dependencies, actual Cook output, and Shipping build isolation.
+**Default test isolation design (original baseline).** BornToEndure was the only project module in Game/Editor targets and uproject at the baseline; core Pet/Debug classes were declared `BORNTOENDURE_API`. The Editor test module was proposed to own reflected test types and Functional adapters and reference Runtime. Current documents record `BornToEndurePetAITests` as the Editor test module with the shared GameQA presentation layer. See [Testing and Debugging](../../Reference/TestingAndDebugging.md#shared-gameqa-dashboard-architecture) for current boundaries. Verify actual member exports and loading/unloading in P03. P07 Runtime interaction depends on minimal eligibility/start/result contract, implemented by the test Actor. Default P08 ImGui queries common execution callbacks valid in the World; verify registration/unregistration/World shutdown. Distinguish Editor Development from Game Development targets to check reverse references from Runtime. A simpler structure offering equivalent isolation and verification is also acceptable. In P09 verify recursive production DA/ST dependencies, actual Cook output, and Shipping build isolation.
 
 ### 12. Design Review and Unverified Items
 
@@ -164,4 +164,3 @@ Mounted contract is limited to Player movement authority, stationary actions wit
 | Medium | P00/P08/P09 | Functional Test enablement/discovery, Cleanup/Cook isolation not proven | Installed modules and connection only | P00 tools/discovery; P08 isolation/cleanup failure; P09 Shipping/Cook |
 
 Approved gameplay follows guide D01–D08. Unresolved values: key bindings, candidate/retry budgets, test environment configuration. Determine from P00 baseline and measurements in responsible phases.
-

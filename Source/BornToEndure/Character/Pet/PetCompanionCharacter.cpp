@@ -20,6 +20,7 @@
 #include "Component/PetStatComponent.h"
 #include "Component/PetItemComponent.h"
 #include "Component/PetManagerComponent.h"
+#include "Data/PetActiveSkillDataAsset.h"
 #include "Data/PetBaseDataAsset.h"
 #include "Item/Weapon/BaseWeapon.h"
 #include "Data/PetItemDataAsset.h"
@@ -183,6 +184,90 @@ bool APetCompanionCharacter::IsPetAlive() const
 	return LifeState == EPetLifeState::Alive && (!bPetReady || PetStatComp->GetCurrentHealth() > 0.f);
 }
 
+FPetCommandEligibility APetCompanionCharacter::BuildCommandEligibility(const FPetCommand& Command) const
+{
+	FPetCommandEligibility Eligibility;
+	const UWorld* World = GetWorld();
+	const AActor* Target = Command.Enemy.Actor.Get();
+	const bool bEnemySkill = Command.Kind == EPetCommandKind::EnemySkill;
+	const bool bSupportSkill = Command.Kind == EPetCommandKind::SupportSkill;
+
+	if (Command.Kind == EPetCommandKind::Attack || bEnemySkill)
+	{
+		const bool bUnsetTarget = !Command.Enemy.Actor.IsValid()
+			&& !Command.Enemy.Actor.IsStale()
+			&& Command.Enemy.ActivationGeneration == 0;
+		Eligibility.bTargetSpecified = !bUnsetTarget;
+		Eligibility.bSupportedTarget = !Target || Target->IsA<ABaseEnemyCharacter>();
+		Eligibility.bTargetCurrent = Target && World && Target->GetWorld() == World && Command.Enemy.IsCurrent();
+	}
+
+	if (bEnemySkill || bSupportSkill)
+	{
+		const UPetActiveSkillDataAsset* EffectiveSkill = PetCombatComp ? PetCombatComp->GetEffectiveActiveSkill() : nullptr;
+		const bool bSkillMatches = EffectiveSkill
+			&& !PetCombatComp->IsActiveSkillLoading()
+			&& !PetCombatComp->IsActiveSkillLoadFailed()
+			&& EffectiveSkill->SkillId == Command.SkillId
+			&& PetCombatComp->GetActiveSkillCooldownRemaining() <= 0.f
+			&& !PetCombatComp->HasActiveTimedEffectForSkill(Command.SkillId)
+			&& EffectiveSkill->Target != EPetActiveSkillTarget::OwnerPlayer;
+
+		if (bSupportSkill)
+		{
+			FCombatTargetRef TargetRef = Command.Enemy;
+			if (!TargetRef.Actor.IsValid() && PetCombatComp)
+			{
+				if (const APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController()))
+				{
+					TargetRef = AI->GetRetainedCombatTarget();
+				}
+				if (!TargetRef.Actor.IsValid())
+				{
+					TargetRef = FCombatTargetRef::Capture(PetCombatComp->GetCurrentTarget());
+				}
+			}
+			Eligibility.bSkillAvailable = bSkillMatches
+				&& EffectiveSkill->Target == EPetActiveSkillTarget::Self
+				&& PetCombatComp->IsActiveSkillTargetEligibleIgnoringRange(*EffectiveSkill, TargetRef);
+			Eligibility.bNeedsMovement = false;
+		}
+		else
+		{
+			Eligibility.bSkillAvailable = bSkillMatches;
+			Eligibility.bNeedsMovement = EffectiveSkill && EffectiveSkill->Target == EPetActiveSkillTarget::Enemy
+				&& Target
+				&& FVector::DistSquared(GetActorLocation(), Target->GetActorLocation()) > FMath::Square(EffectiveSkill->CastRangeCm);
+		}
+	}
+	else if (Command.Kind == EPetCommandKind::Attack && Target)
+	{
+		Eligibility.bNeedsMovement = FVector::DistSquaredXY(GetActorLocation(), Target->GetActorLocation())
+			> FMath::Square(GetAttackRange());
+		if (UsesStateTreeExecutor() && Eligibility.bTargetCurrent)
+		{
+			if (const APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController()))
+			{
+				FVector DummyLocation;
+				bool bAlreadyInPosition = false;
+				const EPetAttackPointFailureReason Reason = AI->FindNormalAttackPosition(
+					Command.Enemy, DummyLocation, bAlreadyInPosition);
+				if (Reason == EPetAttackPointFailureReason::ProvenOutside)
+				{
+					Eligibility.bTacticAllows = false;
+				}
+			}
+		}
+	}
+	else if (Command.Kind == EPetCommandKind::Interact)
+	{
+		// 실제 Pet 상호작용 자격과 수명은 실행 계약이 도입될 때 검증
+		Eligibility.bSupportedTarget = false;
+	}
+
+	return Eligibility;
+}
+
 void APetCompanionCharacter::FinishRecall(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration, bool bArrived)
 {
 	if (!IsPetAlive() || !CommandState.Active.IsSet()
@@ -204,12 +289,116 @@ void APetCompanionCharacter::FinishRecall(uint64 OrderSequence, uint64 LifeGener
 	Context.bReady = IsPetReady();
 	Context.bAlive = IsPetAlive();
 	Context.bOwnedInWorld = IsValid(GetFollowPawn()) && GetFollowPawn()->GetWorld() == GetWorld();
+	if (CommandState.Pending.IsSet())
+	{
+		Context.Pending = BuildCommandEligibility(CommandState.Pending.GetValue());
+	}
+	if (CommandState.Resume.IsSet())
+	{
+		Context.Resume = BuildCommandEligibility(CommandState.Resume.GetValue());
+	}
 	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, Context);
 	if (!Decision.Results.IsEmpty())
 	{
 		CommandState = MoveTemp(Decision.NextState);
 		OnPetCommandResults.Broadcast(Decision.Results);
 	}
+}
+
+bool APetCompanionCharacter::EnterActiveSkillCasting(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration)
+{
+	const UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || !IsPetAlive() || !IsPetReady() || !CommandState.Active.IsSet())
+	{
+		return false;
+	}
+
+	const EPetCommandKind Kind = CommandState.Active->Command.Kind;
+	if ((Kind != EPetCommandKind::EnemySkill && Kind != EPetCommandKind::SupportSkill)
+		|| CommandState.Active->Command.OrderSequence != OrderSequence
+		|| CommandState.Active->ActionGeneration != ActionGeneration
+		|| CommandState.LifeGeneration != LifeGeneration)
+	{
+		return false;
+	}
+
+	FPetCommandEvent Event;
+	Event.Signal = EPetCommandSignal::EnterStage;
+	Event.Stage = EPetCommandStage::Casting;
+	Event.Command = CommandState.Active->Command;
+	Event.LifeGeneration = LifeGeneration;
+	Event.ActionGeneration = ActionGeneration;
+
+	FPetCommandContext Context;
+	Context.NowSeconds = World->GetTimeSeconds();
+	Context.bReady = true;
+	Context.bAlive = true;
+	Context.bOwnedInWorld = IsValid(GetFollowPawn()) && GetFollowPawn()->GetWorld() == World;
+
+	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, Context);
+	CommandState = MoveTemp(Decision.NextState);
+	return CommandState.Active.IsSet()
+		&& CommandState.Active->Stage == EPetCommandStage::Casting
+		&& CommandState.Active->Command.OrderSequence == OrderSequence
+		&& CommandState.Active->ActionGeneration == ActionGeneration;
+}
+
+void APetCompanionCharacter::FinishActiveSkillCommand(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration,
+	EPetCommandSignal Signal, EPetCommandReason Reason)
+{
+	const UWorld* World = GetWorld();
+	if (!World || !CommandState.Active.IsSet())
+	{
+		return;
+	}
+
+	const EPetCommandKind Kind = CommandState.Active->Command.Kind;
+	if ((Kind != EPetCommandKind::EnemySkill && Kind != EPetCommandKind::SupportSkill)
+		|| CommandState.Active->Command.OrderSequence != OrderSequence
+		|| CommandState.Active->ActionGeneration != ActionGeneration
+		|| CommandState.LifeGeneration != LifeGeneration)
+	{
+		return;
+	}
+
+	// 현재 스킬 주문 종결 및 대기·재개 주문 재검증
+	FPetCommandEvent Event;
+	Event.Signal = Signal;
+	Event.Command = CommandState.Active->Command;
+	Event.LifeGeneration = LifeGeneration;
+	Event.ActionGeneration = ActionGeneration;
+	Event.Reason = Reason;
+
+	FPetCommandContext Context;
+	Context.NowSeconds = World->GetTimeSeconds();
+	Context.bReady = IsPetReady();
+	Context.bAlive = IsPetAlive();
+	Context.bOwnedInWorld = IsValid(GetFollowPawn()) && GetFollowPawn()->GetWorld() == World;
+	if (CommandState.Pending.IsSet())
+	{
+		Context.Pending = BuildCommandEligibility(CommandState.Pending.GetValue());
+	}
+	if (CommandState.Resume.IsSet())
+	{
+		Context.Resume = BuildCommandEligibility(CommandState.Resume.GetValue());
+	}
+
+	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, Context);
+	if (Decision.Results.IsEmpty())
+	{
+		return;
+	}
+
+	// 동기 결과 통지 전에 상태 확정 및 AI 실행기 갱신
+	CommandState = MoveTemp(Decision.NextState);
+	if (UsesStateTreeExecutor())
+	{
+		if (APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController()))
+		{
+			AI->NotifyCommandStateChanged();
+		}
+	}
+	OnPetCommandResults.Broadcast(Decision.Results);
 }
 
 bool APetCompanionCharacter::SupportsPetCommands() const
@@ -270,30 +459,7 @@ FPetCommandResult APetCompanionCharacter::ReceivePetCommand(const FPetCommand& C
 	Context.bOwnedInWorld = true;
 	Context.bReady = true;
 	Context.bAlive = true;
-	const AActor* Target = Command.Enemy.Actor.Get();
-	const bool bEnemySkill = Command.Kind == EPetCommandKind::EnemySkill;
-	if (Command.Kind == EPetCommandKind::Attack || bEnemySkill)
-	{
-		Context.Incoming.bSupportedTarget = !Target || Target->IsA<ABaseEnemyCharacter>();
-		Context.Incoming.bTargetCurrent = Target && Target->GetWorld() == World && Command.Enemy.IsCurrent();
-	}
-	if (bEnemySkill || Command.Kind == EPetCommandKind::SupportSkill)
-	{
-		const FPetActiveSkillDebugInfo Skill = PetCombatComp->GetActiveSkillDebugInfo();
-		Context.Incoming.bSkillAvailable = !Skill.bLoading && !Skill.bLoadFailed && Skill.SkillId == Command.SkillId;
-		Context.Incoming.bNeedsMovement = bEnemySkill && Target
-			&& FVector::DistSquared(GetActorLocation(), Target->GetActorLocation()) > FMath::Square(Skill.RangeCm);
-	}
-	else if (Command.Kind == EPetCommandKind::Attack && Target)
-	{
-		Context.Incoming.bNeedsMovement = FVector::DistSquaredXY(GetActorLocation(), Target->GetActorLocation())
-			> FMath::Square(GetAttackRange());
-	}
-	else if (Command.Kind == EPetCommandKind::Interact)
-	{
-		// 실제 Pet 상호작용 자격과 수명은 실행 계약이 도입될 때 검증
-		Context.Incoming.bSupportedTarget = false;
-	}
+	Context.Incoming = BuildCommandEligibility(Command);
 
 	// Guard 지점 검증 및 투영
 	FPetCommand ValidatedCommand = Command;

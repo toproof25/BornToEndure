@@ -1,7 +1,7 @@
 # BornToEndure — Living System Documentation Index
 
 > **Provenance:** Source-verified against Unreal Engine **5.8** (`BornToEndure.uproject`) on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, including uncommitted Pet AI StateTree, `ReducePetCommand` (`PetCommandPolicy`), `PetStateTreeTasks`, P04 Return/Navigation, and `BornToEndurePetAITests` worktree changes).
-> **Authority Rule:** Source code and assets remain authoritative for implementation facts; observed runtime results are authoritative for execution claims. Blueprint graphs, `.uasset` row/property values, and PIE runtime behavior are marked **unverified (UE-MCP unavailable)** where not backed by C++ or `.ini` config.
+> **Authority Rule:** Source code and assets remain authoritative for implementation facts; observed runtime results are authoritative for execution claims. Blueprint graphs, `.uasset` row/property values and PIE behavior remain unverified wherever current inspection or execution evidence is unavailable. See [Development Environment](./Reference/DevelopmentEnvironment.md) for backend capabilities and limitations.
 
 Use this index to locate the canonical English documentation for any BornToEndure system before scanning `Source/`. Read only the documents directly relevant to your task and follow cross-links to narrow code inspection.
 
@@ -34,19 +34,25 @@ Use this index to locate the canonical English documentation for any BornToEndur
 
 | Reference Document | Contents |
 |---|---|
-| [Exhaustive Delegate and Event Index](./Reference/DelegateIndex.md) | Complete reconciled inventory of all **36 active** (+2 commented legacy) project delegates, 4 async `TFunction` callbacks, 2 sync `TFunctionRef` callbacks, and 13 engine/plugin delegate families, linking every project delegate to its canonical 9-field contract. |
+| [Exhaustive Delegate and Event Index](./Reference/DelegateIndex.md) | Reconciled project delegates, async/sync callbacks and engine/plugin delegate families, linking each project delegate to its canonical 9-field contract. See the reconciliation summary for current counts. |
 | [Data and Asset Contracts](./Reference/DataAndAssetContracts.md) | `UDataTable` row structs (`DT_Pet`, `DT_StatItem`, `DT_WeaponItem`, `DT_EnemyData`, `DT_EnemySpawnWave`), `CT_WaveDifficulty`, `UPrimaryDataAsset` / `UDataAsset` hierarchy, `AssetManager` `PrimaryAssetType` registrations, `GameplayTags`, and custom collision channels (`ECC_GameTraceChannel1..4`). |
-| [Testing, Debugging, and Validation Coverage](./Reference/TestingAndDebugging.md) | Runtime Automation tests (`Source/BornToEndure/Tests/`), Editor StateTree/FunctionalTest module (`Source/BornToEndurePetAITests/`), non-shipping ImGui debug actors/components, legacy `TestCode/` benchmarks, and static-vs-runtime validation boundaries. |
+| [Testing, Debugging, and Validation Coverage](./Reference/TestingAndDebugging.md) | Runtime Automation tests, Editor Functional Test modules, system-specific scenario runners, shared GameQA Dashboard and diagnostic contracts, test maps, scenario registration, QA Foundation tests, runtime ImGui debug tools, legacy benchmarks, logging, and static/runtime/PIE validation boundaries. |
 | [Development Environment](./Reference/DevelopmentEnvironment.md) | Unreal Engine and development tool versions, agent-specific MCP backends, server endpoints, plugin and Editor settings, verified toolset capabilities, execution limitations, and environment-specific blockers. |
 
 ---
 
-## 4. Existing Authoring Guides and Historical Design Plans (Korean, Preserved Unchanged)
+## 4. Authoring Guides and Historical Design Plans
 
-These pre-existing Korean documents remain untouched for historical design context and Editor authoring workflows. Where they disagree with current code, the source implementation and canonical English docs above take precedence:
+These documents retain historical design context and Editor authoring workflows. Source and assets establish current implementation facts. The authoritative approved policy in `PetAIReworkPlanning.md` remains applicable to the active phase plan; resolve material conflicts under AGENTS.md.
 
 - `Docs/Guides/EnemyStatusEffectDataAsset.md` — Editor authoring guide for `UCombatStatusEffectDataAsset` (`DA_Status_*`).
 - `Docs/Guides/PetAIReworkPlanning.md` — Planning guide for the Pet AI StateTree rework.
 - `Docs/Plans/PetSystemRework.md` — Phased Pet System rework specification (P00–P08).
 - `Docs/Plans/EnemyStatusEffectRework.md` — Enemy status effect rework plan.
-- `Docs/Plans/PetAIRework.md` — Pet AI rework plan and verification log (actively edited in current worktree).
+- [GameQAFramework.md](./Plans/GameQAFramework.md) — Historical pre-Compact-v3 QA design; current implementation is documented in [Testing and Debugging](./Reference/TestingAndDebugging.md#shared-gameqa-dashboard-architecture).
+
+---
+
+## 5. Active Implementation Plans
+
+- [Pet AI Rework](./Plans/PetAIRework/INDEX.md) — Active phased implementation plan, phase dependencies, output contracts and implementation progress. Read the active phase and relevant dependencies and output contracts.

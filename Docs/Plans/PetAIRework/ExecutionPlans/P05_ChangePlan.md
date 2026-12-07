@@ -1,5 +1,7 @@
 # P05 Execution Plan — Pet-Centered Normal Combat and Free Roaming
 
+> **Current recorded status:** P05 implementation COMPLETE (2026-12-07 KST), as reported in the [phase Progress Record](../P05_CombatAndRoaming.md#progress-record) and [execution index](../INDEX.md). Historical draft authorization below is preserved; separate implementation-approval evidence is not included in this archive. Do not rerun this completed phase by default.
+
 ## 1. Objective and Scope
 
 Implement and verify **P05 (Pet-Centered Normal Combat and Free Roaming)** for the StateTree Pilot Pet (`/Game/Data/Pets/DA_Pet_AI_Pilot` using `/Game/AI/Pet/ST_PetCommand`) while preserving full backward compatibility with legacy Behavior Tree Pets and standalone Combat tests.
@@ -260,5 +262,6 @@ Synchronize in **English** within the same approved implementation task:
 ## 12. Approval and Execution Status
 
 - **Execution Plan Document Creation (`Docs/Plans/PetAIRework/ExecutionPlans/P05_ChangePlan.md`):** APPROVED and COMPLETED (2026-12-07 KST).
-- **P05 Implementation (Code, Assets, Tests, Living Docs):** **NOT APPROVED · NOT STARTED.**
-- **Mandatory Gate:** Approval to create this Execution Plan is **not** approval to edit source code, assets, or living documentation. The implementing session must confirm preconditions and obtain explicit user approval before performing any P05 implementation or asset mutation.
+- **Historical status at plan creation:** P05 implementation was recorded as NOT APPROVED · NOT STARTED. Plan creation did not authorize implementation or asset mutation.
+- **Current recorded implementation:** COMPLETE (2026-12-07 KST), per [P05 Progress Record](../P05_CombatAndRoaming.md#progress-record). Editor and Game builds exit 0; asset setup succeeded; 8/8 phase tests and 28/28 designated regressions passed (36/36; `Saved/Logs/P05_FullVerification.log`). Interactive ImGui and live StateTree readback were pending in that record. These are reported historical results, not newly executed checks.
+- **Approval evidence:** The archive does not independently establish when implementation approval was given. Preserve the historical authorization record; do not infer or fabricate approval. Any new changes require the applicable AGENTS.md approval.

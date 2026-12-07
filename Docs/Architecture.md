@@ -1,6 +1,6 @@
 # BornToEndure — System Architecture
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, with uncommitted Pet AI StateTree/CommandPolicy/Test changes in the worktree). Engine: **Unreal Engine 5.8** (`BornToEndure.uproject`). Blueprint graphs, `.uasset` data values, and PIE runtime behavior are **unverified (UE-MCP unavailable)** unless noted as source-confirmed.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, with uncommitted Pet AI StateTree/CommandPolicy/Test changes in the worktree). Engine: **Unreal Engine 5.8** (`BornToEndure.uproject`). Blueprint graphs, `.uasset` data values, and PIE runtime behavior are **unverified (UE-MCP unavailable during the original inspection)** unless noted as source-confirmed.
 
 ## 1. Module Boundaries
 

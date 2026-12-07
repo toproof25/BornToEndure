@@ -14,6 +14,7 @@
 #include "Component/PetCombatComponent.h"
 #include "Component/PetManagerComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Data/PetActiveSkillDataAsset.h"
 #include "Data/PetBaseDataAsset.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
@@ -172,6 +173,7 @@ bool APetCompanionAIController::TryStartPetAI()
 
 		ActiveExecutionKey.Reset();
 		DesiredExecutionKey = BuildDesiredExecutionKeyFromCharacter(*Pet);
+		BindCombatDelegates(Pet);
 
 		StateTreeAIComp->SetStateTree(Tree);
 		StateTreeAIComp->StartLogic();
@@ -282,6 +284,8 @@ void APetCompanionAIController::OnUnPossess()
 	const FString PetName = GetNameSafe(Pet);
 
 	// Pawn Context 해제 전에 전투·이동·Brain을 순서대로 정리
+	UnbindCombatDelegates();
+	ActiveSkillCastTracking.Reset();
 	RevokeAllCombatAuthority();
 	CancelActiveMove();
 	StopMovement();
@@ -305,6 +309,8 @@ void APetCompanionAIController::OnUnPossess()
 void APetCompanionAIController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	// 월드 종료 시 비동기 세대 무효화 및 Brain 정지
+	UnbindCombatDelegates();
+	ActiveSkillCastTracking.Reset();
 	RevokeAllCombatAuthority();
 	CancelActiveMove();
 	StopMovement();
@@ -319,6 +325,8 @@ void APetCompanionAIController::EndPlay(const EEndPlayReason::Type EndPlayReason
 void APetCompanionAIController::StopForDowned()
 {
 	// 경로 추종 및 활성 Brain 중단
+	UnbindCombatDelegates();
+	ActiveSkillCastTracking.Reset();
 	RevokeAllCombatAuthority();
 	CancelActiveMove();
 	StopMovement();
@@ -345,6 +353,20 @@ void APetCompanionAIController::NotifyCommandStateChanged()
 	}
 
 	const FPetCommandState& State = Pet->GetCommandState();
+	const bool bActiveSkillOrder = State.Active.IsSet()
+		&& (State.Active->Command.Kind == EPetCommandKind::EnemySkill
+			|| State.Active->Command.Kind == EPetCommandKind::SupportSkill);
+	if (bActiveSkillOrder && !State.bStop && RetainedCombatTarget.IsCurrent()
+		&& !SuspendedAutonomousCombatTarget.IsCurrent())
+	{
+		// 수동 스킬로 일시 중단된 자율 일반 공격 대상을 D08 복귀 후보로 보존
+		SuspendedAutonomousCombatTarget = RetainedCombatTarget;
+	}
+	else if (State.bStop || (State.Active.IsSet() && !bActiveSkillOrder))
+	{
+		SuspendedAutonomousCombatTarget = FCombatTargetRef();
+	}
+
 	if (State.bStop || State.Active.IsSet())
 	{
 		RevokeAllCombatAuthority();
@@ -482,6 +504,8 @@ bool APetCompanionAIController::EnsureStateTreeComponent()
 
 void APetCompanionAIController::StopActiveBrain(const FString& Reason)
 {
+	UnbindCombatDelegates();
+	ActiveSkillCastTracking.Reset();
 	RevokeAllCombatAuthority();
 	CancelActiveMove();
 	if (UBehaviorTreeComponent* Tree = Cast<UBehaviorTreeComponent>(BrainComponent))
@@ -502,6 +526,8 @@ void APetCompanionAIController::StopActiveBrain(const FString& Reason)
 void APetCompanionAIController::ResetAutonomousRuntimeState()
 {
 	RetainedCombatTarget = FCombatTargetRef();
+	SuspendedAutonomousCombatTarget = FCombatTargetRef();
+	ActiveSkillCastTracking.Reset();
 	FailedTargetBackoff.Clear();
 	ApproachGoal = FVector::ZeroVector;
 	RoamGoal = FVector::ZeroVector;
@@ -939,6 +965,151 @@ EPetAttackPointFailureReason APetCompanionAIController::FindNormalAttackPosition
 	return EPetAttackPointFailureReason::Unreachable;
 }
 
+EPetAttackPointFailureReason APetCompanionAIController::FindActiveSkillPosition(
+	const UPetActiveSkillDataAsset& Skill, const FCombatTargetRef& TargetRef, bool bBypassBoundary,
+	FVector& OutLocation, bool& bOutAlreadyInCastPosition) const
+{
+	OutLocation = FVector::ZeroVector;
+	bOutAlreadyInCastPosition = false;
+
+	const UWorld* World = GetWorld();
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	if (!World || !Pet || !Pet->IsPetAlive() || !Pet->IsPetReady())
+	{
+		return EPetAttackPointFailureReason::TargetLost;
+	}
+
+	if (UPetCombatComponent::EvaluateCombatTargetEligibility(TargetRef, World) != EPetTargetEligibility::Eligible)
+	{
+		return EPetAttackPointFailureReason::TargetLost;
+	}
+
+	const AActor* Enemy = TargetRef.Actor.Get();
+	const float CastRange = Skill.CastRangeCm;
+	if (!Enemy || !FMath::IsFinite(CastRange) || CastRange <= 0.f)
+	{
+		return EPetAttackPointFailureReason::TargetLost;
+	}
+
+	const UPetBaseDataAsset* Data = Pet->GetPetBaseData();
+	const int32 MaxCandidates = (Data && Data->CombatSettings.IsValid())
+		? Data->CombatSettings.MaxAttackPointCandidates
+		: 8;
+
+	const FVector PetLocation = Pet->GetActorLocation();
+	const FVector EnemyLocation = Enemy->GetActorLocation();
+	const float CapsuleHalfHeight = Pet->GetCapsuleComponent()
+		? Pet->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()
+		: 60.f;
+
+	// D02 예외가 아닐 때만 Guard/Follow 전술 경계를 적용
+	FVector BoundaryAnchor = FVector::ZeroVector;
+	float EffectiveBoundaryRadius = 0.f;
+	float ReturnBoundaryRadius = 0.f;
+	const bool bCheckBoundary = !bBypassBoundary
+		&& GetTacticCombatBoundary(*Pet, BoundaryAnchor, EffectiveBoundaryRadius, ReturnBoundaryRadius);
+	if (bCheckBoundary && FVector::Dist2D(EnemyLocation, BoundaryAnchor) > EffectiveBoundaryRadius + CastRange)
+	{
+		return EPetAttackPointFailureReason::ProvenOutside;
+	}
+
+	// 현재 위치에서 3D 사거리·LOS·경계 만족 시 즉시 시전 가능
+	const float CurrentDist3D = FVector::Dist(PetLocation, EnemyLocation);
+	const bool bCurrentWithinBoundary = !bCheckBoundary
+		|| FVector::Dist2D(PetLocation, BoundaryAnchor) <= ReturnBoundaryRadius;
+	FPetArrivalCheckInput CurrentArrival;
+	CurrentArrival.Distance3DCm = CurrentDist3D;
+	CurrentArrival.SkillCastRangeCm = CastRange;
+	CurrentArrival.bWithinGuardBoundary = bCurrentWithinBoundary;
+	CurrentArrival.bSkillReady = true;
+	CurrentArrival.bSkillSightValid = (CurrentDist3D <= CastRange && bCurrentWithinBoundary)
+		? HasLineOfSightToEnemy(PetLocation, *Enemy)
+		: false;
+	if (EvaluatePetApproachArrival(EPetAIApproachPurpose::ActiveSkill, CurrentArrival))
+	{
+		OutLocation = PetLocation;
+		bOutAlreadyInCastPosition = true;
+		return EPetAttackPointFailureReason::None;
+	}
+
+	// NavMesh 가용성 확인
+	const UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	const ANavigationData* NavData = Navigation
+		? Navigation->GetNavDataForProps(Pet->GetNavAgentPropertiesRef(), Pet->GetNavAgentLocation())
+		: nullptr;
+	if (!Navigation || !NavData)
+	{
+		return EPetAttackPointFailureReason::NavUnavailable;
+	}
+
+	// 적 주변 3D 시전 사거리 내 방사형 후보 탐색
+	const float SampleRadius = FMath::Clamp(CastRange * 0.85f, 60.f, FMath::Max(60.f, CastRange - 20.f));
+	FVector BaseDir = (PetLocation - EnemyLocation);
+	BaseDir.Z = 0.f;
+	if (!BaseDir.Normalize())
+	{
+		BaseDir = FVector::ForwardVector;
+	}
+
+	const float AngleStepDeg = 360.f / static_cast<float>(FMath::Max(1, MaxCandidates));
+	bool bSawReachableButNoLOS = false;
+	bool bSawBoundaryFiltered = false;
+	int32 ReachableChecked = 0;
+
+	for (int32 Index = 0; Index < MaxCandidates; ++Index)
+	{
+		const int32 Step = (Index + 1) / 2;
+		const float Sign = (Index % 2 == 0) ? 1.f : -1.f;
+		const float AngleDeg = (Index == 0) ? 0.f : (Sign * AngleStepDeg * static_cast<float>(Step));
+		const FVector Dir = BaseDir.RotateAngleAxis(AngleDeg, FVector::UpVector);
+		const FVector Candidate = EnemyLocation + Dir * SampleRadius;
+
+		if (bCheckBoundary && FVector::Dist2D(Candidate, BoundaryAnchor) > EffectiveBoundaryRadius)
+		{
+			bSawBoundaryFiltered = true;
+			continue;
+		}
+
+		FVector Projected;
+		if (!ResolveReachablePoint(Candidate, Projected))
+		{
+			continue;
+		}
+
+		const FVector StandingLocation = Projected + FVector(0.f, 0.f, CapsuleHalfHeight);
+		if (FVector::Dist(StandingLocation, EnemyLocation) > CastRange)
+		{
+			continue;
+		}
+
+		if (bCheckBoundary && FVector::Dist2D(Projected, BoundaryAnchor) > EffectiveBoundaryRadius)
+		{
+			bSawBoundaryFiltered = true;
+			continue;
+		}
+
+		++ReachableChecked;
+		if (HasLineOfSightToEnemy(StandingLocation, *Enemy))
+		{
+			OutLocation = Projected;
+			bOutAlreadyInCastPosition = false;
+			return EPetAttackPointFailureReason::None;
+		}
+
+		bSawReachableButNoLOS = true;
+	}
+
+	if (bSawReachableButNoLOS)
+	{
+		return EPetAttackPointFailureReason::NoLineOfSight;
+	}
+	if (bSawBoundaryFiltered && ReachableChecked == 0)
+	{
+		return EPetAttackPointFailureReason::SearchExhausted;
+	}
+	return EPetAttackPointFailureReason::Unreachable;
+}
+
 void APetCompanionAIController::EvaluateReturn()
 {
 	EvaluateAutonomousBehavior();
@@ -946,7 +1117,7 @@ void APetCompanionAIController::EvaluateReturn()
 
 void APetCompanionAIController::EvaluateAutonomousBehavior()
 {
-	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
 	const UWorld* World = GetWorld();
 	if (!World || !Pet || !Pet->IsPetAlive() || !Pet->IsPetReady())
 	{
@@ -954,9 +1125,20 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 	}
 
 	bReturnEnabled = true;
+	BindCombatDelegates(Pet);
 	const double Now = World->GetTimeSeconds();
 	const UPetBaseDataAsset* Data = Pet->GetPetBaseData();
 	const FPetCommandState& State = Pet->GetCommandState();
+	UPetCombatComponent* Combat = Pet->GetCombatComponent();
+
+	// 보호 구간 시전 중에는 일반 명령·자율 재평가로 중단하지 않음
+	const bool bCastingProtected = (ActiveSkillCastTracking.bCastActive && !ActiveSkillCastTracking.bFinalized)
+		|| (State.Active.IsSet() && State.Active->Stage == EPetCommandStage::Casting);
+	if (bCastingProtected)
+	{
+		return;
+	}
+
 	FPetAIExecutionKey Key = BuildDesiredExecutionKeyFromCharacter(*Pet);
 
 	const bool bRecall = State.Active.IsSet() && State.Active->Command.Kind == EPetCommandKind::Recall;
@@ -1010,11 +1192,104 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 		return;
 	}
 
-	// 2. 기타 직접 명령 활성 시 자율 복귀·전투·배회 차단
+	// 2. 수동 스킬 및 기타 직접 명령 처리
 	if (bOtherDirectOrder)
 	{
 		bOutsideReturnBoundary = false;
 		RetainedCombatTarget = FCombatTargetRef();
+
+		const FPetCommandExecution& ActiveOrder = State.Active.GetValue();
+		const EPetCommandKind Kind = ActiveOrder.Command.Kind;
+		if (Kind == EPetCommandKind::EnemySkill || Kind == EPetCommandKind::SupportSkill)
+		{
+			const UPetActiveSkillDataAsset* Skill = Combat ? Combat->GetEffectiveActiveSkill() : nullptr;
+			const bool bSkillValid = Skill
+				&& !Combat->IsActiveSkillLoading()
+				&& !Combat->IsActiveSkillLoadFailed()
+				&& Skill->SkillId == ActiveOrder.Command.SkillId
+				&& Combat->GetActiveSkillCooldownRemaining() <= 0.f
+				&& !Combat->HasActiveTimedEffectForSkill(Skill->SkillId)
+				&& Skill->Target != EPetActiveSkillTarget::OwnerPlayer;
+			if (!bSkillValid)
+			{
+				RevokeAllCombatAuthority();
+				CancelActiveMove();
+				Pet->FinishActiveSkillCommand(
+					ActiveOrder.Command.OrderSequence, State.LifeGeneration, ActiveOrder.ActionGeneration,
+					EPetCommandSignal::Failure, EPetCommandReason::SkillUnavailable);
+				return;
+			}
+
+			if (Kind == EPetCommandKind::SupportSkill || Skill->Target == EPetActiveSkillTarget::Self)
+			{
+				FCombatTargetRef TargetRef = ActiveOrder.Command.Enemy;
+				if (!TargetRef.Actor.IsValid() && SuspendedAutonomousCombatTarget.IsCurrent())
+				{
+					TargetRef = SuspendedAutonomousCombatTarget;
+				}
+				if (!Combat->IsActiveSkillTargetEligibleIgnoringRange(*Skill, TargetRef))
+				{
+					RevokeAllCombatAuthority();
+					CancelActiveMove();
+					Pet->FinishActiveSkillCommand(
+						ActiveOrder.Command.OrderSequence, State.LifeGeneration, ActiveOrder.ActionGeneration,
+						EPetCommandSignal::Failure, EPetCommandReason::SkillUnavailable);
+					return;
+				}
+
+				Key.Action = EPetAIAction::Casting;
+				Key.ApproachPurpose = EPetAIApproachPurpose::None;
+				Key.TargetActor = TargetRef.Actor;
+				Key.TargetGeneration = TargetRef.ActivationGeneration;
+			}
+			else
+			{
+				const FCombatTargetRef& TargetRef = ActiveOrder.Command.Enemy;
+				const bool bBypassBoundary = ActiveOrder.bIssuedUnderStop && State.Tactic == EPetTactic::Guard;
+				FVector SkillLocation = FVector::ZeroVector;
+				bool bAlreadyInCastPos = false;
+				const EPetAttackPointFailureReason PosReason = FindActiveSkillPosition(
+					*Skill, TargetRef, bBypassBoundary, SkillLocation, bAlreadyInCastPos);
+				if (PosReason != EPetAttackPointFailureReason::None)
+				{
+					const EPetCommandReason FailReason = (PosReason == EPetAttackPointFailureReason::TargetLost)
+						? EPetCommandReason::TargetLost
+						: EPetCommandReason::PathFailed;
+					RevokeAllCombatAuthority();
+					CancelActiveMove();
+					Pet->FinishActiveSkillCommand(
+						ActiveOrder.Command.OrderSequence, State.LifeGeneration, ActiveOrder.ActionGeneration,
+						EPetCommandSignal::Failure, FailReason);
+					return;
+				}
+
+				Key.TargetActor = TargetRef.Actor;
+				Key.TargetGeneration = TargetRef.ActivationGeneration;
+				if (bAlreadyInCastPos)
+				{
+					Key.Action = EPetAIAction::Casting;
+					Key.ApproachPurpose = EPetAIApproachPurpose::None;
+				}
+				else
+				{
+					Key.Action = EPetAIAction::Approaching;
+					Key.ApproachPurpose = EPetAIApproachPurpose::ActiveSkill;
+					const bool bSameApproachTarget = DesiredExecutionKey.Action == EPetAIAction::Approaching
+						&& DesiredExecutionKey.ApproachPurpose == EPetAIApproachPurpose::ActiveSkill
+						&& DesiredExecutionKey.OrderSequence == Key.OrderSequence
+						&& DesiredExecutionKey.TargetActor == Key.TargetActor
+						&& DesiredExecutionKey.TargetGeneration == Key.TargetGeneration;
+					const bool bGoalChanged = !bSameApproachTarget || !SkillLocation.Equals(ApproachGoal, 75.);
+					if (bGoalChanged)
+					{
+						ApproachGoal = SkillLocation;
+						++DestinationRevision;
+					}
+					Key.DestinationRevision = DestinationRevision;
+				}
+			}
+		}
+
 		if (Key != DesiredExecutionKey || ActiveAttackAuthorityToken != 0)
 		{
 			RevokeAllCombatAuthority();
@@ -1206,6 +1481,19 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 					BoundaryAnchor, AttackRange, CandidateActor->GetActorLocation());
 			}
 		}
+	}
+
+	// 4.5. 자율 자동 스킬(AutoSkill) 평가 (전투 허용·경계 내부·Stop 비활성 상태)
+	if (TryBuildAutoSkillKey(*Pet, State, RetainedCombatTarget, bRetainedValid, Key))
+	{
+		if (bRetainedValid && RetainedCombatTarget.IsCurrent())
+		{
+			SuspendedAutonomousCombatTarget = RetainedCombatTarget;
+		}
+		RevokeAllCombatAuthority();
+		CancelActiveMove();
+		SetDesiredExecutionKey(Key, PossessGeneration);
+		return;
 	}
 
 	if (bRetainedValid)
@@ -1434,6 +1722,40 @@ EStateTreeRunStatus APetCompanionAIController::UpdateApproach(const FPetAIExecut
 	const bool bMoveSucceeded = ActiveMove.GetResultValue();
 	ActiveMove = FPetMoveRequestTracker();
 
+	if (Key.ApproachPurpose == EPetAIApproachPurpose::ActiveSkill && Key.OrderSequence != 0)
+	{
+		// 수동 스킬 접근 이동 완료 후 즉시 시전 가능 여부 재평가 또는 경로 실패 종결
+		if (!bMoveSucceeded)
+		{
+			APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+			UPetCombatComponent* Combat = Pet ? Pet->GetCombatComponent() : nullptr;
+			const UPetActiveSkillDataAsset* Skill = Combat ? Combat->GetEffectiveActiveSkill() : nullptr;
+			bool bAlreadyInCastPos = false;
+			FVector DummyLoc;
+			if (Pet && Skill && Pet->GetCommandState().Active.IsSet()
+				&& Pet->GetCommandState().Active->Command.OrderSequence == Key.OrderSequence)
+			{
+				const FPetCommandExecution& Order = Pet->GetCommandState().Active.GetValue();
+				const bool bBypass = Order.bIssuedUnderStop && Pet->GetCommandState().Tactic == EPetTactic::Guard;
+				const EPetAttackPointFailureReason Reason = FindActiveSkillPosition(
+					*Skill, Order.Command.Enemy, bBypass, DummyLoc, bAlreadyInCastPos);
+				if (Reason != EPetAttackPointFailureReason::None || !bAlreadyInCastPos)
+				{
+					const EPetCommandReason FailReason = (Reason == EPetAttackPointFailureReason::TargetLost)
+						? EPetCommandReason::TargetLost
+						: EPetCommandReason::PathFailed;
+					Pet->FinishActiveSkillCommand(
+						Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration,
+						EPetCommandSignal::Failure, FailReason);
+					return EStateTreeRunStatus::Failed;
+				}
+			}
+		}
+
+		EvaluateAutonomousBehavior();
+		return bMoveSucceeded ? EStateTreeRunStatus::Succeeded : EStateTreeRunStatus::Failed;
+	}
+
 	// 이동 완료 또는 실패 후 현재 위치 기준 공격 진입/재탐색 평가
 	if (!bMoveSucceeded && RetainedCombatTarget.Actor.IsValid())
 	{
@@ -1618,6 +1940,448 @@ void APetCompanionAIController::StopRoam(const FPetAIExecutionKey& Key, uint64 G
 	{
 		CancelActiveMove();
 	}
+}
+
+void APetCompanionAIController::BindCombatDelegates(APetCompanionCharacter* Pet)
+{
+	UPetCombatComponent* Combat = Pet ? Pet->GetCombatComponent() : nullptr;
+	if (!Combat)
+	{
+		UnbindCombatDelegates();
+		return;
+	}
+
+	if (BoundCombatComp.Get() == Combat && ActiveSkillCastEndedHandle.IsValid() && EffectiveActiveSkillChangedHandle.IsValid())
+	{
+		return;
+	}
+
+	UnbindCombatDelegates();
+	BoundCombatComp = Combat;
+	ActiveSkillCastEndedHandle = Combat->OnActiveSkillCastEnded.AddUObject(
+		this, &APetCompanionAIController::HandleActiveSkillCastEnded);
+	EffectiveActiveSkillChangedHandle = Combat->OnEffectiveActiveSkillChanged.AddUObject(
+		this, &APetCompanionAIController::HandleEffectiveActiveSkillChanged);
+}
+
+void APetCompanionAIController::UnbindCombatDelegates()
+{
+	if (UPetCombatComponent* Combat = BoundCombatComp.Get())
+	{
+		if (ActiveSkillCastEndedHandle.IsValid())
+		{
+			Combat->OnActiveSkillCastEnded.Remove(ActiveSkillCastEndedHandle);
+		}
+		if (EffectiveActiveSkillChangedHandle.IsValid())
+		{
+			Combat->OnEffectiveActiveSkillChanged.Remove(EffectiveActiveSkillChangedHandle);
+		}
+	}
+	ActiveSkillCastEndedHandle.Reset();
+	EffectiveActiveSkillChangedHandle.Reset();
+	BoundCombatComp.Reset();
+}
+
+bool APetCompanionAIController::TryBuildAutoSkillKey(APetCompanionCharacter& Pet, const FPetCommandState& State,
+	const FCombatTargetRef& CandidateEnemy, bool bCandidateEnemyValid, FPetAIExecutionKey& InOutKey)
+{
+	if (State.bStop || State.Active.IsSet() || !State.bAutoSkill || bOutsideReturnBoundary)
+	{
+		return false;
+	}
+
+	UPetCombatComponent* Combat = Pet.GetCombatComponent();
+	if (!Combat || Combat->IsCastingActiveSkill() || Combat->IsActiveSkillLoading() || Combat->IsActiveSkillLoadFailed())
+	{
+		return false;
+	}
+
+	const UPetActiveSkillDataAsset* Skill = Combat->GetEffectiveActiveSkill();
+	if (!Skill || Skill->Target == EPetActiveSkillTarget::OwnerPlayer
+		|| Combat->GetActiveSkillCooldownRemaining() > 0.f
+		|| Combat->HasActiveTimedEffectForSkill(Skill->SkillId))
+	{
+		return false;
+	}
+
+	FCombatTargetRef TargetRef;
+	if (Skill->Target == EPetActiveSkillTarget::Self)
+	{
+		TargetRef = bCandidateEnemyValid ? CandidateEnemy : FCombatTargetRef();
+		if (!Combat->CanUseActiveSkill(TargetRef))
+		{
+			return false;
+		}
+	}
+	else if (Skill->Target == EPetActiveSkillTarget::Enemy)
+	{
+		if (!bCandidateEnemyValid || !CandidateEnemy.IsCurrent() || !CandidateEnemy.Actor.IsValid())
+		{
+			return false;
+		}
+		TargetRef = CandidateEnemy;
+		if (!Combat->CanUseActiveSkill(TargetRef)
+			|| !HasLineOfSightToEnemy(Pet.GetActorLocation(), *TargetRef.Actor.Get()))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		return false;
+	}
+
+	++DestinationRevision;
+	InOutKey.Action = EPetAIAction::Casting;
+	InOutKey.ApproachPurpose = EPetAIApproachPurpose::None;
+	InOutKey.OrderSequence = 0;
+	InOutKey.ActionGeneration = 0;
+	InOutKey.TargetActor = TargetRef.Actor;
+	InOutKey.TargetGeneration = TargetRef.ActivationGeneration;
+	InOutKey.DestinationRevision = DestinationRevision;
+	return true;
+}
+
+bool APetCompanionAIController::StartActiveSkillCast(const FPetAIExecutionKey& Key, uint64 Generation)
+{
+	if (Key != DesiredExecutionKey || Key != ActiveExecutionKey || Generation != PossessGeneration)
+	{
+		return false;
+	}
+
+	// 시전 진입 시 이동과 일반 공격 권한 즉시 회수
+	CancelActiveMove();
+	StopMovement();
+	RevokeAllCombatAuthority();
+
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	UPetCombatComponent* Combat = Pet ? Pet->GetCombatComponent() : nullptr;
+	if (!Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !Combat)
+	{
+		return false;
+	}
+
+	BindCombatDelegates(Pet);
+
+	const UPetActiveSkillDataAsset* Skill = Combat->GetEffectiveActiveSkill();
+	const bool bSkillReady = Skill
+		&& !Combat->IsActiveSkillLoading()
+		&& !Combat->IsActiveSkillLoadFailed()
+		&& !Combat->IsCastingActiveSkill()
+		&& Combat->GetActiveSkillCooldownRemaining() <= 0.f
+		&& !Combat->HasActiveTimedEffectForSkill(Skill->SkillId)
+		&& Skill->Target != EPetActiveSkillTarget::OwnerPlayer;
+
+	const FPetCommandState& State = Pet->GetCommandState();
+	FCombatTargetRef TargetRef;
+	const bool bManualOrder = Key.OrderSequence != 0;
+
+	if (bManualOrder)
+	{
+		if (!State.Active.IsSet()
+			|| State.Active->Command.OrderSequence != Key.OrderSequence
+			|| State.Active->ActionGeneration != Key.ActionGeneration)
+		{
+			return false;
+		}
+
+		const FPetCommandExecution& Order = State.Active.GetValue();
+		if (!bSkillReady || Skill->SkillId != Order.Command.SkillId)
+		{
+			Pet->FinishActiveSkillCommand(
+				Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration,
+				EPetCommandSignal::Failure, EPetCommandReason::SkillUnavailable);
+			return false;
+		}
+
+		if (Order.Command.Kind == EPetCommandKind::SupportSkill || Skill->Target == EPetActiveSkillTarget::Self)
+		{
+			TargetRef = Order.Command.Enemy;
+			if (!TargetRef.Actor.IsValid() && SuspendedAutonomousCombatTarget.IsCurrent())
+			{
+				TargetRef = SuspendedAutonomousCombatTarget;
+			}
+			if (!Combat->CanUseActiveSkill(TargetRef))
+			{
+				Pet->FinishActiveSkillCommand(
+					Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration,
+					EPetCommandSignal::Failure, EPetCommandReason::SkillUnavailable);
+				return false;
+			}
+		}
+		else
+		{
+			TargetRef = Order.Command.Enemy;
+			if (UPetCombatComponent::EvaluateCombatTargetEligibility(TargetRef, GetWorld()) != EPetTargetEligibility::Eligible)
+			{
+				Pet->FinishActiveSkillCommand(
+					Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration,
+					EPetCommandSignal::Failure, EPetCommandReason::TargetLost);
+				return false;
+			}
+
+			const AActor* Enemy = TargetRef.Actor.Get();
+			const float Dist3D = FVector::Dist(Pet->GetActorLocation(), Enemy->GetActorLocation());
+			if (Dist3D > Skill->CastRangeCm || !HasLineOfSightToEnemy(Pet->GetActorLocation(), *Enemy))
+			{
+				Pet->FinishActiveSkillCommand(
+					Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration,
+					EPetCommandSignal::Failure, EPetCommandReason::PathFailed);
+				return false;
+			}
+		}
+
+		// 실제 시전 호출 직전에 보호 구간(Casting) 진입을 확정
+		if (!Pet->EnterActiveSkillCasting(Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		if (!bSkillReady || State.bStop || State.Active.IsSet() || !State.bAutoSkill || bOutsideReturnBoundary)
+		{
+			return false;
+		}
+
+		if (Key.TargetActor.IsValid())
+		{
+			TargetRef.Actor = Key.TargetActor;
+			TargetRef.ActivationGeneration = static_cast<uint32>(Key.TargetGeneration);
+		}
+		if (!Combat->CanUseActiveSkill(TargetRef))
+		{
+			return false;
+		}
+		if (Skill->Target == EPetActiveSkillTarget::Enemy
+			&& (!TargetRef.Actor.IsValid() || !HasLineOfSightToEnemy(Pet->GetActorLocation(), *TargetRef.Actor.Get())))
+		{
+			return false;
+		}
+	}
+
+	ActiveSkillCastTracking.Reset();
+	ActiveSkillCastTracking.Key = Key;
+	ActiveSkillCastTracking.PossessGeneration = Generation;
+	ActiveSkillCastTracking.OrderSequence = Key.OrderSequence;
+	ActiveSkillCastTracking.LifeGeneration = Key.LifeGeneration;
+	ActiveSkillCastTracking.ActionGeneration = Key.ActionGeneration;
+	ActiveSkillCastTracking.ExpectedSkillId = Skill->SkillId;
+	ActiveSkillCastTracking.TargetRef = TargetRef;
+	ActiveSkillCastTracking.bStartingCast = true;
+	ActiveSkillCastTracking.bCastActive = true;
+
+	uint32 CastGen = 0;
+	TOptional<FPetActiveSkillCastResult> ImmediateResult;
+	const bool bStarted = Combat->TryUseActiveSkillWithGeneration(TargetRef, CastGen, ImmediateResult);
+	ActiveSkillCastTracking.bStartingCast = false;
+
+	if (!bStarted)
+	{
+		ActiveSkillCastTracking.Reset();
+		if (bManualOrder)
+		{
+			Pet->FinishActiveSkillCommand(
+				Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration,
+				EPetCommandSignal::Failure, EPetCommandReason::SkillUnavailable);
+		}
+		return false;
+	}
+
+	ActiveSkillCastTracking.CastGeneration = CastGen;
+	if (!ActiveSkillCastTracking.PendingResult.IsSet() && ImmediateResult.IsSet())
+	{
+		ActiveSkillCastTracking.PendingResult = ImmediateResult;
+	}
+
+	// 0초 동기 완료는 반환 후 단일 수렴 경로에서 정확히 1회 확정
+	if (ActiveSkillCastTracking.PendingResult.IsSet() && !ActiveSkillCastTracking.bFinalized)
+	{
+		const FPetActiveSkillCastResult ResultToApply = ActiveSkillCastTracking.PendingResult.GetValue();
+		FinalizeTrackedSkillCast(ResultToApply);
+	}
+
+	return true;
+}
+
+EStateTreeRunStatus APetCompanionAIController::UpdateActiveSkillCast(const FPetAIExecutionKey& Key, uint64 Generation)
+{
+	if (Generation != PossessGeneration || ActiveSkillCastTracking.Key != Key
+		|| ActiveSkillCastTracking.PossessGeneration != Generation)
+	{
+		return EStateTreeRunStatus::Failed;
+	}
+
+	if (ActiveSkillCastTracking.bFinalized)
+	{
+		return ActiveSkillCastTracking.bLastCastSucceeded
+			? EStateTreeRunStatus::Succeeded
+			: EStateTreeRunStatus::Failed;
+	}
+
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	const UPetCombatComponent* Combat = Pet ? Pet->GetCombatComponent() : nullptr;
+	if (!Pet || !Pet->IsPetAlive() || !Pet->IsPetReady() || !Combat)
+	{
+		return EStateTreeRunStatus::Failed;
+	}
+
+	if (!Combat->IsCastingActiveSkill())
+	{
+		FPetActiveSkillCastResult Fallback;
+		Fallback.CastGeneration = ActiveSkillCastTracking.CastGeneration;
+		Fallback.SkillId = ActiveSkillCastTracking.ExpectedSkillId;
+		Fallback.EndReason = EPetActiveSkillCastEndReason::InvalidState;
+		FinalizeTrackedSkillCast(Fallback);
+		return EStateTreeRunStatus::Failed;
+	}
+
+	return EStateTreeRunStatus::Running;
+}
+
+void APetCompanionAIController::StopActiveSkillCast(const FPetAIExecutionKey& Key, uint64 Generation)
+{
+	if (ActiveSkillCastTracking.Key != Key || ActiveSkillCastTracking.PossessGeneration != Generation)
+	{
+		return;
+	}
+
+	if (ActiveSkillCastTracking.bCastActive && !ActiveSkillCastTracking.bFinalized)
+	{
+		const uint32 TrackedGen = ActiveSkillCastTracking.CastGeneration;
+		ActiveSkillCastTracking.bFinalized = true;
+		ActiveSkillCastTracking.bCastActive = false;
+		if (APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn()))
+		{
+			if (UPetCombatComponent* Combat = Pet->GetCombatComponent())
+			{
+				if (Combat->IsCastingActiveSkill() && Combat->GetActiveSkillCastGeneration() == TrackedGen)
+				{
+					Combat->CancelActiveSkill();
+				}
+			}
+		}
+	}
+
+	ActiveSkillCastTracking.Reset();
+}
+
+void APetCompanionAIController::HandleActiveSkillCastEnded(const FPetActiveSkillCastResult& Result)
+{
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	if (!Pet || !Pet->UsesStateTreeExecutor() || !Pet->IsPetAlive() || !Pet->IsPetReady())
+	{
+		ActiveSkillCastTracking.Reset();
+		return;
+	}
+
+	if (!ActiveSkillCastTracking.bCastActive || ActiveSkillCastTracking.bFinalized)
+	{
+		return;
+	}
+
+	// 0초 동기 시전 시작 중 도착한 통지는 보관 후 반환 직후 1회만 수렴
+	if (ActiveSkillCastTracking.bStartingCast)
+	{
+		ActiveSkillCastTracking.CastGeneration = Result.CastGeneration;
+		ActiveSkillCastTracking.PendingResult = Result;
+		return;
+	}
+
+	if (ActiveSkillCastTracking.CastGeneration != 0 && Result.CastGeneration != ActiveSkillCastTracking.CastGeneration)
+	{
+		return;
+	}
+
+	ActiveSkillCastTracking.PendingResult = Result;
+	FinalizeTrackedSkillCast(Result);
+}
+
+void APetCompanionAIController::HandleEffectiveActiveSkillChanged(const UPetActiveSkillDataAsset* NewSkill, uint32 LoadGeneration)
+{
+	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	if (!Pet || !Pet->UsesStateTreeExecutor() || !Pet->IsPetAlive() || !Pet->IsPetReady())
+	{
+		return;
+	}
+
+	EvaluateAutonomousBehavior();
+}
+
+void APetCompanionAIController::FinalizeTrackedSkillCast(const FPetActiveSkillCastResult& Result)
+{
+	if (ActiveSkillCastTracking.bFinalized)
+	{
+		return;
+	}
+
+	ActiveSkillCastTracking.bFinalized = true;
+	ActiveSkillCastTracking.bCastActive = false;
+	ActiveSkillCastTracking.bLastCastSucceeded = (Result.EndReason == EPetActiveSkillCastEndReason::Completed);
+
+	const uint64 OrderSequence = ActiveSkillCastTracking.OrderSequence;
+	const uint64 LifeGeneration = ActiveSkillCastTracking.LifeGeneration;
+	const uint64 ActionGeneration = ActiveSkillCastTracking.ActionGeneration;
+
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	if (!Pet || !Pet->IsPetAlive() || !Pet->IsPetReady())
+	{
+		SuspendedAutonomousCombatTarget = FCombatTargetRef();
+		return;
+	}
+
+	if (OrderSequence != 0)
+	{
+		EPetCommandSignal Signal = EPetCommandSignal::Failure;
+		EPetCommandReason Reason = EPetCommandReason::EffectFailed;
+		switch (Result.EndReason)
+		{
+		case EPetActiveSkillCastEndReason::Completed:
+			Signal = EPetCommandSignal::Success;
+			Reason = EPetCommandReason::None;
+			break;
+		case EPetActiveSkillCastEndReason::TargetLost:
+			Signal = EPetCommandSignal::Failure;
+			Reason = EPetCommandReason::TargetLost;
+			break;
+		case EPetActiveSkillCastEndReason::EffectFailed:
+			Signal = EPetCommandSignal::Failure;
+			Reason = EPetCommandReason::EffectFailed;
+			break;
+		case EPetActiveSkillCastEndReason::Cancelled:
+			Signal = EPetCommandSignal::Cancel;
+			Reason = EPetCommandReason::SettingsChanged;
+			break;
+		case EPetActiveSkillCastEndReason::InvalidState:
+		default:
+			Signal = EPetCommandSignal::Failure;
+			Reason = EPetCommandReason::SkillUnavailable;
+			break;
+		}
+
+		// FinishActiveSkillCommand 내부 NotifyCommandStateChanged 호출 전에 D08 자율 대상을 보관
+		const FCombatTargetRef SavedAutonomousTarget = SuspendedAutonomousCombatTarget;
+		SuspendedAutonomousCombatTarget = FCombatTargetRef();
+		Pet->FinishActiveSkillCommand(OrderSequence, LifeGeneration, ActionGeneration, Signal, Reason);
+
+		// 대기 명령·Stop이 없고 직전 자율 대상이 여전히 유효하면 자율 전투 재개
+		const FPetCommandState& UpdatedState = Pet->GetCommandState();
+		if (!UpdatedState.Active.IsSet() && !UpdatedState.bStop && SavedAutonomousTarget.IsCurrent())
+		{
+			RetainedCombatTarget = SavedAutonomousTarget;
+			EvaluateAutonomousBehavior();
+		}
+		return;
+	}
+
+	// 자율 자동 스킬 완료 후 직전 자율 대상 복구 및 재평가
+	const FCombatTargetRef SavedAutonomousTarget = SuspendedAutonomousCombatTarget;
+	SuspendedAutonomousCombatTarget = FCombatTargetRef();
+	if (!Pet->GetCommandState().Active.IsSet() && !Pet->GetCommandState().bStop && SavedAutonomousTarget.IsCurrent())
+	{
+		RetainedCombatTarget = SavedAutonomousTarget;
+	}
+	EvaluateAutonomousBehavior();
 }
 
 void APetCompanionAIController::RevokeAllCombatAuthority()

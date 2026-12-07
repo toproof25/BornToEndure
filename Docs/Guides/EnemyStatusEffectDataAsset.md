@@ -1,4 +1,4 @@
-﻿# 적 상태이상 Data Asset 가이드
+# 적 상태이상 Data Asset 가이드
 
 상태이상 정의 Data Asset(`UCombatStatusEffectDataAsset`)은 상태가 얼마나 오래 유지되고, 적용 중 어떤 피해와 스탯 보정을 주는지 정의한다. 무기나 폭발의 `OnHitEffects` 바인딩에서 부여 조건과 확률을 설정한다.
 

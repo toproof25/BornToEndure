@@ -7,6 +7,7 @@
 #include "CoreMinimal.h"
 #include "AI/Pet/PetCommandPolicy.h"
 #include "AI/Pet/PetStateTreeTasks.h"
+#include "Data/PetActiveSkillDataAsset.h"
 #include "Data/PetBaseDataAsset.h"
 #include "Data/PetFireWeaponItemDataAsset.h"
 #include "Engine/DataTable.h"
@@ -17,6 +18,7 @@
 class APawn;
 class APetCompanionCharacter;
 class APetCompanionAIController;
+class UPetActiveSkillDataAsset;
 class UPetManagerComponent;
 class UStateTree;
 
@@ -32,6 +34,9 @@ enum class EPetAIScenarioStage : uint8
 	VerifyTargetRetention,
 	VerifyGuardCombat,
 	VerifyFreeRoamCombat,
+	VerifyCastProtection,
+	VerifyStopSkillTactics,
+	VerifySkillApproachInvalidation,
 	VerifyDowned,
 	PreparingZeroHP,
 	Cleanup,
@@ -113,6 +118,9 @@ private:
 	FPetAIScenarioResult TickTargetRetentionScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 	FPetAIScenarioResult TickGuardCombatScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 	FPetAIScenarioResult TickFreeRoamCombatScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickCastProtectionScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickStopSkillTacticsScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickSkillApproachInvalidationScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 
 	FGuid ExecutionId;
 	FName ScenarioId = NAME_None;
@@ -131,6 +139,10 @@ private:
 	TStrongObjectPtr<UPetBaseDataAsset> ZeroHPData;
 	TStrongObjectPtr<UDataTable> TempWeaponTable;
 	TStrongObjectPtr<UPetFireWeaponItemDataAsset> TempWeaponFixture;
+	TArray<TStrongObjectPtr<UPetActiveSkillDataAsset>> KeptSkillFixtures;
+	FDelegateHandle SkillCastResultHandle;
+	int32 ObservedSkillCastCount = 0;
+	FName LastObservedCastSkillId = NAME_None;
 
 	FVector InitialAliveLocation = FVector::ZeroVector;
 	TSharedPtr<FSpawnCompletion> PendingSpawn;
@@ -173,6 +185,9 @@ public:
 	/** 메모리 내 컴파일된 ST_PetTransitionProbe 구조를 생성합니다. */
 	static UStateTree* BuildCompiledTransitionProbeStateTree(UObject* Outer, FName AssetName, FString& OutError);
 
+	/** 메모리 내 컴파일된 공통 런타임 StateTree(Casting 포함)를 생성합니다. */
+	static UStateTree* BuildCompiledRuntimeStateTree(UObject* Outer, FName AssetName, FString& OutError);
+
 	/** P03 시험 에셋 4종(/Game/Tests/PetAI/*, /Game/Data/Pets/DA_Pet_AI_Pilot)을 생성·컴파일·저장합니다. */
 	static bool CreateAndSaveP03TestAssets(FString& OutError);
 
@@ -181,6 +196,9 @@ public:
 
 	/** P05 전투·배회 Leaf를 ST_PetCommand에 컴파일·저장하고 L_PetCommands에 P05 시험 액터를 배치합니다. */
 	static bool CreateAndSaveP05TestAssets(FString& OutError);
+
+	/** P06 Casting Leaf를 ST_PetCommand에 컴파일·저장하고 L_PetCommands에 P06 시험 액터를 배치합니다. */
+	static bool CreateAndSaveP06TestAssets(FString& OutError);
 };
 
 /**

@@ -24,6 +24,7 @@
 #include "Core/BornToEndureGameModeBase.h"
 #include "Data/DataTableRow/EnemyDataRow.h"
 #include "Data/DataTableRow/WeaponItemDataRow.h"
+#include "Data/PetActiveSkillDataAsset.h"
 #include "Data/PetBaseDataAsset.h"
 #include "Data/PetFireWeaponItemDataAsset.h"
 #include "Engine/Blueprint.h"
@@ -70,6 +71,10 @@ namespace
 	const FName TargetRetentionScenarioId(TEXT("T05a_TargetRetention"));
 	const FName GuardCombatScenarioId(TEXT("T05b_GuardCombatAndStop"));
 	const FName FreeRoamCombatScenarioId(TEXT("T05e_FreeRoamCombat"));
+	const FName CastProtectionScenarioId(TEXT("T06b_CastProtection"));
+	const FName StopSkillTacticsScenarioId(TEXT("T06e_StopSkillTactics"));
+	const FName SkillApproachInvalidationScenarioId(TEXT("T06g_SkillApproachInvalidation"));
+	const TCHAR* P06PIESkillPowerShotPath = TEXT("/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot.DA_Skill_TestPowerShot");
 	const TCHAR* FunctionalTestLevelPackagePath = TEXT("/Game/Tests/PetAI/L_PetCommands");
 
 	const TCHAR* FixtureIslandALabel = TEXT("PetAI_P04Fixture_IslandA");
@@ -84,7 +89,32 @@ namespace
 			|| InScenarioId == RoamScenarioId
 			|| InScenarioId == TargetRetentionScenarioId
 			|| InScenarioId == GuardCombatScenarioId
-			|| InScenarioId == FreeRoamCombatScenarioId;
+			|| InScenarioId == FreeRoamCombatScenarioId
+			|| InScenarioId == CastProtectionScenarioId
+			|| InScenarioId == StopSkillTacticsScenarioId
+			|| InScenarioId == SkillApproachInvalidationScenarioId;
+	}
+
+	UPetActiveSkillDataAsset* DuplicatePIESkillCopy(
+		const TCHAR* AssetPath, FName SkillId, float CastSeconds, float CooldownSeconds, float CastRangeCm,
+		TArray<TStrongObjectPtr<UPetActiveSkillDataAsset>>& OutKept)
+	{
+		UPetActiveSkillDataAsset* Source = LoadObject<UPetActiveSkillDataAsset>(nullptr, AssetPath);
+		if (!Source)
+		{
+			return nullptr;
+		}
+		UPetActiveSkillDataAsset* Copy = DuplicateObject<UPetActiveSkillDataAsset>(Source, GetTransientPackage());
+		if (!Copy)
+		{
+			return nullptr;
+		}
+		Copy->SkillId = SkillId;
+		Copy->CastSeconds = CastSeconds;
+		Copy->CooldownSeconds = CooldownSeconds;
+		Copy->CastRangeCm = CastRangeCm;
+		OutKept.Emplace(Copy);
+		return Copy;
 	}
 
 	ABaseEnemyCharacter* SpawnPIECombatEnemy(UWorld* InWorld, const FVector& Location, TArray<TWeakObjectPtr<AActor>>& OutTracked, float Health = 5000.f)
@@ -595,6 +625,18 @@ FPetAIScenarioResult FPetAIWorldScenarioRunner::TickScenario(float DeltaSeconds)
 		{
 			Stage = EPetAIScenarioStage::VerifyFreeRoamCombat;
 		}
+		else if (ScenarioId == CastProtectionScenarioId)
+		{
+			Stage = EPetAIScenarioStage::VerifyCastProtection;
+		}
+		else if (ScenarioId == StopSkillTacticsScenarioId)
+		{
+			Stage = EPetAIScenarioStage::VerifyStopSkillTactics;
+		}
+		else if (ScenarioId == SkillApproachInvalidationScenarioId)
+		{
+			Stage = EPetAIScenarioStage::VerifySkillApproachInvalidation;
+		}
 		else
 		{
 			Stage = EPetAIScenarioStage::ObserveIdle;
@@ -660,6 +702,18 @@ FPetAIScenarioResult FPetAIWorldScenarioRunner::TickScenario(float DeltaSeconds)
 	if (Stage == EPetAIScenarioStage::VerifyFreeRoamCombat)
 	{
 		return TickFreeRoamCombatScenario(*Pet, *AI);
+	}
+	if (Stage == EPetAIScenarioStage::VerifyCastProtection)
+	{
+		return TickCastProtectionScenario(*Pet, *AI);
+	}
+	if (Stage == EPetAIScenarioStage::VerifyStopSkillTactics)
+	{
+		return TickStopSkillTacticsScenario(*Pet, *AI);
+	}
+	if (Stage == EPetAIScenarioStage::VerifySkillApproachInvalidation)
+	{
+		return TickSkillApproachInvalidationScenario(*Pet, *AI);
 	}
 
 	// 1단계: Alive 상태에서 Idle 유지·변위 허용오차·단일 ST Brain 확인
@@ -1478,9 +1532,15 @@ FPetAIScenarioResult FPetAIWorldScenarioRunner::TickTargetRetentionScenario(APet
 		return FailAndCleanup(TEXT("T05a 시험 컨텍스트 무효"));
 	}
 
-	// 단계 0: Follow 상태에서 적 A 스폰 후 교전 진입 대기
+	// 단계 0: 일반 공격 대상 유지 검증을 위해 AutoSkill 비활성화 후 적 A 스폰
 	if (ScenarioStep == 0)
 	{
+		ActiveManager->SelectPetSlot(1);
+		FPetCommand AutoOff;
+		AutoOff.Kind = EPetCommandKind::SetAutoSkill;
+		AutoOff.bEnabled = false;
+		ActiveManager->DispatchSelected(AutoOff);
+
 		const FVector PetLoc = Pet.GetActorLocation();
 		ABaseEnemyCharacter* EnemyA = SpawnPIECombatEnemy(ActiveWorld, PetLoc + FVector(320.f, 0.f, 0.f), SpawnedTestActors, 5000.f);
 		if (!EnemyA)
@@ -1884,11 +1944,19 @@ bool FPetAIWorldScenarioRunner::Cleanup()
 	ObservedDamageSnapshot = 0.f;
 	ReturnTransitionCount = 0;
 	LastObservedAction = EPetAIAction::Idle;
+	ObservedSkillCastCount = 0;
+	LastObservedCastSkillId = NAME_None;
 
 	if (APetCompanionCharacter* Pet = AlivePet.Get(); IsValid(Pet) && !Pet->IsActorBeingDestroyed())
 	{
+		if (UPetCombatComponent* Combat = Pet->GetCombatComponent(); IsValid(Combat) && SkillCastResultHandle.IsValid())
+		{
+			Combat->OnActiveSkillCastEnded.Remove(SkillCastResultHandle);
+		}
 		Pet->Destroy();
 	}
+	SkillCastResultHandle.Reset();
+	KeptSkillFixtures.Reset();
 	if (APetCompanionCharacter* Pet = ZeroHPPet.Get(); IsValid(Pet) && !Pet->IsActorBeingDestroyed())
 	{
 		Pet->Destroy();
@@ -1976,6 +2044,11 @@ static bool PopulateAndCompilePetStateTree(UStateTree* StateTree, bool bRuntimeT
 
 	if (bRuntimeTree)
 	{
+		UStateTreeState& CastingState = AutonomousState.AddChildState(TEXT("Casting"), EStateTreeStateType::State);
+		CastingState.AddEnterCondition<FPetSTCondition_DesiredAction>().GetInstanceData().RequiredAction = EPetAIAction::Casting;
+		CastingState.AddTask<FPetSTTask_Casting>();
+		CastingState.AddTransition(EStateTreeTransitionTrigger::OnStateCompleted, EStateTreeTransitionType::GotoState, &AutonomousState);
+
 		UStateTreeState& ReturnState = AutonomousState.AddChildState(TEXT("Returning"), EStateTreeStateType::State);
 		ReturnState.AddEnterCondition<FPetSTCondition_DesiredAction>().GetInstanceData().RequiredAction = EPetAIAction::Returning;
 		ReturnState.AddTask<FPetSTTask_Returning>();
@@ -2076,6 +2149,11 @@ static UStateTree* BuildCompiledPetStateTree(UObject* Outer, FName AssetName, bo
 UStateTree* FPetAITestAssetBuilder::BuildCompiledTransitionProbeStateTree(UObject* Outer, FName AssetName, FString& OutError)
 {
 	return BuildCompiledPetStateTree(Outer, AssetName, false, OutError);
+}
+
+UStateTree* FPetAITestAssetBuilder::BuildCompiledRuntimeStateTree(UObject* Outer, FName AssetName, FString& OutError)
+{
+	return BuildCompiledPetStateTree(Outer, AssetName, true, OutError);
 }
 
 bool FPetAITestAssetBuilder::CreateAndSaveP03TestAssets(FString& OutError)
@@ -2512,6 +2590,671 @@ bool FPetAITestAssetBuilder::CreateAndSaveP05TestAssets(FString& OutError)
 	return true;
 }
 
+FPetAIScenarioResult FPetAIWorldScenarioRunner::TickCastProtectionScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI)
+{
+	UWorld* ActiveWorld = World.Get();
+	APawn* Owner = OwnerPawn.Get();
+	UPetManagerComponent* ActiveManager = Manager.Get();
+	UPetCombatComponent* Combat = Pet.GetCombatComponent();
+	if (!IsValid(ActiveWorld) || !IsValid(Owner) || !IsValid(ActiveManager) || !IsValid(Combat))
+	{
+		return FailAndCleanup(TEXT("T06b 시험 컨텍스트 무효"));
+	}
+
+	// 단계 0: 초기 기본 스킬 로드 완료 후 지연 시전 스킬(0.6s, 900cm) 로드 및 Guard 설정
+	if (ScenarioStep == 0)
+	{
+		if (Combat->IsActiveSkillLoading())
+		{
+			return {};
+		}
+		ActiveManager->SelectPetSlot(1);
+		UPetActiveSkillDataAsset* DelayedSkill = DuplicatePIESkillCopy(
+			P06PIESkillPowerShotPath, TEXT("P06_T06b_Delayed"), 0.6f, 0.25f, 900.f, KeptSkillFixtures);
+		UPetActiveSkillDataAsset* ShortRangeSkill = DuplicatePIESkillCopy(
+			P06PIESkillPowerShotPath, TEXT("P06_T06b_ShortRange"), 0.4f, 0.5f, 260.f, KeptSkillFixtures);
+		if (!DelayedSkill || !ShortRangeSkill)
+		{
+			return FailAndCleanup(TEXT("T06b 스킬 픽스처 복제 실패"));
+		}
+
+		SkillCastResultHandle = Combat->OnActiveSkillCastEnded.AddLambda([this](const FPetActiveSkillCastResult& R)
+		{
+			++ObservedSkillCastCount;
+			LastObservedCastSkillId = R.SkillId;
+		});
+		RecallResultHandle = Pet.OnPetCommandResults.AddLambda([this](const TArray<FPetCommandResult>& Results)
+		{
+			RecallResults.Append(Results);
+		});
+
+		FPetCommand AutoOff;
+		AutoOff.Kind = EPetCommandKind::SetAutoSkill;
+		AutoOff.bEnabled = false;
+		ActiveManager->DispatchSelected(AutoOff);
+
+		FPetCommand GuardCmd;
+		GuardCmd.Kind = EPetCommandKind::SetTactic;
+		GuardCmd.Tactic = EPetTactic::Guard;
+		GuardCmd.GuardLocation = Pet.GetActorLocation();
+		ActiveManager->DispatchSelected(GuardCmd);
+
+		Combat->SetActiveSkillOverride(DelayedSkill, TEXT("T06b_Delayed"));
+		LiveDetail = TEXT("단계 0: 지연 시전 스킬 로드 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 1: 스킬 로드 완료 후 적 스폰 및 수동 EnemySkill 발령
+	if (ScenarioStep == 1)
+	{
+		const UPetActiveSkillDataAsset* Eff = Combat->GetEffectiveActiveSkill();
+		if (Combat->IsActiveSkillLoading() || !Eff || Eff->SkillId != TEXT("P06_T06b_Delayed"))
+		{
+			return {};
+		}
+
+		ABaseEnemyCharacter* Enemy = SpawnPIECombatEnemy(ActiveWorld, Pet.GetActorLocation() + FVector(300.f, 0.f, 0.f), SpawnedTestActors, 5000.f);
+		if (!Enemy)
+		{
+			return FailAndCleanup(TEXT("T06b 적 스폰 실패"));
+		}
+
+		FPetCommand SkillCmd;
+		SkillCmd.Kind = EPetCommandKind::EnemySkill;
+		SkillCmd.Enemy = FCombatTargetRef::Capture(Enemy);
+		SkillCmd.SkillId = TEXT("P06_T06b_Delayed");
+		const auto Results = ActiveManager->DispatchSelected(SkillCmd);
+		if (Results.Num() != 1 || Results[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T06b 지연 시전 스킬 수락 실패"));
+		}
+		LiveDetail = TEXT("단계 1: Casting 진입 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 2: Casting 진입 확인 후 Stop → Guard 변경 → Recall 순차 발령 (Deferred 검증)
+	if (ScenarioStep == 2)
+	{
+		if (AI.GetActiveExecutionKey().Action != EPetAIAction::Casting || !Combat->IsCastingActiveSkill())
+		{
+			return {};
+		}
+
+		FPetCommand StopCmd;
+		StopCmd.Kind = EPetCommandKind::SetStop;
+		StopCmd.bEnabled = true;
+		ActiveManager->DispatchSelected(StopCmd);
+
+		FPetCommand NewGuardCmd;
+		NewGuardCmd.Kind = EPetCommandKind::SetTactic;
+		NewGuardCmd.Tactic = EPetTactic::Guard;
+		NewGuardCmd.GuardLocation = Pet.GetActorLocation() + FVector(120.f, 0.f, 0.f);
+		ActiveManager->DispatchSelected(NewGuardCmd);
+
+		Owner->SetActorLocation(Pet.GetActorLocation() + FVector(-450.f, 0.f, 0.f));
+		FPetCommand RecallCmd;
+		RecallCmd.Kind = EPetCommandKind::Recall;
+		const auto RecallRes = ActiveManager->DispatchSelected(RecallCmd);
+		if (RecallRes.Num() != 1 || RecallRes[0].Result.Outcome != EPetCommandOutcome::Deferred)
+		{
+			return FailAndCleanup(TEXT("T06b 시전 중 Recall이 Deferred로 보류되지 않음"));
+		}
+		RecallOrderSequence = RecallRes[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 2: 시전 완료 후 보류 Recall 실행 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 3: 시전 1회 정상 완료 후 Recall 완료 및 최신 설정(Guard+Stop) 보존 확인 → 접근 중 Recall 취소 단계 시작
+	if (ScenarioStep == 3)
+	{
+		const bool bRecallCompleted = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		if (!bRecallCompleted)
+		{
+			return {};
+		}
+		if (ObservedSkillCastCount != 1)
+		{
+			return FailAndCleanup(FString::Printf(TEXT("T06b 시전 완료 횟수 불일치 (실제=%d 기대=1)"), ObservedSkillCastCount));
+		}
+		if (Pet.GetCommandState().Tactic != EPetTactic::Guard || !Pet.GetCommandState().bStop)
+		{
+			return FailAndCleanup(TEXT("T06b 시전 중 최신 Guard+Stop 설정이 보존되지 않음"));
+		}
+
+		// 별도 실행: 시전 전 접근 중 Recall 취소 (시전=0, 쿨다운=0)
+		Combat->SetActiveSkillOverride(KeptSkillFixtures[1].Get(), TEXT("T06b_ShortRange"));
+		StepObservedAt = ElapsedSeconds;
+		LiveDetail = TEXT("단계 3: 접근 중 Recall 취소용 근거리 스킬 로드 및 쿨다운 만료 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 4: 근거리 스킬 로드 + 쿨다운 만료 후 원거리 적 대상 접근 시작
+	if (ScenarioStep == 4)
+	{
+		const UPetActiveSkillDataAsset* Eff = Combat->GetEffectiveActiveSkill();
+		if (Combat->IsActiveSkillLoading() || !Eff || Eff->SkillId != TEXT("P06_T06b_ShortRange")
+			|| Combat->GetActiveSkillCooldownRemaining() > 0.f)
+		{
+			return {};
+		}
+
+		ABaseEnemyCharacter* FarEnemy = SpawnPIECombatEnemy(ActiveWorld, Pet.GetActorLocation() + FVector(780.f, 0.f, 0.f), SpawnedTestActors, 5000.f);
+		if (!FarEnemy)
+		{
+			return FailAndCleanup(TEXT("T06b 접근 취소용 원거리 적 스폰 실패"));
+		}
+
+		FPetCommand ApproachSkillCmd;
+		ApproachSkillCmd.Kind = EPetCommandKind::EnemySkill;
+		ApproachSkillCmd.Enemy = FCombatTargetRef::Capture(FarEnemy);
+		ApproachSkillCmd.SkillId = TEXT("P06_T06b_ShortRange");
+		const auto Res = ActiveManager->DispatchSelected(ApproachSkillCmd);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T06b 접근 스킬 수락 실패"));
+		}
+		LiveDetail = TEXT("단계 4: ActiveSkill Approaching 진입 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 5: Approaching(ActiveSkill) 중 Recall 발령 → 시전=0, 쿨다운=0 확인
+	if (ScenarioStep == 5)
+	{
+		const FPetAIExecutionKey ActiveKey = AI.GetActiveExecutionKey();
+		if (ActiveKey.Action != EPetAIAction::Approaching || ActiveKey.ApproachPurpose != EPetAIApproachPurpose::ActiveSkill)
+		{
+			return {};
+		}
+
+		const int32 CastBeforeCancel = ObservedSkillCastCount;
+		FPetCommand CancelRecall;
+		CancelRecall.Kind = EPetCommandKind::Recall;
+		const auto Res = ActiveManager->DispatchSelected(CancelRecall);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T06b 접근 중 Recall 즉시 수락 실패"));
+		}
+		if (ObservedSkillCastCount != CastBeforeCancel || Combat->GetActiveSkillCooldownRemaining() > 0.f)
+		{
+			return FailAndCleanup(TEXT("T06b 접근 취소 시 시전 또는 쿨다운 소모 발생"));
+		}
+
+		const bool bCleanupOk = Cleanup();
+		Stage = EPetAIScenarioStage::Passed;
+		Summary = TEXT("T06b 시전 보호 구간(Stop→Guard→Recall 보류·완료) 및 접근 중 Recall 취소(시전/쿨다운 0) 통과");
+		LiveDetail = TEXT("모든 T06b 단언 통과");
+		FPetAIScenarioResult PassResult;
+		PassResult.bFinished = true;
+		PassResult.bPassed = true;
+		PassResult.bCleanupSucceeded = bCleanupOk;
+		PassResult.Summary = Summary;
+		return PassResult;
+	}
+
+	return {};
+}
+
+FPetAIScenarioResult FPetAIWorldScenarioRunner::TickStopSkillTacticsScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI)
+{
+	UWorld* ActiveWorld = World.Get();
+	APawn* Owner = OwnerPawn.Get();
+	UPetManagerComponent* ActiveManager = Manager.Get();
+	UPetCombatComponent* Combat = Pet.GetCombatComponent();
+	if (!IsValid(ActiveWorld) || !IsValid(Owner) || !IsValid(ActiveManager) || !IsValid(Combat))
+	{
+		return FailAndCleanup(TEXT("T06e 시험 컨텍스트 무효"));
+	}
+
+	// 단계 0: 초기 기본 스킬 로드 완료 후 일반 공격 사거리와 다른 스킬 CastRangeCm(280cm) 로드 및 전투 허용 Guard 설정
+	if (ScenarioStep == 0)
+	{
+		if (Combat->IsActiveSkillLoading())
+		{
+			return {};
+		}
+		ActiveManager->SelectPetSlot(1);
+		UPetActiveSkillDataAsset* Skill = DuplicatePIESkillCopy(
+			P06PIESkillPowerShotPath, TEXT("P06_T06e_Skill"), 0.25f, 0.3f, 280.f, KeptSkillFixtures);
+		if (!Skill)
+		{
+			return FailAndCleanup(TEXT("T06e 스킬 복제 실패"));
+		}
+
+		SkillCastResultHandle = Combat->OnActiveSkillCastEnded.AddLambda([this](const FPetActiveSkillCastResult& R)
+		{
+			++ObservedSkillCastCount;
+			LastObservedCastSkillId = R.SkillId;
+		});
+		RecallResultHandle = Pet.OnPetCommandResults.AddLambda([this](const TArray<FPetCommandResult>& Results)
+		{
+			RecallResults.Append(Results);
+		});
+
+		FPetCommand AutoOff;
+		AutoOff.Kind = EPetCommandKind::SetAutoSkill;
+		AutoOff.bEnabled = false;
+		ActiveManager->DispatchSelected(AutoOff);
+
+		FPetCommand GuardCmd;
+		GuardCmd.Kind = EPetCommandKind::SetTactic;
+		GuardCmd.Tactic = EPetTactic::Guard;
+		GuardCmd.GuardLocation = Pet.GetActorLocation();
+		ActiveManager->DispatchSelected(GuardCmd);
+
+		Combat->SetActiveSkillOverride(Skill, TEXT("T06e_Skill"));
+		LiveDetail = TEXT("단계 0: T06e 스킬 로드 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 1: 전투 허용 Guard(!bStop)에서 경계 외부 적 대상 수동 스킬 → PathFailed + Guard 유지 + 쿨다운 0
+	if (ScenarioStep == 1)
+	{
+		const UPetActiveSkillDataAsset* Eff = Combat->GetEffectiveActiveSkill();
+		if (Combat->IsActiveSkillLoading() || !Eff || Eff->SkillId != TEXT("P06_T06e_Skill"))
+		{
+			return {};
+		}
+
+		ABaseEnemyCharacter* OutsideEnemy = SpawnPIECombatEnemy(ActiveWorld, Pet.GetActorLocation() + FVector(1500.f, 0.f, 0.f), SpawnedTestActors, 5000.f);
+		if (!OutsideEnemy)
+		{
+			return FailAndCleanup(TEXT("T06e Guard 외부 적 스폰 실패"));
+		}
+
+		FPetCommand SkillCmd;
+		SkillCmd.Kind = EPetCommandKind::EnemySkill;
+		SkillCmd.Enemy = FCombatTargetRef::Capture(OutsideEnemy);
+		SkillCmd.SkillId = TEXT("P06_T06e_Skill");
+		const auto Res = ActiveManager->DispatchSelected(SkillCmd);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T06e 전투 허용 Guard 스킬 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 1: 전투 허용 Guard 경계 외부 PathFailed 확인 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 2: PathFailed 확인 후 Guard+Stop(D02)에서 동일 외부 적 접근·시전·Follow 복귀 검증
+	if (ScenarioStep == 2)
+	{
+		const bool bPathFailed = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Failed && R.Reason == EPetCommandReason::PathFailed;
+		});
+		if (!bPathFailed)
+		{
+			return {};
+		}
+		if (Pet.GetCommandState().Tactic != EPetTactic::Guard || Combat->GetActiveSkillCooldownRemaining() > 0.f || ObservedSkillCastCount != 0)
+		{
+			return FailAndCleanup(TEXT("T06e 전투 허용 Guard 실패 시 전술/쿨다운 보존 위반"));
+		}
+
+		// Guard + Stop 설정 후 D02 예외로 경계 외부 접근 시작
+		FPetCommand StopCmd;
+		StopCmd.Kind = EPetCommandKind::SetStop;
+		StopCmd.bEnabled = true;
+		ActiveManager->DispatchSelected(StopCmd);
+
+		ABaseEnemyCharacter* OutsideEnemy = SpawnedTestActors.IsValidIndex(0) ? Cast<ABaseEnemyCharacter>(SpawnedTestActors[0].Get()) : nullptr;
+		if (!OutsideEnemy)
+		{
+			return FailAndCleanup(TEXT("T06e 외부 적 참조 무효"));
+		}
+
+		FPetCommand D02Skill;
+		D02Skill.Kind = EPetCommandKind::EnemySkill;
+		D02Skill.Enemy = FCombatTargetRef::Capture(OutsideEnemy);
+		D02Skill.SkillId = TEXT("P06_T06e_Skill");
+		const auto Res = ActiveManager->DispatchSelected(D02Skill);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T06e Guard+Stop D02 스킬 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 2: Guard+Stop 외부 접근(쿨다운 0·일반공격 0) 및 D02 완료 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 3: 접근 중 쿨다운/일반공격 권한 0 감시 → 완료 시 Follow + !bStop 확인
+	if (ScenarioStep == 3)
+	{
+		if (AI.GetActiveExecutionKey().Action == EPetAIAction::Approaching)
+		{
+			if (Combat->GetActiveSkillCooldownRemaining() > 0.f || Combat->HasNormalAttackAuthority())
+			{
+				return FailAndCleanup(TEXT("T06e 접근 중 쿨다운 소모 또는 일반 공격 발사 권한 발생"));
+			}
+		}
+
+		const bool bD02Completed = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		if (!bD02Completed)
+		{
+			return {};
+		}
+
+		if (ObservedSkillCastCount != 1 || Pet.GetCommandState().Tactic != EPetTactic::Follow || Pet.GetCommandState().bStop)
+		{
+			return FailAndCleanup(TEXT("T06e D02 완료 후 Follow 전환 또는 Stop 해제 실패"));
+		}
+
+		const bool bCleanupOk = Cleanup();
+		Stage = EPetAIScenarioStage::Passed;
+		Summary = TEXT("T06e 전투 허용 Guard 경계 제한(D07) 및 Guard+Stop 외부 접근·시전·Follow 복귀(D02) 통과");
+		LiveDetail = TEXT("모든 T06e 단언 통과");
+		FPetAIScenarioResult PassResult;
+		PassResult.bFinished = true;
+		PassResult.bPassed = true;
+		PassResult.bCleanupSucceeded = bCleanupOk;
+		PassResult.Summary = Summary;
+		return PassResult;
+	}
+
+	return {};
+}
+
+FPetAIScenarioResult FPetAIWorldScenarioRunner::TickSkillApproachInvalidationScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI)
+{
+	UWorld* ActiveWorld = World.Get();
+	UPetManagerComponent* ActiveManager = Manager.Get();
+	UPetCombatComponent* Combat = Pet.GetCombatComponent();
+	if (!IsValid(ActiveWorld) || !IsValid(ActiveManager) || !IsValid(Combat))
+	{
+		return FailAndCleanup(TEXT("T06g 시험 컨텍스트 무효"));
+	}
+
+	// 단계 0: 초기 기본 스킬 로드 완료 후 접근 스킬 A(260cm) 및 교체 스킬 B 준비 + Stop 상태 설정
+	if (ScenarioStep == 0)
+	{
+		if (Combat->IsActiveSkillLoading())
+		{
+			return {};
+		}
+		ActiveManager->SelectPetSlot(1);
+		UPetActiveSkillDataAsset* SkillA = DuplicatePIESkillCopy(
+			P06PIESkillPowerShotPath, TEXT("P06_T06g_SkillA"), 0.2f, 0.5f, 260.f, KeptSkillFixtures);
+		UPetActiveSkillDataAsset* SkillB = DuplicatePIESkillCopy(
+			P06PIESkillPowerShotPath, TEXT("P06_T06g_SkillB"), 0.2f, 0.5f, 900.f, KeptSkillFixtures);
+		if (!SkillA || !SkillB)
+		{
+			return FailAndCleanup(TEXT("T06g 스킬 복제 실패"));
+		}
+
+		SkillCastResultHandle = Combat->OnActiveSkillCastEnded.AddLambda([this](const FPetActiveSkillCastResult& R)
+		{
+			++ObservedSkillCastCount;
+			LastObservedCastSkillId = R.SkillId;
+		});
+		RecallResultHandle = Pet.OnPetCommandResults.AddLambda([this](const TArray<FPetCommandResult>& Results)
+		{
+			RecallResults.Append(Results);
+		});
+
+		FPetCommand AutoOff;
+		AutoOff.Kind = EPetCommandKind::SetAutoSkill;
+		AutoOff.bEnabled = false;
+		ActiveManager->DispatchSelected(AutoOff);
+
+		FPetCommand StopCmd;
+		StopCmd.Kind = EPetCommandKind::SetStop;
+		StopCmd.bEnabled = true;
+		ActiveManager->DispatchSelected(StopCmd);
+
+		Combat->SetActiveSkillOverride(SkillA, TEXT("T06g_A"));
+		LiveDetail = TEXT("단계 0: T06g 스킬 A 로드 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 1: 스킬 A 로드 후 원거리 적 대상 접근 시작 → 접근 중 스킬 B로 교체
+	if (ScenarioStep == 1)
+	{
+		const UPetActiveSkillDataAsset* Eff = Combat->GetEffectiveActiveSkill();
+		if (Combat->IsActiveSkillLoading() || !Eff || Eff->SkillId != TEXT("P06_T06g_SkillA"))
+		{
+			return {};
+		}
+
+		ABaseEnemyCharacter* Enemy = SpawnPIECombatEnemy(ActiveWorld, Pet.GetActorLocation() + FVector(850.f, 0.f, 0.f), SpawnedTestActors, 5000.f);
+		if (!Enemy)
+		{
+			return FailAndCleanup(TEXT("T06g 원거리 적 스폰 실패"));
+		}
+
+		FPetCommand SkillCmd;
+		SkillCmd.Kind = EPetCommandKind::EnemySkill;
+		SkillCmd.Enemy = FCombatTargetRef::Capture(Enemy);
+		SkillCmd.SkillId = TEXT("P06_T06g_SkillA");
+		const auto Res = ActiveManager->DispatchSelected(SkillCmd);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T06g 스킬 A 접근 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 1: 스킬 A Approaching 진입 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 2: 접근 중 스킬 B로 교체 → SkillUnavailable 확인 (다른 스킬 시전=0, 쿨다운=0)
+	if (ScenarioStep == 2)
+	{
+		if (AI.GetActiveExecutionKey().Action != EPetAIAction::Approaching)
+		{
+			return {};
+		}
+		Combat->SetActiveSkillOverride(KeptSkillFixtures[1].Get(), TEXT("T06g_B"));
+		LiveDetail = TEXT("단계 2: 접근 중 유효 스킬 교체 → SkillUnavailable 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 3: SkillUnavailable 확인 후 스킬 A 재적용 및 대상 세대 무효화 시험 준비
+	if (ScenarioStep == 3)
+	{
+		const bool bUnavailable = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Failed && R.Reason == EPetCommandReason::SkillUnavailable;
+		});
+		if (!bUnavailable)
+		{
+			return {};
+		}
+		if (ObservedSkillCastCount != 0 || Combat->GetActiveSkillCooldownRemaining() > 0.f || !Pet.GetCommandState().bStop)
+		{
+			return FailAndCleanup(TEXT("T06g 스킬 교체 실패 후 시전/쿨다운/Stop 보존 위반"));
+		}
+
+		Combat->SetActiveSkillOverride(KeptSkillFixtures[0].Get(), TEXT("T06g_A_Again"));
+		LiveDetail = TEXT("단계 3: 대상 세대 무효화 시험용 스킬 A 재로드 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 4: 스킬 A 재로드 후 접근 시작 → 적 비활성화로 TargetLost 유도
+	if (ScenarioStep == 4)
+	{
+		const UPetActiveSkillDataAsset* Eff = Combat->GetEffectiveActiveSkill();
+		if (Combat->IsActiveSkillLoading() || !Eff || Eff->SkillId != TEXT("P06_T06g_SkillA"))
+		{
+			return {};
+		}
+
+		ABaseEnemyCharacter* Enemy = SpawnedTestActors.IsValidIndex(0) ? Cast<ABaseEnemyCharacter>(SpawnedTestActors[0].Get()) : nullptr;
+		if (!Enemy)
+		{
+			return FailAndCleanup(TEXT("T06g 적 참조 무효"));
+		}
+		Enemy->SetActorLocation(Pet.GetActorLocation() + FVector(850.f, 0.f, 0.f));
+
+		FPetCommand SkillCmd;
+		SkillCmd.Kind = EPetCommandKind::EnemySkill;
+		SkillCmd.Enemy = FCombatTargetRef::Capture(Enemy);
+		SkillCmd.SkillId = TEXT("P06_T06g_SkillA");
+		const auto Res = ActiveManager->DispatchSelected(SkillCmd);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T06g 대상 세대 시험 스킬 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 4: 대상 세대 무효화용 Approaching 진입 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 5: 접근 중 적 비활성화 → TargetLost 확인
+	if (ScenarioStep == 5)
+	{
+		if (AI.GetActiveExecutionKey().Action != EPetAIAction::Approaching)
+		{
+			return {};
+		}
+		if (ABaseEnemyCharacter* Enemy = SpawnedTestActors.IsValidIndex(0) ? Cast<ABaseEnemyCharacter>(SpawnedTestActors[0].Get()) : nullptr)
+		{
+			Enemy->DeactivateActor_Implementation();
+		}
+		LiveDetail = TEXT("단계 5: TargetLost 종결 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 6: TargetLost 확인 후 완료
+	if (ScenarioStep == 6)
+	{
+		const bool bTargetLost = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Failed && R.Reason == EPetCommandReason::TargetLost;
+		});
+		if (!bTargetLost)
+		{
+			return {};
+		}
+		if (ObservedSkillCastCount != 0 || Combat->GetActiveSkillCooldownRemaining() > 0.f || !Pet.GetCommandState().bStop)
+		{
+			return FailAndCleanup(TEXT("T06g 대상 상실 후 시전/쿨다운/Stop 보존 위반"));
+		}
+
+		const bool bCleanupOk = Cleanup();
+		Stage = EPetAIScenarioStage::Passed;
+		Summary = TEXT("T06g 접근 중 유효 스킬 교체(SkillUnavailable)·대상 세대 상실(TargetLost)·시전/쿨다운 0 통과");
+		LiveDetail = TEXT("모든 T06g 단언 통과");
+		FPetAIScenarioResult PassResult;
+		PassResult.bFinished = true;
+		PassResult.bPassed = true;
+		PassResult.bCleanupSucceeded = bCleanupOk;
+		PassResult.Summary = Summary;
+		return PassResult;
+	}
+
+	return {};
+}
+
+bool FPetAITestAssetBuilder::CreateAndSaveP06TestAssets(FString& OutError)
+{
+	const TCHAR* TreePackageName = TEXT("/Game/AI/Pet/ST_PetCommand");
+	const TCHAR* TreeObjectPath = TEXT("/Game/AI/Pet/ST_PetCommand.ST_PetCommand");
+	UPetBaseDataAsset* Pilot = LoadObject<UPetBaseDataAsset>(nullptr, PilotDataAssetPath);
+	if (!IsValid(Pilot) || !Pilot->UsesStateTreeExecutor())
+	{
+		OutError = TEXT("P06 Pilot DA 미준비");
+		return false;
+	}
+
+	UWorld* TestWorld = LoadObject<UWorld>(nullptr, TEXT("/Game/Tests/PetAI/L_PetCommands.L_PetCommands"));
+	if (!IsValid(TestWorld) || !TestWorld->PersistentLevel)
+	{
+		OutError = TEXT("P06 시험 레벨(L_PetCommands) 로드 실패");
+		return false;
+	}
+
+	// 1. /Game/AI/Pet/ST_PetCommand를 P06 Casting 최우선 Leaf 포함 구조로 재컴파일·저장
+	UStateTree* Tree = nullptr;
+	if (FPackageName::DoesPackageExist(TreePackageName))
+	{
+		Tree = LoadObject<UStateTree>(nullptr, TreeObjectPath);
+	}
+	if (IsValid(Tree))
+	{
+		Tree->Modify();
+		if (!PopulateAndCompilePetStateTree(Tree, true, OutError)
+			|| !SaveAssetPackage(Tree->GetOutermost(), Tree, OutError))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		UPackage* TreePackage = CreatePackage(TreePackageName);
+		Tree = BuildCompiledPetStateTree(TreePackage, TEXT("ST_PetCommand"), true, OutError);
+		if (!Tree || !SaveAssetPackage(TreePackage, Tree, OutError))
+		{
+			return false;
+		}
+	}
+
+	// 2. L_PetCommands에 P06 FunctionalTest 액터 3종 미배치 시에만 추가 (기존 P03/P04/P05/Fixture 보존)
+	struct FP06ActorSpec
+	{
+		FName Name;
+		FName Scenario;
+		FVector Location;
+		float TimeLimit;
+	};
+	const FP06ActorSpec Specs[] = {
+		{ TEXT("FT_PetCommands_T06b_CastProtection"), CastProtectionScenarioId, FVector(0., 0., 120.), 30.f },
+		{ TEXT("FT_PetCommands_T06e_StopSkillTactics"), StopSkillTacticsScenarioId, FVector(0., 0., 120.), 35.f },
+		{ TEXT("FT_PetCommands_T06g_SkillApproachInvalidation"), SkillApproachInvalidationScenarioId, FVector(0., 0., 120.), 30.f }
+	};
+
+	bool bLevelModified = false;
+	for (const FP06ActorSpec& Spec : Specs)
+	{
+		if (FindObject<APetCommandsFunctionalTest>(TestWorld->PersistentLevel, *Spec.Name.ToString()))
+		{
+			continue;
+		}
+		FActorSpawnParameters Params;
+		Params.Name = Spec.Name;
+		Params.OverrideLevel = TestWorld->PersistentLevel;
+		APetCommandsFunctionalTest* Test = TestWorld->SpawnActor<APetCommandsFunctionalTest>(
+			APetCommandsFunctionalTest::StaticClass(), Spec.Location, FRotator::ZeroRotator, Params);
+		if (!Test)
+		{
+			OutError = FString::Printf(TEXT("P06 FunctionalTest 배치 실패: %s"), *Spec.Name.ToString());
+			return false;
+		}
+		Test->SetActorLabel(Spec.Name.ToString());
+		Test->TestLabel = Spec.Name.ToString();
+		Test->ScenarioId = Spec.Scenario;
+		Test->PilotPetDataAsset = Pilot;
+		Test->TimeLimit = Spec.TimeLimit;
+		bLevelModified = true;
+	}
+
+	if (bLevelModified && !SaveAssetPackage(TestWorld->GetOutermost(), TestWorld, OutError))
+	{
+		return false;
+	}
+
+	UE_LOG(LogTemp, Display, TEXT("[FPetAITestAssetBuilder] P06 ST_PetCommand 재컴파일(Casting 포함) 및 L_PetCommands 배치 완료 (레벨변경=%d)"), bLevelModified ? 1 : 0);
+	return true;
+}
+
 #if WITH_DEV_AUTOMATION_TESTS
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP04SetupAssetsTest,
 	"BornToEndure.PetAI.P04.SetupAssets", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -2830,6 +3573,74 @@ bool FPetP05PIEFreeRoamTest::RunTest(const FString& Parameters)
 		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, FreeRoamCombatScenarioId, 30.f));
+	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP06SetupAssetsTest,
+	"BornToEndure.PetAI.P06.SetupAssets", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP06SetupAssetsTest::RunTest(const FString& Parameters)
+{
+	FString Error;
+	if (!FPetAITestAssetBuilder::CreateAndSaveP06TestAssets(Error))
+	{
+		AddError(Error);
+		return false;
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP06PIECastProtectionTest,
+	"BornToEndure.PetAI.P06.PIE.T06b_CastProtection", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP06PIECastProtectionTest::RunTest(const FString& Parameters)
+{
+	if (!GEditor || GEditor->PlayWorld)
+	{
+		AddError(TEXT("P06 PIE 시험은 사용 중인 PIE 세션이 없는 Editor에서만 시작"));
+		return false;
+	}
+	ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(FPackageName::LongPackageNameToFilename(
+		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, CastProtectionScenarioId, 30.f));
+	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP06PIEStopSkillTacticsTest,
+	"BornToEndure.PetAI.P06.PIE.T06e_StopSkillTactics", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP06PIEStopSkillTacticsTest::RunTest(const FString& Parameters)
+{
+	if (!GEditor || GEditor->PlayWorld)
+	{
+		AddError(TEXT("P06 PIE 시험은 사용 중인 PIE 세션이 없는 Editor에서만 시작"));
+		return false;
+	}
+	ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(FPackageName::LongPackageNameToFilename(
+		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, StopSkillTacticsScenarioId, 35.f));
+	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP06PIESkillApproachInvalidationTest,
+	"BornToEndure.PetAI.P06.PIE.T06g_SkillApproachInvalidation", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP06PIESkillApproachInvalidationTest::RunTest(const FString& Parameters)
+{
+	if (!GEditor || GEditor->PlayWorld)
+	{
+		AddError(TEXT("P06 PIE 시험은 사용 중인 PIE 세션이 없는 Editor에서만 시작"));
+		return false;
+	}
+	ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(FPackageName::LongPackageNameToFilename(
+		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, SkillApproachInvalidationScenarioId, 30.f));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }

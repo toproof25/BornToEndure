@@ -33,6 +33,8 @@ The following preserves the original plan, including historical implementation s
 
 **Status:** PLANNED
 
+**Review gate (planned):** R2. Independent review of direct command authority, lifetime/reservation and P05/P06 compatibility before P08. See [INDEX.md](INDEX.md#risk-based-review-gates) for evidence requirements.
+
 **Objective**　Connect tactic-specific AttackTarget behavior and test InteractTarget to common authority, movement, and result lifetimes.
 
 **Requirements**　R03–R05, R07–R13, D01–D02 D05–D08, F02–F05, H03–H07, M07
@@ -92,4 +94,3 @@ The following preserves the original plan, including historical implementation s
 <a id="progress-record"></a>
 
 **Progress Record**　Implementation NOT RUN · no files/assets changed · tests NOT RUN · next-phase condition: connect P08 input after verifying direct attack, Guard, interaction results.
-
