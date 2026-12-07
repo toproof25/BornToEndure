@@ -1,6 +1,6 @@
 # Enemies and Status Effects
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Blueprint CDO defaults, `DT_EnemyData` rows, `BT_BaseEnemy` / `BB_BaseEnemy` graphs, and `DA_Status_*` asset values are **unverified (UE-MCP unavailable during the original inspection)**.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (base `dc4c709`, updated for P07 `ABaseEnemyCharacter::OnEnemyDeathConfirmed` / `WasGenerationKilled` on 2026-12-07 KST). Blueprint CDO defaults, `DT_EnemyData` rows, `BT_BaseEnemy` / `BB_BaseEnemy` graphs, and `DA_Status_*` asset values are **unverified (UE-MCP unavailable during the original inspection)**.
 
 ## 1. Purpose and Boundaries
 
@@ -24,7 +24,7 @@ This system governs enemy actor lifecycle, enemy AI activation, damage reception
 
 | Class / File | Role | Source Path |
 |---|---|---|
-| `ABaseEnemyCharacter` (`ACharacter`, `IPoolable`) | Active pooled enemy; damage receiver, reward tracker, melee attacker, and status consumer (`ActivateActor_Implementation`, `TryInitializeEnemy`, `MarkEnemyCombatReady`, `CanAcceptCombatHit`, `TakeDamage`, `TryApplyWeaponStatus`, `HandleDeath`, `DeactivateActor_Implementation`) | `Source/BornToEndure/Character/Enemy/BaseEnemyCharacter.h`, `Source/BornToEndure/Character/Enemy/BaseEnemyCharacter.cpp` |
+| `ABaseEnemyCharacter` (`ACharacter`, `IPoolable`) | Active pooled enemy; damage receiver, reward tracker, melee attacker, confirmed-death notifier, and status consumer (`ActivateActor_Implementation`, `TryInitializeEnemy`, `MarkEnemyCombatReady`, `CanAcceptCombatHit`, `TakeDamage`, `TryApplyWeaponStatus`, `HandleDeath`, `WasGenerationKilled`, `OnEnemyDeathConfirmed`, `DeactivateActor_Implementation`) | `Source/BornToEndure/Character/Enemy/BaseEnemyCharacter.h`, `Source/BornToEndure/Character/Enemy/BaseEnemyCharacter.cpp` |
 | `ABaseEnemyAIController` (`AAIController`) | Runs enemy Behavior Tree once `IsCombatReady()` is true; writes `"TargetActor"` Blackboard key (`OnPossess`, `SetTargetPlayer`) | `Source/BornToEndure/AI/Enemy/BaseEnemyAIController.h`, `Source/BornToEndure/AI/Enemy/BaseEnemyAIController.cpp` |
 | `UElementCombatComponent` (`UActorComponent`) | Stores elemental resistances and computes mitigated damage (`InitializeElementResistance`, `CalculateDamageWithElementResistance`) | `Source/BornToEndure/Component/ElementCombatComponent.h`, `Source/BornToEndure/Component/ElementCombatComponent.cpp` |
 | `UCombatStatusEffectComponent` (`UActorComponent`) | Single-timer receiver-side status effect runtime (`TryApplyStatus`, `ClearAllEffects`, `HasStatus`, `GetStatAdjustment`, `GetMoveSpeedAdjustment`, `GetActiveStatusTiming`, `ProcessDueEffects`) | `Source/BornToEndure/Component/CombatStatusEffectComponent.h`, `Source/BornToEndure/Component/CombatStatusEffectComponent.cpp` |
@@ -73,7 +73,7 @@ Entry point: `FCombatHitResolver::ResolveHit` (see [Combat, Weapons, and Skills]
    - If lethal (`CurrentHealth <= 0.f`), immediately sets `bCombatDataReady = false` and stores `EnemyRewardPayload.KillerPetId`.
 4. **Feedback & death finalization:**
    - Calls `Super::TakeDamage`, re-checks `ActivationGeneration == DamageGeneration && !IsActorBeingDestroyed()`, and executes `OnEnemyHitSound` / `OnEnemyHitNiagara` (gated by `HitEnemySoundId.IsValid()` / `HitEnemyNiagaraId.IsValid()`).
-   - If lethal on the same generation, `HandleDeath(bPetSource, CapturedResult)` snapshots `EnemyRewardPayload`, sets `bDeathHandled = true`, clears `AttackTimerHandle`, disables collision, marks `CapturedResult->bKilled = true`, broadcasts `OnEnemyKilled(RewardSnapshot)` **only when `bGrantPetReward` is true**, and returns the actor via `UObjectPoolSubsystem::ReturnPoolActor(this)` (see [Object Pooling and Effect Streaming](./PoolingAndEffects.md)).
+   - If lethal on the same generation, `HandleDeath(bPetSource, CapturedResult)` snapshots `EnemyRewardPayload`, sets `bDeathHandled = true`, records `LastKilledGeneration = DeathGeneration`, clears `AttackTimerHandle`, disables collision, marks `CapturedResult->bKilled = true`, broadcasts `OnEnemyDeathConfirmed(this, DeathGeneration)` **unconditionally regardless of reward eligibility**, broadcasts `OnEnemyKilled(RewardSnapshot)` **only when `bGrantPetReward` is true**, and returns the actor via `UObjectPoolSubsystem::ReturnPoolActor(this)` (see [Object Pooling and Effect Streaming](./PoolingAndEffects.md)). `WasGenerationKilled(ExpectedGeneration)` allows polling whether a given non-zero activation generation ended via confirmed kill rather than plain deactivation/destruction.
 
 ### 3.3 Status Effect Runtime (`UCombatStatusEffectComponent`)
 
@@ -100,7 +100,7 @@ Entry point: `FCombatHitResolver::ResolveHit` (see [Combat, Weapons, and Skills]
   - `ABaseEnemyCharacter` defaults: `MaxHealth = 100.f`, `MoveSpeed = 300.f`, `AttackCooldown = 3.0f` s, pool park location `(0, 0, -10000)`.
 - **Observed implementation caveats (read-only facts, not modified):**
   - **Non-MoveSpeed enemy status modifiers are log-only:** `HandleStatusChanged` logs `AttackPower`, `Defense`, and `AttackSpeed` adjustments, but `TryAttackNearestTarget` applies hardcoded `10.f` damage (ignoring `EnemyData.AttackPower` and status modifiers) and `TakeDamage` does not apply defense modifiers.
-  - **Non-pet killing blow suppresses reward broadcast:** `OnEnemyKilled.Broadcast(RewardSnapshot)` is gated on `bGrantPetReward` (the killing hit being pet-sourced), even if pets contributed earlier damage.
+  - **Non-pet killing blow suppresses reward broadcast:** `OnEnemyKilled.Broadcast(RewardSnapshot)` is gated on `bGrantPetReward` (the killing hit being pet-sourced), even if pets contributed earlier damage. Non-reward-conditional confirmed kill tracking uses `OnEnemyDeathConfirmed` and `WasGenerationKilled(ExpectedGeneration)`.
   - **Hit FX preload/unload asymmetry:** `BeginPlay` preloads default `HitEnemySoundId`/`HitEnemyNiagaraId` wrapped in hardcoded `SoundDataAsset`/`NiagaraDataAsset` types; `TryInitializeEnemy` overwrites and preloads the raw `FPrimaryAssetId`s directly without unloading previous ones; `EndPlay` unloads only the final IDs (re-wrapped in hardcoded types).
   - **Missing generation check in `GetActiveStatusTiming`:** Unlike `HasStatus` and `GetStatAdjustment`, `GetActiveStatusTiming` checks `ExpiresAt` without `IsStatusTargetCurrent`.
   - **Null-owner guard:** `UCombatStatusEffectComponent::TryApplyStatus` calls `GetOwner()->HasAuthority()` without first checking `GetOwner()`.
@@ -110,6 +110,17 @@ Entry point: `FCombatHitResolver::ResolveHit` (see [Combat, Weapons, and Skills]
 ## 5. Delegates and Events
 
 Canonical 9-field contracts for all delegates owned by this system. Reconciled in [Delegate Index](../Reference/DelegateIndex.md).
+
+### `FOnEnemyDeathConfirmed` / `ABaseEnemyCharacter::OnEnemyDeathConfirmed`
+- **Identity and type:** Native multicast delegate, type `FOnEnemyDeathConfirmed`, member `ABaseEnemyCharacter::OnEnemyDeathConfirmed`.
+- **Declaration and owner:** `Source/BornToEndure/Character/Enemy/BaseEnemyCharacter.h` (`DECLARE_MULTICAST_DELEGATE_TwoParams`), owned by `ABaseEnemyCharacter`.
+- **Exact signature:** `void(ABaseEnemyCharacter*, uint32 /*DeathGeneration*/)`
+- **Purpose:** Notifies runtime observers (such as Pet direct `AttackTarget` execution) that a specific pooled `ActivationGeneration` ended via confirmed death, independently of reward eligibility (`bGrantPetReward`) and before pool return increments `ActivationGeneration`.
+- **Emission/invocation:** `ABaseEnemyCharacter::HandleDeath` (`Source/BornToEndure/Character/Enemy/BaseEnemyCharacter.cpp`), immediately after setting `bDeathHandled = true`, recording `LastKilledGeneration = DeathGeneration`, and disabling collision—before `OnEnemyKilled` and `ReturnPoolActor(this)`.
+- **Binding and receiver:** `APetCompanionAIController::BindDirectAttackDeathDelegate` (`Source/BornToEndure/Character/Pet/PetCompanionAIController.cpp`) binds `APetCompanionAIController::HandleDirectAttackEnemyDeathConfirmed` via `AddUObject` while tracking an active direct `AttackTarget` enemy.
+- **Unbinding and lifetime:** `APetCompanionAIController::UnbindDirectAttackDeathDelegate` removes the handle on target switch, direct-attack end, `StopForDowned`, `OnUnPossess`, `EndPlay`, and `StopActiveBrain`. `ABaseEnemyCharacter::EndPlay` calls `OnEnemyDeathConfirmed.Clear()`.
+- **Downstream effect:** Marks the direct `AttackTarget` order's target as confirmed-killed (`Completed`) rather than generic `TargetLost`, enabling accurate Pet command completion even when the killing blow is non-pet-sourced. See [Pet AI and Tactical Commands](./PetAIAndCommands.md#33-returning-autonomous-normal-combat-direct-commands-free-roaming-and-unified-movement-ownership).
+- **Evidence/status:** Source-confirmed and verified in P07 Automation/PIE tests (`T07a`, `T07c`, `T07d`, `T07e`) on 2026-12-07 KST.
 
 ### `FOnEnemyKilled` / `ABaseEnemyCharacter::OnEnemyKilled`
 - **Identity and type:** Dynamic multicast delegate (`BlueprintAssignable`), type `FOnEnemyKilled`, member `ABaseEnemyCharacter::OnEnemyKilled`.
@@ -182,5 +193,5 @@ Canonical 9-field contracts for all delegates owned by this system. Reconciled i
 
 ## 6. Validation and Limitations
 
-- **Automated tests:** `Source/BornToEndure/Tests/PetDamageTests.cpp`, `PetStatusEffectTests.cpp`, and `WeaponEffectTests.cpp` test elemental resistance, generation guards, `AttackId` deduplication, status stacking/DoT/expiration, and enemy death reward gating. See [Testing and Debugging](../Reference/TestingAndDebugging.md). **Not executed in this documentation pass.**
+- **Automated tests:** `Source/BornToEndure/Tests/PetDamageTests.cpp`, `PetStatusEffectTests.cpp`, and `WeaponEffectTests.cpp` test elemental resistance, generation guards, `AttackId` deduplication, status stacking/DoT/expiration, and enemy death reward gating. P07 `PetAITargetTests.cpp` (`T07c.TargetLossAndStalePath`) and `PetAIWorldScenario.cpp` (`T07a`, `T07d`, `T07e`) verify `OnEnemyDeathConfirmed` / `WasGenerationKilled` kill confirmation vs pool reuse/destruction (`Saved/Logs/P07_Verification_Final.log`, 2026-12-07 KST). See [Testing and Debugging](../Reference/TestingAndDebugging.md).
 - **Unverified (UE-MCP unavailable during the original inspection):** `DT_EnemyData` balance values, `DA_Status_*` effect definitions, `BT_BaseEnemy` behavior tree structure, and any Blueprint `OnEnemyKilled` / `OnEnemyDeactivated` bindings.

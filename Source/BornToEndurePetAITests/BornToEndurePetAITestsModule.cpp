@@ -145,6 +145,69 @@ namespace
 				"교체·상실 시 타 스킬 시전 0, 쿨다운 0, 기존 Stop 설정 보존"
 			};
 		}
+		if (ScenarioId == TEXT("T07a_DirectAttackTactics"))
+		{
+			return {
+				"T07a · Follow/Free 직접 AttackTarget 및 경계 우회·재개",
+				"Follow 경계 외부 적 B 직접 공격 중 근접 적 C 출현 시 대상 유지, 실제 처치 완료 후 Follow 복귀 및 Free 배회 재개를 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand (Interacting 포함), 기본 NavMesh",
+				"Follow 경계 우회·B 유지·확정 처치 후 Follow 복귀, Free 처치 후 Roaming 재개"
+			};
+		}
+		if (ScenarioId == TEXT("T07b_GuardDirectAttackBatch"))
+		{
+			return {
+				"T07b · Guard 직접 Attack 1-batch 검사·실패 분류 및 백오프",
+				"Guard 내부 사격, ProvenOutside/SearchExhausted 분리, 주문당 1배치 제한, Guard/마커 보존, 공용 백오프 및 신규 주문 1배치 허용을 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand (Interacting 포함), 기본 NavMesh",
+				"주문당 배치=1, ProvenOutside≠SearchExhausted, Guard 보존, 백오프 억제·해제"
+			};
+		}
+		if (ScenarioId == TEXT("T07d_RecallReplacementAndSkill"))
+		{
+			return {
+				"T07d · Focus 독립성, Recall 대체, D08 스킬 후 공격 재개 및 D01 Stop 유지",
+				"Focus 변경 중 Recall 유지, AttackTarget의 Recall 대체, 수동 스킬 후 공격 재개(D08) 및 단독 직접 공격 완료 후 Stop 유지(D01)를 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand (Interacting 포함), 기본 NavMesh",
+				"Focus 전환 0, Recall 대체, D08 재개 완료, D01 Stop 보존"
+			};
+		}
+		if (ScenarioId == TEXT("T07e_AttackDuringAutoReturn"))
+		{
+			return {
+				"T07e · 자율 Returning 중 직접 AttackTarget 대체 및 구 이동 완료 무효화",
+				"Follow 자율 복귀 중 AttackTarget B가 기존 이동을 취소하고 주입된 구 완료 통지를 무시한 뒤 처치 후 Follow 경계를 재평가하는지 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand (Interacting 포함), 기본 NavMesh",
+				"기존 이동 취소, 구 완료 통지 무시, B 처치 완료 후 Follow 경계 복귀"
+			};
+		}
+		if (ScenarioId == TEXT("T07g_DirectInteractionPriority"))
+		{
+			return {
+				"T07g · 직접 InteractTarget 우선순위, D06 경계 예외, 피격 처리 및 D05 보존",
+				"Guard+Stop 및 근접 적 환경에서 경계 외부 시험 대상에 D06 우회 접근, 피격 정상 처리, 자율 발사/스킬 0, 1회 완료 및 Guard+Stop 보존을 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand (Interacting 포함), 기본 NavMesh",
+				"접근·실행 중 자율 공격/스킬 0, 피격 반영, 1회 완료, Guard+Stop 유지"
+			};
+		}
+		if (ScenarioId == TEXT("T07h_InteractionCancellation"))
+		{
+			return {
+				"T07h · 직접 상호작용 접근 대체, 취소 가능/불가 보호, Downed 예약 유지 및 지연 콜백 펜싱",
+				"2마리 Pet과 시험 대상으로 접근 대체 예약 해제, 취소 가능 확인, 취소 불가 보류·Downed 예약 유지·실제 종료 후 2번 Pet 성공을 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand (Interacting 포함), 기본 NavMesh, 2마리 활성",
+				"접근/취소 예약 해제, 보호 구간 2번 Pet 거부 후 실제 종료 시 성공, 지연 콜백 영향 0"
+			};
+		}
+		if (ScenarioId == TEXT("T07i_SkillGuardInteractCrossover"))
+		{
+			return {
+				"T07i · 스킬·Guard·직접 상호작용 교차 및 공격 재개 판정",
+				"Guard+Stop 시전 중 InteractTarget 보류·D02 억제·실행, 스킬 접근 실패 D07 보존, 스킬 종료 후 유효/무효 Attack 재개 분기를 검증합니다.",
+				"L_PetCommands PIE, ST_PetCommand (Interacting 포함), 기본 NavMesh",
+				"시전 보호·D02 억제·Guard+Stop 보존, 유효 공격 재개·무효 대상 TargetLost"
+			};
+		}
 		return {
 			nullptr, // 미등록 메타데이터는 실제 ScenarioId를 제목으로 표시합니다.
 			"배치된 APetCommandsFunctionalTest의 ScenarioId를 실행합니다.",
@@ -173,6 +236,13 @@ namespace
 		case EPetAIScenarioStage::VerifyCastProtection:
 		case EPetAIScenarioStage::VerifyStopSkillTactics:
 		case EPetAIScenarioStage::VerifySkillApproachInvalidation:
+		case EPetAIScenarioStage::VerifyDirectAttackTactics:
+		case EPetAIScenarioStage::VerifyGuardDirectAttackBatch:
+		case EPetAIScenarioStage::VerifyRecallReplacementAndSkill:
+		case EPetAIScenarioStage::VerifyAttackDuringAutoReturn:
+		case EPetAIScenarioStage::VerifyDirectInteractionPriority:
+		case EPetAIScenarioStage::VerifyInteractionCancellation:
+		case EPetAIScenarioStage::VerifySkillGuardInteractCrossover:
 		case EPetAIScenarioStage::VerifyDowned:
 		case EPetAIScenarioStage::Cleanup: return EState::Running;
 		case EPetAIScenarioStage::Passed: return EState::Passed;
@@ -381,7 +451,7 @@ private:
 		APetCommandsFunctionalTest* Test = Entry.Test.Get();
 		IFunctionalTestingModule& FunctionalTesting = IFunctionalTestingModule::Get();
 		const UFunctionalTestingManager* Manager = FunctionalTesting.GetCurrentManager();
-		if (!IsValid(Test) || !Test->IsEnabled() || Test->IsRunning()
+		if (!IsValid(Test) || !Test->IsEnabled() || Test->IsRunning() || GIsAutomationTesting
 			|| !IsFunctionalTestWorld(World) || FunctionalTesting.IsActivationPending()
 			|| (Manager && (Manager->GetOuter() != World || Manager->IsRunning())))
 		{
@@ -396,9 +466,11 @@ private:
 		Test->ResetRunnerState();
 		Entry.bAwaitingFreshExecutionId = true;
 		Entry.bIgnoreClearedResult = false;
+		Test->AuthorizeDashboardRun();
 		FunctionalTesting.RunTestOnMap(Test->GetName(), false, false);
 		if (!FunctionalTesting.IsActivationPending() && !FunctionalTesting.IsRunning() && !FunctionalTesting.IsFinished())
 		{
+			Test->RequestAbort(TEXT("ImGui Functional Test 요청 거부"));
 			Panel.RequestError = TEXT("Functional Test 실행 요청이 거부됐습니다. Output Log를 확인하세요.");
 			return false;
 		}
@@ -491,19 +563,19 @@ private:
 				FinishBatch(*Panel, TEXT("다른 월드의 시험은 중단할 수 없습니다."));
 				return;
 			}
-			// 활성화가 지연되는 동안에는 다음 시험을 시작하지 않습니다.
+			// 준비 대기 중 요청도 취소하여 엔진 타이머가 뒤늦게 시험을 시작하지 못하게 합니다.
+			for (FTestEntry& Entry : Panel->Entries)
+			{
+				if (APetCommandsFunctionalTest* Test = Entry.Test.Get(); IsValid(Test))
+				{
+					Test->RequestAbort(TEXT("ImGui 사용자 중단 요청"));
+				}
+			}
 			if (FunctionalTesting.IsActivationPending())
 			{
 				return;
 			}
 			Panel->bAbortQueued = false;
-			for (FTestEntry& Entry : Panel->Entries)
-			{
-				if (APetCommandsFunctionalTest* Test = Entry.Test.Get(); IsValid(Test) && Test->IsRunning())
-				{
-					Test->RequestAbort(TEXT("ImGui 사용자 중단 요청"));
-				}
-			}
 			SyncDiagnostics(*Panel);
 			if (Panel->bBatchRunning)
 			{

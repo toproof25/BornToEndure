@@ -105,6 +105,7 @@ private:
 
 #if WITH_DEV_AUTOMATION_TESTS
 	friend struct FPetCommandDispatchTestAccess;
+	friend struct FPetP07DirectCommandTestAccess;
 	bool bSupportsPetCommandsForTest = false;
 #endif
 	TWeakObjectPtr<APawn> FollowPawn;
@@ -177,6 +178,14 @@ public:
 	/** 현재 수동 스킬 실행의 완료·실패·취소 결과를 정책에 반영하고 대기/재개 명령을 재검증합니다. */
 	void FinishActiveSkillCommand(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration,
 		EPetCommandSignal Signal, EPetCommandReason Reason);
+
+	/** 현재 직접 명령 실행의 정책 단계(Attack/Casting/Interaction/CommittedInteraction) 전이를 확정합니다. */
+	bool EnterDirectCommandStage(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration,
+		EPetCommandStage NewStage);
+
+	/** 현재 직접 명령 실행의 완료·실패·취소 결과를 정책에 반영하고 대기/재개 명령을 재검증합니다. */
+	void FinishDirectCommand(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration,
+		EPetCommandKind ExpectedKind, EPetCommandSignal Signal, EPetCommandReason Reason);
 
 
 	//FText GetPetName() const { return PetBaseData ? PetBaseData->GetPetName() : FText::FromName(NAME_None); }

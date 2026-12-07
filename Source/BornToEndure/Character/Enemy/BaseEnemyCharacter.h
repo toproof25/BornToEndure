@@ -33,6 +33,9 @@ DECLARE_LOG_CATEGORY_EXTERN(LogBaseEnemyCharacter, Log, All);
 /** 적이 비활성화 될 때 호출 (아직 사용 구독 x) */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnEnemyDeactivated, ABaseEnemyCharacter*, Enemy);
 
+/** 보상 지급 여부와 무관하게 해당 활성화 세대의 사망 확정 시 방송합니다. */
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnEnemyDeathConfirmed, ABaseEnemyCharacter*, uint32 /*DeathGeneration*/);
+
 /** Niagara, Sound 재생 Delegate */
 DECLARE_DELEGATE_TwoParams(FOnEnemyHitSound, FName, FVector);
 DECLARE_DELEGATE_TwoParams(FOnEnemyHitNiagara, FName, FVector);
@@ -71,6 +74,11 @@ public:
 	bool MarkEnemyCombatReady();
 	bool IsCombatReady() const { return bEnemyActive && bCombatDataReady && !bDeathHandled && CurrentHealth > 0.f; }
 	uint32 GetActivationGeneration() const { return ActivationGeneration; }
+	/** 지정한 활성화 세대가 확정 처치로 종료되었는지 반환합니다. */
+	bool WasGenerationKilled(uint32 ExpectedGeneration) const { return ExpectedGeneration != 0 && LastKilledGeneration == ExpectedGeneration; }
+
+	/** 보상 지급 여부와 무관하게 해당 활성화 세대의 확정 사망을 알리는 네이티브 Delegate입니다. */
+	FOnEnemyDeathConfirmed OnEnemyDeathConfirmed;
 
 	/** 현재 세대에서 중복 또는 재진입 없이 새 공격 ID를 수신할 수 있는지 확인합니다. */
 	bool CanAcceptCombatHit(const FCombatTargetRef& Target, const FGuid& AttackId) const;
@@ -154,6 +162,7 @@ private:
 	float ResolveDamage(float DamageAmount, const FGameplayTag& ElementTag);
 
 	uint32 ActivationGeneration = 0;
+	uint32 LastKilledGeneration = 0;
 	bool bEnemyActive = false;
 	bool bCombatDataReady = false;
 	bool bEnemyDataInitialized = false;

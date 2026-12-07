@@ -11,8 +11,10 @@
 #include "AI/Pet/PetCommandPolicy.h"
 #include "AI/Pet/PetStateTreeTasks.h"
 #include "Component/PetCombatComponent.h"
+#include "Interface/PetInteractable.h"
 #include "PetCompanionAIController.generated.h"
 
+class ABaseEnemyCharacter;
 class APawn;
 class APetCompanionCharacter;
 class UBehaviorTree;
@@ -132,6 +134,17 @@ public:
 	EStateTreeRunStatus UpdateActiveSkillCast(const FPetAIExecutionKey& Key, uint64 Generation);
 	void StopActiveSkillCast(const FPetAIExecutionKey& Key, uint64 Generation);
 
+	/** 직접 상호작용 대상의 예약 재검증, 1회 시작, 보호 구간 및 종료를 수행합니다. */
+	bool StartInteraction(const FPetAIExecutionKey& Key, uint64 Generation);
+	EStateTreeRunStatus UpdateInteraction(const FPetAIExecutionKey& Key, uint64 Generation);
+	void StopInteraction(const FPetAIExecutionKey& Key, uint64 Generation);
+
+	/**
+	 * Downed·제거·UnPossess 시 Pet 측 상호작용 권한과 콜백만 즉시 회수합니다.
+	 * 취소 불가 보호 구간(CommittedInteraction)의 대상 예약은 실제 실행 종료까지 조기 해제하지 않습니다.
+	 */
+	void RevokePetInteractionAuthority();
+
 	/** 펫 중심 Enemy 객체 채널(ECC_GameTraceChannel3) 적격 후보를 결정적 순서로 탐지합니다. */
 	void DetectCombatCandidates(TArray<FCombatTargetRef>& OutCandidates) const;
 
@@ -140,10 +153,13 @@ public:
 	 * @param TargetRef 고정 세대 대상 참조
 	 * @param OutLocation 유효한 공격/접근 위치
 	 * @param bOutAlreadyInAttackPosition 현재 펫 위치에서 즉시 Attacking 진입 가능 여부
+	 * @param bBypassBoundary Follow/Free 직접 공격 등에서 전술 경계 제한을 일시 해제할지 여부
+	 * @param OutCandidatesChecked 선택적 진단 출력: 이번 배치에서 검사한 방사형 후보 수
 	 * @return 실패 사유(성공 시 None)
 	 */
 	EPetAttackPointFailureReason FindNormalAttackPosition(const FCombatTargetRef& TargetRef,
-		FVector& OutLocation, bool& bOutAlreadyInAttackPosition) const;
+		FVector& OutLocation, bool& bOutAlreadyInAttackPosition,
+		bool bBypassBoundary = false, int32* OutCandidatesChecked = nullptr) const;
 
 	/**
 	 * 지정 스킬의 3D CastRangeCm과 LOS를 기준으로 시전 위치를 탐색합니다.
@@ -168,6 +184,10 @@ public:
 	const FPetFailedTargetBackoffTable& GetFailedTargetBackoff() const { return FailedTargetBackoff; }
 	int32 GetLastRoamAttemptsUsed() const { return LastRoamAttemptsUsed; }
 	double GetNextRoamRetryAfter() const { return NextRoamRetryAfter; }
+	int32 GetLastDirectAttackBatchCount() const { return LastDirectAttackBatchCount; }
+	int32 GetTotalDirectAttackBatchCount() const { return TotalDirectAttackBatchesExecuted; }
+	EPetAttackPointFailureReason GetLastDirectAttackFailureReason() const { return LastDirectAttackFailureReason; }
+	uint64 GetActiveInteractionExecutionId() const { return ActiveInteraction.ExecutionId; }
 
 private:
 	struct FActiveSkillCastTracking
@@ -192,6 +212,66 @@ private:
 		}
 	};
 
+	struct FDirectAttackOrderState
+	{
+		uint64 OrderSequence = 0;
+		uint64 LifeGeneration = 0;
+		uint64 ActionGeneration = 0;
+		FCombatTargetRef TargetRef;
+		TWeakObjectPtr<ABaseEnemyCharacter> BoundEnemy;
+		FDelegateHandle DeathConfirmedHandle;
+		bool bGuardConstrained = false;
+		bool bSearchBatchExecuted = false;
+		bool bResolvedPointValid = false;
+		FVector ResolvedAttackLocation = FVector::ZeroVector;
+		bool bTargetDeathConfirmed = false;
+		int32 BatchCountForOrder = 0;
+
+		bool MatchesOrder(uint64 InOrderSequence, uint64 InLifeGeneration, uint64 InActionGeneration) const
+		{
+			return OrderSequence != 0
+				&& OrderSequence == InOrderSequence
+				&& LifeGeneration == InLifeGeneration
+				&& ActionGeneration == InActionGeneration;
+		}
+	};
+
+	struct FActiveInteractionState
+	{
+		FPetAIExecutionKey Key;
+		uint64 PossessGeneration = 0;
+		uint64 OrderSequence = 0;
+		uint64 LifeGeneration = 0;
+		uint64 ActionGeneration = 0;
+		TWeakObjectPtr<AActor> TargetActor;
+		uint64 LifetimeToken = 0;
+		uint64 ReservationId = 0;
+		uint64 ExecutionId = 0;
+		FVector ApproachLocation = FVector::ZeroVector;
+		float InteractionRangeCm = 120.f;
+		bool bReserved = false;
+		bool bStarting = false;
+		bool bStarted = false;
+		bool bCancellable = true;
+		bool bCommittedProtected = false;
+		bool bFinalized = false;
+		bool bLastSucceeded = false;
+		TOptional<FPetInteractionResult> PendingResult;
+
+		bool MatchesOrder(uint64 InOrderSequence, uint64 InLifeGeneration, uint64 InActionGeneration) const
+		{
+			return OrderSequence != 0
+				&& OrderSequence == InOrderSequence
+				&& LifeGeneration == InLifeGeneration
+				&& ActionGeneration == InActionGeneration;
+		}
+
+		void Reset()
+		{
+			*this = FActiveInteractionState();
+		}
+	};
+
 	bool GetReturnAnchor(const APetCompanionCharacter& Pet, FVector& OutAnchor, FVector& OutGoal) const;
 	bool GetTacticCombatBoundary(const APetCompanionCharacter& Pet, FVector& OutAnchor, float& OutEffectiveRadius, float& OutReturnRadius) const;
 	bool IssueMoveToLocation(const FPetAIExecutionKey& Key, uint64 Generation, const FVector& Destination, float AcceptanceRadius);
@@ -206,8 +286,24 @@ private:
 	bool TryBuildAutoSkillKey(APetCompanionCharacter& Pet, const FPetCommandState& State,
 		const FCombatTargetRef& CandidateEnemy, bool bCandidateEnemyValid, FPetAIExecutionKey& InOutKey);
 
+	void BindDirectAttackDeathDelegate(ABaseEnemyCharacter* Enemy);
+	void UnbindDirectAttackDeathDelegate();
+	void ClearDirectAttackOrderState();
+	void HandleDirectAttackEnemyDeathConfirmed(ABaseEnemyCharacter* Enemy, uint32 DeathGeneration);
+	bool EvaluateDirectAttackOrder(APetCompanionCharacter& Pet, const FPetCommandState& State, double Now, FPetAIExecutionKey& InOutKey);
+	bool EvaluateDirectInteractionOrder(APetCompanionCharacter& Pet, const FPetCommandState& State, FPetAIExecutionKey& InOutKey);
+	void CancelActiveInteractionIfSuperseded(const FPetCommandState& State);
+	void HandleInteractionFinished(uint64 ExpectedPossessGen, uint64 ExpectedOrderSeq, uint64 ExpectedLifeGen,
+		uint64 ExpectedActionGen, uint64 ExpectedExecId, uint64 ExpectedToken, const FPetInteractionResult& Result);
+	void FinalizeActiveInteraction(const FPetInteractionResult& Result);
+
 	FPetMoveRequestTracker ActiveMove;
 	FActiveSkillCastTracking ActiveSkillCastTracking;
+	FDirectAttackOrderState DirectAttackState;
+	FActiveInteractionState ActiveInteraction;
+	int32 LastDirectAttackBatchCount = 0;
+	int32 TotalDirectAttackBatchesExecuted = 0;
+	EPetAttackPointFailureReason LastDirectAttackFailureReason = EPetAttackPointFailureReason::None;
 	TWeakObjectPtr<UPetCombatComponent> BoundCombatComp;
 	FDelegateHandle ActiveSkillCastEndedHandle;
 	FDelegateHandle EffectiveActiveSkillChangedHandle;

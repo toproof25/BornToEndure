@@ -186,6 +186,7 @@ void ABaseEnemyCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P05][EndPlay] 종료 상태 정리 대상=%s"), *GetName());
 	StatusEffectComp->ClearAllEffects();
 	StatusEffectComp->OnStatusChanged.RemoveAll(this);
+	OnEnemyDeathConfirmed.Clear();
     Super::EndPlay(EndPlayReason);
 }
 
@@ -195,6 +196,10 @@ void ABaseEnemyCharacter::ActivateActor_Implementation()
 	if (++ActivationGeneration == 0)
 	{
 		++ActivationGeneration;
+	}
+	if (LastKilledGeneration == ActivationGeneration)
+	{
+		LastKilledGeneration = 0;
 	}
 	bEnemyActive = true;
 	bStunned = false;
@@ -568,6 +573,7 @@ void ABaseEnemyCharacter::HandleDeath(bool bGrantPetReward, FCombatHitResult* Ca
 	}
 
 	// 보상 방송 전에 해당 활성화 세대의 처치 확정
+	LastKilledGeneration = DeathGeneration;
 	if (CapturedResult)
 	{
 		CapturedResult->bKilled = true;
@@ -575,6 +581,13 @@ void ABaseEnemyCharacter::HandleDeath(bool bGrantPetReward, FCombatHitResult* Ca
 			*CapturedResult->AttackId.ToString(), *GetName(), DeathGeneration);
 	}
 	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P03][HandleDeath] 사망 확정 적=%s 세대=%u Pet보상=%d"), *GetName(), DeathGeneration, bGrantPetReward);
+
+	// 보상 조건과 무관하게 네이티브 확정 사망 알림 먼저 방송
+	OnEnemyDeathConfirmed.Broadcast(this, DeathGeneration);
+	if (IsActorBeingDestroyed() || ActivationGeneration != DeathGeneration)
+	{
+		return;
+	}
 	if (bGrantPetReward)
 	{
 		OnEnemyKilled.Broadcast(RewardSnapshot);

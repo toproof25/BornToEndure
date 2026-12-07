@@ -24,6 +24,12 @@
 #include "Components/StateTreeAIComponent.h"
 #include "Components/StateTreeAIComponentSchema.h"
 #include "StateTree.h"
+#include <atomic>
+
+namespace
+{
+	std::atomic<uint64> GNextPetInteractionExecutionId{ 0 };
+}
 
 APetCompanionAIController::APetCompanionAIController()
 {
@@ -284,6 +290,8 @@ void APetCompanionAIController::OnUnPossess()
 	const FString PetName = GetNameSafe(Pet);
 
 	// Pawn Context 해제 전에 전투·이동·Brain을 순서대로 정리
+	RevokePetInteractionAuthority();
+	ClearDirectAttackOrderState();
 	UnbindCombatDelegates();
 	ActiveSkillCastTracking.Reset();
 	RevokeAllCombatAuthority();
@@ -309,6 +317,8 @@ void APetCompanionAIController::OnUnPossess()
 void APetCompanionAIController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	// 월드 종료 시 비동기 세대 무효화 및 Brain 정지
+	RevokePetInteractionAuthority();
+	ClearDirectAttackOrderState();
 	UnbindCombatDelegates();
 	ActiveSkillCastTracking.Reset();
 	RevokeAllCombatAuthority();
@@ -325,6 +335,8 @@ void APetCompanionAIController::EndPlay(const EEndPlayReason::Type EndPlayReason
 void APetCompanionAIController::StopForDowned()
 {
 	// 경로 추종 및 활성 Brain 중단
+	RevokePetInteractionAuthority();
+	ClearDirectAttackOrderState();
 	UnbindCombatDelegates();
 	ActiveSkillCastTracking.Reset();
 	RevokeAllCombatAuthority();
@@ -353,6 +365,19 @@ void APetCompanionAIController::NotifyCommandStateChanged()
 	}
 
 	const FPetCommandState& State = Pet->GetCommandState();
+	const bool bInteractionProtected = (ActiveInteraction.bStarted && ActiveInteraction.bCommittedProtected && !ActiveInteraction.bFinalized)
+		|| (State.Active.IsSet() && State.Active->Stage == EPetCommandStage::CommittedInteraction);
+	if (!bInteractionProtected)
+	{
+		CancelActiveInteractionIfSuperseded(State);
+	}
+	if (!State.Active.IsSet()
+		|| State.Active->Command.Kind != EPetCommandKind::Attack
+		|| !DirectAttackState.MatchesOrder(State.Active->Command.OrderSequence, State.LifeGeneration, State.Active->ActionGeneration))
+	{
+		ClearDirectAttackOrderState();
+	}
+
 	const bool bActiveSkillOrder = State.Active.IsSet()
 		&& (State.Active->Command.Kind == EPetCommandKind::EnemySkill
 			|| State.Active->Command.Kind == EPetCommandKind::SupportSkill);
@@ -367,10 +392,20 @@ void APetCompanionAIController::NotifyCommandStateChanged()
 		SuspendedAutonomousCombatTarget = FCombatTargetRef();
 	}
 
-	if (State.bStop || State.Active.IsSet())
+	const bool bSameActiveDirectAttack = State.Active.IsSet()
+		&& State.Active->Command.Kind == EPetCommandKind::Attack
+		&& ActiveExecutionKey.Action == EPetAIAction::Attacking
+		&& ActiveExecutionKey.OrderSequence == State.Active->Command.OrderSequence
+		&& ActiveExecutionKey.ActionGeneration == State.Active->ActionGeneration;
+	if ((State.bStop || State.Active.IsSet()) && !bSameActiveDirectAttack)
 	{
 		RevokeAllCombatAuthority();
 		RetainedCombatTarget = FCombatTargetRef();
+	}
+
+	if (bInteractionProtected)
+	{
+		return;
 	}
 
 	if (bReturnEnabled)
@@ -504,6 +539,8 @@ bool APetCompanionAIController::EnsureStateTreeComponent()
 
 void APetCompanionAIController::StopActiveBrain(const FString& Reason)
 {
+	RevokePetInteractionAuthority();
+	ClearDirectAttackOrderState();
 	UnbindCombatDelegates();
 	ActiveSkillCastTracking.Reset();
 	RevokeAllCombatAuthority();
@@ -525,6 +562,8 @@ void APetCompanionAIController::StopActiveBrain(const FString& Reason)
 
 void APetCompanionAIController::ResetAutonomousRuntimeState()
 {
+	ClearDirectAttackOrderState();
+	ActiveInteraction.Reset();
 	RetainedCombatTarget = FCombatTargetRef();
 	SuspendedAutonomousCombatTarget = FCombatTargetRef();
 	ActiveSkillCastTracking.Reset();
@@ -535,6 +574,9 @@ void APetCompanionAIController::ResetAutonomousRuntimeState()
 	NextRoamRetryAfter = 0.0;
 	ActiveAttackAuthorityToken = 0;
 	LastRoamAttemptsUsed = 0;
+	LastDirectAttackBatchCount = 0;
+	TotalDirectAttackBatchesExecuted = 0;
+	LastDirectAttackFailureReason = EPetAttackPointFailureReason::None;
 	bHasStaggeredDetection = false;
 }
 
@@ -815,10 +857,15 @@ void APetCompanionAIController::DetectCombatCandidates(TArray<FCombatTargetRef>&
 }
 
 EPetAttackPointFailureReason APetCompanionAIController::FindNormalAttackPosition(
-	const FCombatTargetRef& TargetRef, FVector& OutLocation, bool& bOutAlreadyInAttackPosition) const
+	const FCombatTargetRef& TargetRef, FVector& OutLocation, bool& bOutAlreadyInAttackPosition,
+	bool bBypassBoundary, int32* OutCandidatesChecked) const
 {
 	OutLocation = FVector::ZeroVector;
 	bOutAlreadyInAttackPosition = false;
+	if (OutCandidatesChecked)
+	{
+		*OutCandidatesChecked = 0;
+	}
 
 	const UWorld* World = GetWorld();
 	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
@@ -850,23 +897,15 @@ EPetAttackPointFailureReason APetCompanionAIController::FindNormalAttackPosition
 		? Pet->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()
 		: 60.f;
 
-	// Guard/Follow 전술의 자율 공격 경계 확인 및 조기 ProvenOutside 배제
+	// Guard/Follow 전술 경계 확인 및 기하학적 불가(ProvenOutside) 배제
 	FVector BoundaryAnchor = FVector::ZeroVector;
 	float EffectiveBoundaryRadius = 0.f;
 	float ReturnBoundaryRadius = 0.f;
-	const bool bHasBoundary = GetTacticCombatBoundary(*Pet, BoundaryAnchor, EffectiveBoundaryRadius, ReturnBoundaryRadius);
-	const bool bPetInsideBoundary = !bHasBoundary
-		|| FVector::Dist2D(PetLocation, BoundaryAnchor) <= ReturnBoundaryRadius;
-	if (bHasBoundary)
+	const bool bHasBoundary = !bBypassBoundary
+		&& GetTacticCombatBoundary(*Pet, BoundaryAnchor, EffectiveBoundaryRadius, ReturnBoundaryRadius);
+	if (bHasBoundary && FVector::Dist2D(EnemyLocation, BoundaryAnchor) > ReturnBoundaryRadius + AttackRange)
 	{
-		if (FVector::Dist2D(EnemyLocation, BoundaryAnchor) > EffectiveBoundaryRadius + AttackRange)
-		{
-			return EPetAttackPointFailureReason::ProvenOutside;
-		}
-		if (!EvaluatePetGuardBoundary(EPetAIApproachPurpose::NormalAttack, bPetInsideBoundary, true))
-		{
-			return EPetAttackPointFailureReason::ProvenOutside;
-		}
+		return EPetAttackPointFailureReason::ProvenOutside;
 	}
 
 	// 현재 위치에서 즉시 Attacking 진입 가능 여부 먼저 검사
@@ -897,13 +936,18 @@ EPetAttackPointFailureReason APetCompanionAIController::FindNormalAttackPosition
 		return EPetAttackPointFailureReason::NavUnavailable;
 	}
 
-	// 적 주변 안전 사거리 반경에서 최대 MaxCandidates개 방사형 후보 검사
+	// 경계 제한 시 Guard 교집합 호(Enemy→Anchor)를 중심으로 최대 MaxCandidates개 방사형 후보 검사
 	const float SampleRadius = FMath::Clamp(AttackRange * 0.85f, 60.f, FMath::Max(60.f, AttackRange - 20.f));
-	FVector BaseDir = (PetLocation - EnemyLocation);
+	FVector BaseDir = bHasBoundary ? (BoundaryAnchor - EnemyLocation) : (PetLocation - EnemyLocation);
 	BaseDir.Z = 0.f;
 	if (!BaseDir.Normalize())
 	{
-		BaseDir = FVector::ForwardVector;
+		BaseDir = (PetLocation - EnemyLocation);
+		BaseDir.Z = 0.f;
+		if (!BaseDir.Normalize())
+		{
+			BaseDir = FVector::ForwardVector;
+		}
 	}
 
 	const float AngleStepDeg = 360.f / static_cast<float>(FMath::Max(1, MaxCandidates));
@@ -913,6 +957,10 @@ EPetAttackPointFailureReason APetCompanionAIController::FindNormalAttackPosition
 
 	for (int32 Index = 0; Index < MaxCandidates; ++Index)
 	{
+		if (OutCandidatesChecked)
+		{
+			++(*OutCandidatesChecked);
+		}
 		const int32 Step = (Index + 1) / 2;
 		const float Sign = (Index % 2 == 0) ? 1.f : -1.f;
 		const float AngleDeg = (Index == 0) ? 0.f : (Sign * AngleStepDeg * static_cast<float>(Step));
@@ -1131,12 +1179,20 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 	const FPetCommandState& State = Pet->GetCommandState();
 	UPetCombatComponent* Combat = Pet->GetCombatComponent();
 
-	// 보호 구간 시전 중에는 일반 명령·자율 재평가로 중단하지 않음
+	// 보호 구간(시전·취소 불가 상호작용) 중에는 일반 명령·자율 재평가로 중단하지 않음
 	const bool bCastingProtected = (ActiveSkillCastTracking.bCastActive && !ActiveSkillCastTracking.bFinalized)
 		|| (State.Active.IsSet() && State.Active->Stage == EPetCommandStage::Casting);
-	if (bCastingProtected)
+	const bool bInteractionProtected = (ActiveInteraction.bStarted && ActiveInteraction.bCommittedProtected && !ActiveInteraction.bFinalized)
+		|| (State.Active.IsSet() && State.Active->Stage == EPetCommandStage::CommittedInteraction);
+	if (bCastingProtected || bInteractionProtected)
 	{
 		return;
+	}
+
+	CancelActiveInteractionIfSuperseded(State);
+	if (!State.Active.IsSet() || State.Active->Command.Kind != EPetCommandKind::Attack)
+	{
+		ClearDirectAttackOrderState();
 	}
 
 	FPetAIExecutionKey Key = BuildDesiredExecutionKeyFromCharacter(*Pet);
@@ -1288,6 +1344,42 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 					Key.DestinationRevision = DestinationRevision;
 				}
 			}
+		}
+
+		if (Kind == EPetCommandKind::Attack)
+		{
+			if (!EvaluateDirectAttackOrder(*Pet, State, Now, Key))
+			{
+				return;
+			}
+			if (Key != DesiredExecutionKey)
+			{
+				if (Key.Action != EPetAIAction::Attacking)
+				{
+					RevokeAllCombatAuthority();
+				}
+				CancelActiveMove();
+				SetDesiredExecutionKey(Key, PossessGeneration);
+			}
+			return;
+		}
+
+		if (Kind == EPetCommandKind::Interact)
+		{
+			if (!EvaluateDirectInteractionOrder(*Pet, State, Key))
+			{
+				return;
+			}
+			if (ActiveAttackAuthorityToken != 0)
+			{
+				RevokeAllCombatAuthority();
+			}
+			if (Key != DesiredExecutionKey)
+			{
+				CancelActiveMove();
+				SetDesiredExecutionKey(Key, PossessGeneration);
+			}
+			return;
 		}
 
 		if (Key != DesiredExecutionKey || ActiveAttackAuthorityToken != 0)
@@ -1703,7 +1795,13 @@ bool APetCompanionAIController::StartApproach(const FPetAIExecutionKey& Key, uin
 		return true;
 	}
 
-	return IssueMoveToLocation(Key, Generation, Projected, 35.f);
+	float AcceptanceRadius = 35.f;
+	if (Key.ApproachPurpose == EPetAIApproachPurpose::Interaction)
+	{
+		AcceptanceRadius = FMath::Clamp(ActiveInteraction.InteractionRangeCm * 0.45f, 25.f, 55.f);
+	}
+
+	return IssueMoveToLocation(Key, Generation, Projected, AcceptanceRadius);
 }
 
 EStateTreeRunStatus APetCompanionAIController::UpdateApproach(const FPetAIExecutionKey& Key, uint64 Generation)
@@ -1747,6 +1845,99 @@ EStateTreeRunStatus APetCompanionAIController::UpdateApproach(const FPetAIExecut
 					Pet->FinishActiveSkillCommand(
 						Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration,
 						EPetCommandSignal::Failure, FailReason);
+					return EStateTreeRunStatus::Failed;
+				}
+			}
+		}
+
+		EvaluateAutonomousBehavior();
+		return bMoveSucceeded ? EStateTreeRunStatus::Succeeded : EStateTreeRunStatus::Failed;
+	}
+
+	if (Key.ApproachPurpose == EPetAIApproachPurpose::NormalAttack && Key.OrderSequence != 0)
+	{
+		// 직접 공격 접근 이동 완료/실패 후 현재 위치의 최소 사격 가능성 검증
+		if (!bMoveSucceeded)
+		{
+			APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+			if (Pet && Pet->GetCommandState().Active.IsSet()
+				&& Pet->GetCommandState().Active->Command.Kind == EPetCommandKind::Attack
+				&& Pet->GetCommandState().Active->Command.OrderSequence == Key.OrderSequence
+				&& Pet->GetCommandState().Active->ActionGeneration == Key.ActionGeneration)
+			{
+				const FPetCommandState& State = Pet->GetCommandState();
+				const FCombatTargetRef& TargetRef = State.Active->Command.Enemy;
+				const AActor* Enemy = TargetRef.Actor.Get();
+				const float AttackRange = Pet->GetAttackRange();
+				const bool bBypassBoundary = (State.Tactic != EPetTactic::Guard);
+				FVector BoundaryAnchor = Pet->GetActorLocation();
+				float EffRad = 0.f;
+				float RetRad = 0.f;
+				const bool bHasBoundary = !bBypassBoundary && GetTacticCombatBoundary(*Pet, BoundaryAnchor, EffRad, RetRad);
+				const bool bInsideBoundary = !bHasBoundary || FVector::Dist2D(Pet->GetActorLocation(), BoundaryAnchor) <= RetRad;
+				const bool bCanFireNow = Enemy
+					&& UPetCombatComponent::EvaluateCombatTargetEligibility(TargetRef, GetWorld()) == EPetTargetEligibility::Eligible
+					&& bInsideBoundary
+					&& FVector::Dist2D(Pet->GetActorLocation(), Enemy->GetActorLocation()) <= AttackRange
+					&& HasLineOfSightToEnemy(Pet->GetActorLocation(), *Enemy);
+				if (!bCanFireNow)
+				{
+					const UWorld* World = GetWorld();
+					const UPetBaseDataAsset* Data = Pet->GetPetBaseData();
+					const float RetrySec = (Data && Data->CombatSettings.IsValid()) ? Data->CombatSettings.FailedTargetRetrySeconds : 1.5f;
+					if (Enemy)
+					{
+						FailedTargetBackoff.RecordFailure(
+							TargetRef, EPetAttackPointFailureReason::Unreachable,
+							World ? World->GetTimeSeconds() : 0.0, RetrySec,
+							BoundaryAnchor, AttackRange, Enemy->GetActorLocation());
+					}
+					LastDirectAttackFailureReason = EPetAttackPointFailureReason::Unreachable;
+					ClearDirectAttackOrderState();
+					Pet->FinishDirectCommand(
+						Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration,
+						EPetCommandKind::Attack, EPetCommandSignal::Failure, EPetCommandReason::PathFailed);
+					return EStateTreeRunStatus::Failed;
+				}
+			}
+		}
+
+		EvaluateAutonomousBehavior();
+		return bMoveSucceeded ? EStateTreeRunStatus::Succeeded : EStateTreeRunStatus::Failed;
+	}
+
+	if (Key.ApproachPurpose == EPetAIApproachPurpose::Interaction && Key.OrderSequence != 0)
+	{
+		// 직접 상호작용 접근 이동 실패 시 도착 범위·예약 재확인 후 미달이면 예약 해제 및 PathFailed 종결
+		if (!bMoveSucceeded)
+		{
+			APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+			if (Pet && ActiveInteraction.MatchesOrder(Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration))
+			{
+				AActor* TargetActor = ActiveInteraction.TargetActor.Get();
+				IPetInteractable* Interactable = Cast<IPetInteractable>(TargetActor);
+				FPetInteractionQuery Query;
+				const bool bValidTarget = IsValid(TargetActor) && !TargetActor->IsActorBeingDestroyed()
+					&& Interactable && Interactable->QueryPetInteraction(Pet, Query)
+					&& Query.bEligible && Query.LifetimeToken == ActiveInteraction.LifetimeToken
+					&& Interactable->HasValidPetReservation(Pet, ActiveInteraction.ReservationId, ActiveInteraction.LifetimeToken);
+				FPetArrivalCheckInput ArrivalInput;
+				ArrivalInput.Distance3DCm = bValidTarget ? FVector::Dist(Pet->GetActorLocation(), Query.ApproachLocation) : MAX_flt;
+				ArrivalInput.InteractionRangeCm = bValidTarget ? FMath::Max(0.f, Query.InteractionRangeCm) : 0.f;
+				ArrivalInput.bInteractionEligible = bValidTarget;
+				if (!bValidTarget || !EvaluatePetApproachArrival(EPetAIApproachPurpose::Interaction, ArrivalInput))
+				{
+					const uint64 ResId = ActiveInteraction.ReservationId;
+					const bool bWasReserved = ActiveInteraction.bReserved;
+					ActiveInteraction.Reset();
+					if (bWasReserved && Interactable)
+					{
+						Interactable->ReleasePetReservation(Pet, ResId);
+					}
+					Pet->FinishDirectCommand(
+						Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration,
+						EPetCommandKind::Interact, EPetCommandSignal::Failure,
+						bValidTarget ? EPetCommandReason::PathFailed : EPetCommandReason::TargetLost);
 					return EStateTreeRunStatus::Failed;
 				}
 			}
@@ -1804,24 +1995,76 @@ bool APetCompanionAIController::StartNormalAttack(
 
 	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
 	UPetCombatComponent* Combat = Pet ? Pet->GetCombatComponent() : nullptr;
-	if (!Pet || !Combat || !RetainedCombatTarget.IsCurrent()
-		|| RetainedCombatTarget.Actor != Key.TargetActor
-		|| RetainedCombatTarget.ActivationGeneration != Key.TargetGeneration)
+	if (!Pet || !Combat)
 	{
 		return false;
 	}
 
-	// 사거리·LOS·경계를 최종 확인한 뒤 단일 발사 권한 토큰 부여
-	FVector DummyLocation;
-	bool bAlreadyInPosition = false;
-	if (FindNormalAttackPosition(RetainedCombatTarget, DummyLocation, bAlreadyInPosition) != EPetAttackPointFailureReason::None
-		|| !bAlreadyInPosition)
+	FCombatTargetRef ActiveTargetRef;
+	if (Key.OrderSequence != 0)
 	{
-		return false;
+		// 직접 Attack 명령: 추가 탐색 배치 없이 현재 위치의 사거리·LOS·Guard 경계만 검증
+		const FPetCommandState& State = Pet->GetCommandState();
+		if (!State.Active.IsSet()
+			|| State.Active->Command.Kind != EPetCommandKind::Attack
+			|| State.Active->Command.OrderSequence != Key.OrderSequence
+			|| State.Active->ActionGeneration != Key.ActionGeneration)
+		{
+			return false;
+		}
+		ActiveTargetRef = State.Active->Command.Enemy;
+		if (!ActiveTargetRef.IsCurrent()
+			|| ActiveTargetRef.Actor != Key.TargetActor
+			|| ActiveTargetRef.ActivationGeneration != Key.TargetGeneration
+			|| UPetCombatComponent::EvaluateCombatTargetEligibility(ActiveTargetRef, GetWorld()) != EPetTargetEligibility::Eligible)
+		{
+			return false;
+		}
+
+		const AActor* Enemy = ActiveTargetRef.Actor.Get();
+		const float AttackRange = Pet->GetAttackRange();
+		const bool bBypassBoundary = (State.Tactic != EPetTactic::Guard);
+		FVector BoundaryAnchor = FVector::ZeroVector;
+		float EffRad = 0.f;
+		float RetRad = 0.f;
+		const bool bHasBoundary = !bBypassBoundary && GetTacticCombatBoundary(*Pet, BoundaryAnchor, EffRad, RetRad);
+		const bool bInsideBoundary = !bHasBoundary || FVector::Dist2D(Pet->GetActorLocation(), BoundaryAnchor) <= RetRad;
+		FPetArrivalCheckInput CurrentArrival;
+		CurrentArrival.DistanceXYCm = FVector::Dist2D(Pet->GetActorLocation(), Enemy->GetActorLocation());
+		CurrentArrival.AttackRangeCm = AttackRange;
+		CurrentArrival.bWithinGuardBoundary = bInsideBoundary;
+		CurrentArrival.bHasLineOfSight = (CurrentArrival.DistanceXYCm <= AttackRange && bInsideBoundary)
+			? HasLineOfSightToEnemy(Pet->GetActorLocation(), *Enemy)
+			: false;
+		if (!EvaluatePetApproachArrival(EPetAIApproachPurpose::NormalAttack, CurrentArrival))
+		{
+			EvaluateAutonomousBehavior();
+			return false;
+		}
+	}
+	else
+	{
+		if (!RetainedCombatTarget.IsCurrent()
+			|| RetainedCombatTarget.Actor != Key.TargetActor
+			|| RetainedCombatTarget.ActivationGeneration != Key.TargetGeneration)
+		{
+			return false;
+		}
+		ActiveTargetRef = RetainedCombatTarget;
+
+		// 사거리·LOS·경계를 최종 확인한 뒤 단일 발사 권한 토큰 부여
+		FVector DummyLocation;
+		bool bAlreadyInPosition = false;
+		if (FindNormalAttackPosition(ActiveTargetRef, DummyLocation, bAlreadyInPosition) != EPetAttackPointFailureReason::None
+			|| !bAlreadyInPosition)
+		{
+			EvaluateAutonomousBehavior();
+			return false;
+		}
 	}
 
 	const uint64 Token = ++NextNormalAttackAuthorityToken;
-	if (!Combat->GrantNormalAttackAuthority(RetainedCombatTarget, Token))
+	if (!Combat->GrantNormalAttackAuthority(ActiveTargetRef, Token))
 	{
 		return false;
 	}
@@ -1841,7 +2084,45 @@ EStateTreeRunStatus APetCompanionAIController::UpdateNormalAttack(
 
 	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
 	UPetCombatComponent* Combat = Pet ? Pet->GetCombatComponent() : nullptr;
-	if (!Pet || !Combat || !Combat->HasNormalAttackAuthority()
+	if (!Pet || !Combat)
+	{
+		return EStateTreeRunStatus::Failed;
+	}
+
+	if (Key.OrderSequence != 0)
+	{
+		const FPetCommandState& State = Pet->GetCommandState();
+		const bool bOrderStillActive = State.Active.IsSet()
+			&& State.Active->Command.Kind == EPetCommandKind::Attack
+			&& State.Active->Command.OrderSequence == Key.OrderSequence
+			&& State.Active->ActionGeneration == Key.ActionGeneration;
+		if (!bOrderStillActive)
+		{
+			StopNormalAttack(Key, Generation, AuthorityToken);
+			return EStateTreeRunStatus::Succeeded;
+		}
+
+		const FCombatTargetRef& TargetRef = State.Active->Command.Enemy;
+		const ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(TargetRef.Actor.Get());
+		const bool bConfirmedDead = DirectAttackState.bTargetDeathConfirmed
+			|| (Enemy && Enemy->WasGenerationKilled(TargetRef.ActivationGeneration));
+		if (bConfirmedDead || !Combat->HasNormalAttackAuthority()
+			|| !TargetRef.IsCurrent() || !Combat->IsValidAttackTargetRef(TargetRef))
+		{
+			StopNormalAttack(Key, Generation, AuthorityToken);
+			EvaluateAutonomousBehavior();
+			return bConfirmedDead ? EStateTreeRunStatus::Succeeded : EStateTreeRunStatus::Failed;
+		}
+
+		EvaluateAutonomousBehavior();
+		if (DesiredExecutionKey != Key)
+		{
+			return EStateTreeRunStatus::Succeeded;
+		}
+		return EStateTreeRunStatus::Running;
+	}
+
+	if (!Combat->HasNormalAttackAuthority()
 		|| !RetainedCombatTarget.IsCurrent()
 		|| !Combat->IsValidAttackTargetRef(RetainedCombatTarget))
 	{
@@ -2406,4 +2687,792 @@ void APetCompanionAIController::CancelActiveMove()
 			PathFollowing->AbortMove(*this, FPathFollowingResultFlags::OwnerFinished, RequestId);
 		}
 	}
+}
+
+void APetCompanionAIController::BindDirectAttackDeathDelegate(ABaseEnemyCharacter* Enemy)
+{
+	if (DirectAttackState.BoundEnemy.Get() == Enemy && DirectAttackState.DeathConfirmedHandle.IsValid())
+	{
+		return;
+	}
+
+	UnbindDirectAttackDeathDelegate();
+	if (IsValid(Enemy))
+	{
+		DirectAttackState.BoundEnemy = Enemy;
+		DirectAttackState.DeathConfirmedHandle = Enemy->OnEnemyDeathConfirmed.AddUObject(
+			this, &APetCompanionAIController::HandleDirectAttackEnemyDeathConfirmed);
+	}
+}
+
+void APetCompanionAIController::UnbindDirectAttackDeathDelegate()
+{
+	if (ABaseEnemyCharacter* Enemy = DirectAttackState.BoundEnemy.Get())
+	{
+		if (DirectAttackState.DeathConfirmedHandle.IsValid())
+		{
+			Enemy->OnEnemyDeathConfirmed.Remove(DirectAttackState.DeathConfirmedHandle);
+		}
+	}
+	DirectAttackState.DeathConfirmedHandle.Reset();
+	DirectAttackState.BoundEnemy.Reset();
+}
+
+void APetCompanionAIController::ClearDirectAttackOrderState()
+{
+	UnbindDirectAttackDeathDelegate();
+	DirectAttackState = FDirectAttackOrderState();
+}
+
+void APetCompanionAIController::HandleDirectAttackEnemyDeathConfirmed(ABaseEnemyCharacter* Enemy, uint32 DeathGeneration)
+{
+	if (DirectAttackState.OrderSequence == 0
+		|| DirectAttackState.TargetRef.Actor.Get() != Enemy
+		|| DirectAttackState.TargetRef.ActivationGeneration != DeathGeneration)
+	{
+		return;
+	}
+
+	// 보상 지급 여부와 무관하게 확정 사망을 즉시 Completed로 수렴
+	DirectAttackState.bTargetDeathConfirmed = true;
+	const uint64 OrderSeq = DirectAttackState.OrderSequence;
+	const uint64 LifeGen = DirectAttackState.LifeGeneration;
+	const uint64 ActionGen = DirectAttackState.ActionGeneration;
+
+	RevokeAllCombatAuthority();
+	CancelActiveMove();
+	ClearDirectAttackOrderState();
+
+	if (APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn()); IsValid(Pet) && Pet->IsPetAlive())
+	{
+		UE_LOG(LogTemp, Display, TEXT("[APetCompanionAIController] [P07][DirectAttack] 확정 처치 완료 Pet=%s Order=%llu 대상=%s 세대=%u"),
+			*Pet->GetName(), OrderSeq, *GetNameSafe(Enemy), DeathGeneration);
+		Pet->FinishDirectCommand(
+			OrderSeq, LifeGen, ActionGen,
+			EPetCommandKind::Attack, EPetCommandSignal::Success, EPetCommandReason::None);
+	}
+}
+
+bool APetCompanionAIController::EvaluateDirectAttackOrder(
+	APetCompanionCharacter& Pet, const FPetCommandState& State, double Now, FPetAIExecutionKey& InOutKey)
+{
+	const FPetCommandExecution& ActiveOrder = State.Active.GetValue();
+	const uint64 OrderSeq = ActiveOrder.Command.OrderSequence;
+	const uint64 LifeGen = State.LifeGeneration;
+	const uint64 ActionGen = ActiveOrder.ActionGeneration;
+	const FCombatTargetRef& TargetRef = ActiveOrder.Command.Enemy;
+	const UWorld* World = GetWorld();
+
+	// 신규 직접 공격 또는 스킬 종료 후 재개(D08) 실행 초기화
+	if (!DirectAttackState.MatchesOrder(OrderSeq, LifeGen, ActionGen))
+	{
+		ClearDirectAttackOrderState();
+		DirectAttackState.OrderSequence = OrderSeq;
+		DirectAttackState.LifeGeneration = LifeGen;
+		DirectAttackState.ActionGeneration = ActionGen;
+		DirectAttackState.TargetRef = TargetRef;
+		DirectAttackState.bGuardConstrained = (State.Tactic == EPetTactic::Guard);
+		if (ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(TargetRef.Actor.Get()))
+		{
+			BindDirectAttackDeathDelegate(Enemy);
+		}
+	}
+
+	// 확정 사망 여부를 일반 대상 상실보다 우선 판정
+	const ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(TargetRef.Actor.Get());
+	if (DirectAttackState.bTargetDeathConfirmed
+		|| (Enemy && Enemy->WasGenerationKilled(TargetRef.ActivationGeneration)))
+	{
+		RevokeAllCombatAuthority();
+		CancelActiveMove();
+		ClearDirectAttackOrderState();
+		Pet.FinishDirectCommand(
+			OrderSeq, LifeGen, ActionGen,
+			EPetCommandKind::Attack, EPetCommandSignal::Success, EPetCommandReason::None);
+		return false;
+	}
+
+	// 대상 적격성 및 세대 검증
+	if (UPetCombatComponent::EvaluateCombatTargetEligibility(TargetRef, World) != EPetTargetEligibility::Eligible || !Enemy)
+	{
+		RevokeAllCombatAuthority();
+		CancelActiveMove();
+		ClearDirectAttackOrderState();
+		Pet.FinishDirectCommand(
+			OrderSeq, LifeGen, ActionGen,
+			EPetCommandKind::Attack, EPetCommandSignal::Failure, EPetCommandReason::TargetLost);
+		return false;
+	}
+
+	const bool bBypassBoundary = (State.Tactic != EPetTactic::Guard);
+	const float AttackRange = Pet.GetAttackRange();
+	const FVector PetLocation = Pet.GetActorLocation();
+	const FVector EnemyLocation = Enemy->GetActorLocation();
+	const float CapsuleHalfHeight = Pet.GetCapsuleComponent()
+		? Pet.GetCapsuleComponent()->GetScaledCapsuleHalfHeight()
+		: 60.f;
+
+	FVector BoundaryAnchor = PetLocation;
+	float EffectiveBoundaryRadius = 0.f;
+	float ReturnBoundaryRadius = 0.f;
+	const bool bHasBoundary = GetTacticCombatBoundary(Pet, BoundaryAnchor, EffectiveBoundaryRadius, ReturnBoundaryRadius);
+	const bool bHasGuardBoundary = !bBypassBoundary && bHasBoundary;
+
+	const UPetBaseDataAsset* Data = Pet.GetPetBaseData();
+	const float FailedRetrySeconds = (Data && Data->CombatSettings.IsValid())
+		? Data->CombatSettings.FailedTargetRetrySeconds
+		: 1.5f;
+
+	FVector SelectedLocation = FVector::ZeroVector;
+	bool bAlreadyInAttackPos = false;
+
+	// Guard 직접 공격은 주문당 1배치만 허용하고 이후에는 최소 유효성 검사만 수행
+	if (!bBypassBoundary && DirectAttackState.bSearchBatchExecuted)
+	{
+		const float CurrentDistXY = FVector::Dist2D(PetLocation, EnemyLocation);
+		const bool bCurrentWithinGuard = !bHasGuardBoundary
+			|| FVector::Dist2D(PetLocation, BoundaryAnchor) <= ReturnBoundaryRadius;
+		FPetArrivalCheckInput CurrentArrival;
+		CurrentArrival.DistanceXYCm = CurrentDistXY;
+		CurrentArrival.AttackRangeCm = AttackRange;
+		CurrentArrival.bWithinGuardBoundary = bCurrentWithinGuard;
+		CurrentArrival.bHasLineOfSight = (CurrentDistXY <= AttackRange && bCurrentWithinGuard)
+			? HasLineOfSightToEnemy(PetLocation, *Enemy)
+			: false;
+
+		if (EvaluatePetApproachArrival(EPetAIApproachPurpose::NormalAttack, CurrentArrival))
+		{
+			SelectedLocation = PetLocation;
+			bAlreadyInAttackPos = true;
+		}
+		else if (DirectAttackState.bResolvedPointValid)
+		{
+			const FVector& Resolved = DirectAttackState.ResolvedAttackLocation;
+			const bool bPointWithinRange = FVector::Dist2D(Resolved, EnemyLocation) <= AttackRange;
+			const bool bPointWithinGuard = !bHasGuardBoundary
+				|| FVector::Dist2D(Resolved, BoundaryAnchor) <= ReturnBoundaryRadius;
+			const bool bPointHasLOS = bPointWithinRange && bPointWithinGuard
+				&& HasLineOfSightToEnemy(Resolved + FVector(0.f, 0.f, CapsuleHalfHeight), *Enemy);
+			if (bPointHasLOS)
+			{
+				SelectedLocation = Resolved;
+				bAlreadyInAttackPos = false;
+			}
+			else
+			{
+				const EPetAttackPointFailureReason Reason = (!bPointWithinRange || !bPointWithinGuard)
+					? EPetAttackPointFailureReason::Unreachable
+					: EPetAttackPointFailureReason::NoLineOfSight;
+				FailedTargetBackoff.RecordFailure(
+					TargetRef, Reason, Now, FailedRetrySeconds,
+					BoundaryAnchor, AttackRange, EnemyLocation);
+				LastDirectAttackFailureReason = Reason;
+				LastDirectAttackBatchCount = DirectAttackState.BatchCountForOrder;
+				UE_LOG(LogTemp, Display, TEXT("[APetCompanionAIController] [P07][GuardDirectAttack] 최소 재검증 무효화 Order=%llu 세대=%u 배치=%d 사유=%d"),
+					OrderSeq, TargetRef.ActivationGeneration, DirectAttackState.BatchCountForOrder, static_cast<int32>(Reason));
+				RevokeAllCombatAuthority();
+				CancelActiveMove();
+				ClearDirectAttackOrderState();
+				Pet.FinishDirectCommand(
+					OrderSeq, LifeGen, ActionGen,
+					EPetCommandKind::Attack, EPetCommandSignal::Failure, EPetCommandReason::PathFailed);
+				return false;
+			}
+		}
+		else
+		{
+			const EPetAttackPointFailureReason Reason = (CurrentDistXY <= AttackRange && bCurrentWithinGuard)
+				? EPetAttackPointFailureReason::NoLineOfSight
+				: EPetAttackPointFailureReason::Unreachable;
+			FailedTargetBackoff.RecordFailure(
+				TargetRef, Reason, Now, FailedRetrySeconds,
+				BoundaryAnchor, AttackRange, EnemyLocation);
+			LastDirectAttackFailureReason = Reason;
+			LastDirectAttackBatchCount = DirectAttackState.BatchCountForOrder;
+			UE_LOG(LogTemp, Display, TEXT("[APetCompanionAIController] [P07][GuardDirectAttack] 사격 위치 이탈 종료 Order=%llu 세대=%u 배치=%d 사유=%d"),
+				OrderSeq, TargetRef.ActivationGeneration, DirectAttackState.BatchCountForOrder, static_cast<int32>(Reason));
+			RevokeAllCombatAuthority();
+			CancelActiveMove();
+			ClearDirectAttackOrderState();
+			Pet.FinishDirectCommand(
+				OrderSeq, LifeGen, ActionGen,
+				EPetCommandKind::Attack, EPetCommandSignal::Failure, EPetCommandReason::PathFailed);
+			return false;
+		}
+	}
+	else
+	{
+		// Guard 최초 1배치 또는 Follow/Free 경계 예외 탐색
+		int32 CandidatesChecked = 0;
+		const EPetAttackPointFailureReason PosReason = FindNormalAttackPosition(
+			TargetRef, SelectedLocation, bAlreadyInAttackPos, bBypassBoundary, &CandidatesChecked);
+		if (!bBypassBoundary)
+		{
+			DirectAttackState.bSearchBatchExecuted = true;
+			++DirectAttackState.BatchCountForOrder;
+			++TotalDirectAttackBatchesExecuted;
+			LastDirectAttackBatchCount = DirectAttackState.BatchCountForOrder;
+		}
+		if (PosReason != EPetAttackPointFailureReason::None)
+		{
+			LastDirectAttackFailureReason = PosReason;
+			if (!bBypassBoundary || PosReason != EPetAttackPointFailureReason::TargetLost)
+			{
+				FailedTargetBackoff.RecordFailure(
+					TargetRef, PosReason, Now, FailedRetrySeconds,
+					BoundaryAnchor, AttackRange, EnemyLocation);
+			}
+			UE_LOG(LogTemp, Display, TEXT("[APetCompanionAIController] [P07][DirectAttack] 위치 탐색 실패 Order=%llu Guard=%d 세대=%u 배치=%d 누적배치=%d 후보=%d 사유=%d"),
+				OrderSeq, bBypassBoundary ? 0 : 1, TargetRef.ActivationGeneration,
+				DirectAttackState.BatchCountForOrder, TotalDirectAttackBatchesExecuted,
+				CandidatesChecked, static_cast<int32>(PosReason));
+			const EPetCommandReason FailReason = (PosReason == EPetAttackPointFailureReason::TargetLost)
+				? EPetCommandReason::TargetLost
+				: EPetCommandReason::PathFailed;
+			RevokeAllCombatAuthority();
+			CancelActiveMove();
+			ClearDirectAttackOrderState();
+			Pet.FinishDirectCommand(
+				OrderSeq, LifeGen, ActionGen,
+				EPetCommandKind::Attack, EPetCommandSignal::Failure, FailReason);
+			return false;
+		}
+
+		LastDirectAttackFailureReason = EPetAttackPointFailureReason::None;
+		DirectAttackState.bResolvedPointValid = !bAlreadyInAttackPos;
+		DirectAttackState.ResolvedAttackLocation = SelectedLocation;
+	}
+
+	InOutKey.TargetActor = TargetRef.Actor;
+	InOutKey.TargetGeneration = TargetRef.ActivationGeneration;
+	if (bAlreadyInAttackPos)
+	{
+		Pet.EnterDirectCommandStage(OrderSeq, LifeGen, ActionGen, EPetCommandStage::Attack);
+		InOutKey.Action = EPetAIAction::Attacking;
+		InOutKey.ApproachPurpose = EPetAIApproachPurpose::None;
+	}
+	else
+	{
+		InOutKey.Action = EPetAIAction::Approaching;
+		InOutKey.ApproachPurpose = EPetAIApproachPurpose::NormalAttack;
+		const bool bSameApproachTarget = DesiredExecutionKey.Action == EPetAIAction::Approaching
+			&& DesiredExecutionKey.ApproachPurpose == EPetAIApproachPurpose::NormalAttack
+			&& DesiredExecutionKey.OrderSequence == InOutKey.OrderSequence
+			&& DesiredExecutionKey.ActionGeneration == InOutKey.ActionGeneration
+			&& DesiredExecutionKey.TargetActor == InOutKey.TargetActor
+			&& DesiredExecutionKey.TargetGeneration == InOutKey.TargetGeneration;
+		const bool bGoalChanged = !bSameApproachTarget || !SelectedLocation.Equals(ApproachGoal, 75.);
+		if (bGoalChanged)
+		{
+			ApproachGoal = SelectedLocation;
+			++DestinationRevision;
+		}
+		InOutKey.DestinationRevision = DestinationRevision;
+	}
+	return true;
+}
+
+void APetCompanionAIController::RevokePetInteractionAuthority()
+{
+	if (ActiveInteraction.OrderSequence == 0 && !ActiveInteraction.bReserved && !ActiveInteraction.bStarted)
+	{
+		ActiveInteraction.Reset();
+		return;
+	}
+
+	// Pet 측 이동·실행 권한 및 콜백을 먼저 무효화
+	CancelActiveMove();
+
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	AActor* TargetActor = ActiveInteraction.TargetActor.Get();
+	IPetInteractable* Interactable = IsValid(TargetActor) ? Cast<IPetInteractable>(TargetActor) : nullptr;
+	const uint64 ResId = ActiveInteraction.ReservationId;
+	const uint64 ExecId = ActiveInteraction.ExecutionId;
+	const bool bWasReserved = ActiveInteraction.bReserved;
+	const bool bWasStarted = ActiveInteraction.bStarted;
+	const bool bWasCancellable = ActiveInteraction.bCancellable;
+	const bool bWasCommitted = ActiveInteraction.bCommittedProtected;
+	const bool bWasFinalized = ActiveInteraction.bFinalized;
+
+	ActiveInteraction.Reset();
+
+	if (bWasFinalized || !Interactable)
+	{
+		return;
+	}
+
+	if (bWasStarted)
+	{
+		// 취소 불가 보호 구간(CommittedInteraction)은 대상 예약을 조기 해제하지 않고 실제 종료까지 유지
+		if (bWasCancellable && !bWasCommitted)
+		{
+			Interactable->TryCancelPetInteraction(Pet, ResId, ExecId);
+		}
+	}
+	else if (bWasReserved)
+	{
+		Interactable->ReleasePetReservation(Pet, ResId);
+	}
+}
+
+void APetCompanionAIController::CancelActiveInteractionIfSuperseded(const FPetCommandState& State)
+{
+	if (ActiveInteraction.OrderSequence == 0 || ActiveInteraction.bFinalized)
+	{
+		return;
+	}
+
+	const bool bSameActiveInteract = State.Active.IsSet()
+		&& State.Active->Command.Kind == EPetCommandKind::Interact
+		&& ActiveInteraction.MatchesOrder(
+			State.Active->Command.OrderSequence, State.LifeGeneration, State.Active->ActionGeneration);
+	if (bSameActiveInteract)
+	{
+		return;
+	}
+
+	// 정책에서 대체·취소된 비상호작용 보호 구간의 권한 회수 및 대상 정리
+	RevokePetInteractionAuthority();
+}
+
+bool APetCompanionAIController::EvaluateDirectInteractionOrder(
+	APetCompanionCharacter& Pet, const FPetCommandState& State, FPetAIExecutionKey& InOutKey)
+{
+	const FPetCommandExecution& ActiveOrder = State.Active.GetValue();
+	const uint64 OrderSeq = ActiveOrder.Command.OrderSequence;
+	const uint64 LifeGen = State.LifeGeneration;
+	const uint64 ActionGen = ActiveOrder.ActionGeneration;
+	const UWorld* World = GetWorld();
+
+	// 이미 상호작용 시작 단계에 진입한 실행은 현재 Leaf 유지
+	if (ActiveInteraction.MatchesOrder(OrderSeq, LifeGen, ActionGen) && ActiveInteraction.bStarted)
+	{
+		if (ActiveInteraction.bFinalized)
+		{
+			return false;
+		}
+		InOutKey.Action = EPetAIAction::Interacting;
+		InOutKey.ApproachPurpose = EPetAIApproachPurpose::None;
+		InOutKey.TargetActor = ActiveInteraction.TargetActor;
+		InOutKey.TargetGeneration = ActiveInteraction.LifetimeToken;
+		return true;
+	}
+
+	// 신규 직접 상호작용 주문 초기화 및 단일 소유 예약 획득
+	if (!ActiveInteraction.MatchesOrder(OrderSeq, LifeGen, ActionGen))
+	{
+		RevokePetInteractionAuthority();
+
+		AActor* TargetActor = ActiveOrder.Command.InteractionTarget.Get();
+		IPetInteractable* Interactable = Cast<IPetInteractable>(TargetActor);
+		if (!IsValid(TargetActor) || TargetActor->IsActorBeingDestroyed()
+			|| !World || TargetActor->GetWorld() != World || !Interactable)
+		{
+			Pet.FinishDirectCommand(
+				OrderSeq, LifeGen, ActionGen,
+				EPetCommandKind::Interact, EPetCommandSignal::Failure, EPetCommandReason::TargetLost);
+			return false;
+		}
+
+		FPetInteractionQuery Query;
+		if (!Interactable->QueryPetInteraction(&Pet, Query) || !Query.bEligible
+			|| Query.LifetimeToken == 0 || Query.LifetimeToken != ActiveOrder.Command.InteractionLifetime)
+		{
+			Pet.FinishDirectCommand(
+				OrderSeq, LifeGen, ActionGen,
+				EPetCommandKind::Interact, EPetCommandSignal::Failure, EPetCommandReason::TargetLost);
+			return false;
+		}
+
+		uint64 ReservationId = 0;
+		if (!Interactable->TryReservePetInteraction(&Pet, Query.LifetimeToken, ReservationId) || ReservationId == 0)
+		{
+			UE_LOG(LogTemp, Display, TEXT("[APetCompanionAIController] [P07][Interact] 예약 거부 Pet=%s Order=%llu 대상=%s 토큰=%llu"),
+				*Pet.GetName(), OrderSeq, *TargetActor->GetName(), Query.LifetimeToken);
+			Pet.FinishDirectCommand(
+				OrderSeq, LifeGen, ActionGen,
+				EPetCommandKind::Interact, EPetCommandSignal::Failure, EPetCommandReason::EffectFailed);
+			return false;
+		}
+
+		ActiveInteraction.Reset();
+		ActiveInteraction.PossessGeneration = PossessGeneration;
+		ActiveInteraction.OrderSequence = OrderSeq;
+		ActiveInteraction.LifeGeneration = LifeGen;
+		ActiveInteraction.ActionGeneration = ActionGen;
+		ActiveInteraction.TargetActor = TargetActor;
+		ActiveInteraction.LifetimeToken = Query.LifetimeToken;
+		ActiveInteraction.ReservationId = ReservationId;
+		ActiveInteraction.ApproachLocation = Query.ApproachLocation;
+		ActiveInteraction.InteractionRangeCm = FMath::Max(0.f, Query.InteractionRangeCm);
+		ActiveInteraction.bReserved = true;
+		ActiveInteraction.bCancellable = Query.bCancellableAfterStart;
+	}
+
+	// 접근 전·중 대상 유효성, 수명 토큰, 예약 재검증
+	AActor* TargetActor = ActiveInteraction.TargetActor.Get();
+	IPetInteractable* Interactable = Cast<IPetInteractable>(TargetActor);
+	FPetInteractionQuery Query;
+	const bool bTargetValid = IsValid(TargetActor) && !TargetActor->IsActorBeingDestroyed()
+		&& World && TargetActor->GetWorld() == World
+		&& Interactable
+		&& Interactable->QueryPetInteraction(&Pet, Query)
+		&& Query.bEligible
+		&& Query.LifetimeToken == ActiveInteraction.LifetimeToken
+		&& Interactable->HasValidPetReservation(&Pet, ActiveInteraction.ReservationId, ActiveInteraction.LifetimeToken);
+	if (!bTargetValid)
+	{
+		const uint64 ResId = ActiveInteraction.ReservationId;
+		const bool bWasReserved = ActiveInteraction.bReserved;
+		ActiveInteraction.Reset();
+		CancelActiveMove();
+		if (bWasReserved && Interactable)
+		{
+			Interactable->ReleasePetReservation(&Pet, ResId);
+		}
+		Pet.FinishDirectCommand(
+			OrderSeq, LifeGen, ActionGen,
+			EPetCommandKind::Interact, EPetCommandSignal::Failure, EPetCommandReason::TargetLost);
+		return false;
+	}
+
+	ActiveInteraction.ApproachLocation = Query.ApproachLocation;
+	ActiveInteraction.InteractionRangeCm = FMath::Max(0.f, Query.InteractionRangeCm);
+
+	FPetArrivalCheckInput ArrivalInput;
+	ArrivalInput.Distance3DCm = FVector::Dist(Pet.GetActorLocation(), ActiveInteraction.ApproachLocation);
+	ArrivalInput.InteractionRangeCm = ActiveInteraction.InteractionRangeCm;
+	ArrivalInput.bInteractionEligible = true;
+
+	InOutKey.TargetActor = TargetActor;
+	InOutKey.TargetGeneration = ActiveInteraction.LifetimeToken;
+	if (EvaluatePetApproachArrival(EPetAIApproachPurpose::Interaction, ArrivalInput))
+	{
+		InOutKey.Action = EPetAIAction::Interacting;
+		InOutKey.ApproachPurpose = EPetAIApproachPurpose::None;
+		return true;
+	}
+
+	// D06: Follow/Guard 경계 예외로 접근 지점까지 완전 경로 검증
+	FVector ProjectedApproach;
+	if (!ResolveReachablePoint(ActiveInteraction.ApproachLocation, ProjectedApproach))
+	{
+		const uint64 ResId = ActiveInteraction.ReservationId;
+		ActiveInteraction.Reset();
+		CancelActiveMove();
+		Interactable->ReleasePetReservation(&Pet, ResId);
+		Pet.FinishDirectCommand(
+			OrderSeq, LifeGen, ActionGen,
+			EPetCommandKind::Interact, EPetCommandSignal::Failure, EPetCommandReason::PathFailed);
+		return false;
+	}
+
+	InOutKey.Action = EPetAIAction::Approaching;
+	InOutKey.ApproachPurpose = EPetAIApproachPurpose::Interaction;
+	const bool bSameApproachTarget = DesiredExecutionKey.Action == EPetAIAction::Approaching
+		&& DesiredExecutionKey.ApproachPurpose == EPetAIApproachPurpose::Interaction
+		&& DesiredExecutionKey.OrderSequence == InOutKey.OrderSequence
+		&& DesiredExecutionKey.ActionGeneration == InOutKey.ActionGeneration
+		&& DesiredExecutionKey.TargetActor == InOutKey.TargetActor
+		&& DesiredExecutionKey.TargetGeneration == InOutKey.TargetGeneration;
+	const bool bGoalChanged = !bSameApproachTarget || !ProjectedApproach.Equals(ApproachGoal, 75.);
+	if (bGoalChanged)
+	{
+		ApproachGoal = ProjectedApproach;
+		++DestinationRevision;
+	}
+	InOutKey.DestinationRevision = DestinationRevision;
+	return true;
+}
+
+bool APetCompanionAIController::StartInteraction(const FPetAIExecutionKey& Key, uint64 Generation)
+{
+	if (Key != DesiredExecutionKey || Key != ActiveExecutionKey || Generation != PossessGeneration)
+	{
+		return false;
+	}
+
+	// 상호작용 진입 시 이동과 일반 공격 권한 즉시 회수
+	CancelActiveMove();
+	StopMovement();
+	RevokeAllCombatAuthority();
+
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	const UWorld* World = GetWorld();
+	if (!Pet || !Pet->IsPetReady() || !Pet->IsPetAlive() || !World)
+	{
+		return false;
+	}
+
+	const FPetCommandState& State = Pet->GetCommandState();
+	if (!State.Active.IsSet()
+		|| State.Active->Command.Kind != EPetCommandKind::Interact
+		|| State.Active->Command.OrderSequence != Key.OrderSequence
+		|| State.Active->ActionGeneration != Key.ActionGeneration
+		|| !ActiveInteraction.MatchesOrder(Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration)
+		|| ActiveInteraction.bStarted)
+	{
+		return false;
+	}
+
+	// 대상 약참조, 자격, 수명 토큰, 예약 및 도착 범위 재검증
+	AActor* TargetActor = ActiveInteraction.TargetActor.Get();
+	IPetInteractable* Interactable = Cast<IPetInteractable>(TargetActor);
+	FPetInteractionQuery Query;
+	const bool bValidTarget = IsValid(TargetActor) && !TargetActor->IsActorBeingDestroyed()
+		&& TargetActor->GetWorld() == World
+		&& Interactable
+		&& Interactable->QueryPetInteraction(Pet, Query)
+		&& Query.bEligible
+		&& Query.LifetimeToken == ActiveInteraction.LifetimeToken
+		&& Interactable->HasValidPetReservation(Pet, ActiveInteraction.ReservationId, ActiveInteraction.LifetimeToken);
+	if (!bValidTarget)
+	{
+		const uint64 ResId = ActiveInteraction.ReservationId;
+		const bool bWasReserved = ActiveInteraction.bReserved;
+		ActiveInteraction.Reset();
+		if (bWasReserved && Interactable)
+		{
+			Interactable->ReleasePetReservation(Pet, ResId);
+		}
+		Pet->FinishDirectCommand(
+			Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration,
+			EPetCommandKind::Interact, EPetCommandSignal::Failure, EPetCommandReason::TargetLost);
+		return false;
+	}
+
+	FPetArrivalCheckInput ArrivalInput;
+	ArrivalInput.Distance3DCm = FVector::Dist(Pet->GetActorLocation(), Query.ApproachLocation);
+	ArrivalInput.InteractionRangeCm = FMath::Max(0.f, Query.InteractionRangeCm);
+	ArrivalInput.bInteractionEligible = true;
+	if (!EvaluatePetApproachArrival(EPetAIApproachPurpose::Interaction, ArrivalInput))
+	{
+		EvaluateAutonomousBehavior();
+		return false;
+	}
+
+	if (!Pet->EnterDirectCommandStage(Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration, EPetCommandStage::Interaction))
+	{
+		const uint64 ResId = ActiveInteraction.ReservationId;
+		ActiveInteraction.Reset();
+		Interactable->ReleasePetReservation(Pet, ResId);
+		return false;
+	}
+
+	// ExecutionId당 1회 시작 및 세대·실행 ID 고정 콜백 생성 (다중 Pet 간 충돌 방지를 위해 전역 단조 증가)
+	const uint64 ExecutionId = ++GNextPetInteractionExecutionId;
+	ActiveInteraction.Key = Key;
+	ActiveInteraction.PossessGeneration = Generation;
+	ActiveInteraction.ExecutionId = ExecutionId;
+	ActiveInteraction.bStarting = true;
+	ActiveInteraction.bStarted = true;
+	ActiveInteraction.bFinalized = false;
+	ActiveInteraction.bLastSucceeded = false;
+	ActiveInteraction.PendingResult.Reset();
+
+	const uint64 ExpectedPossessGen = Generation;
+	const uint64 ExpectedOrderSeq = ActiveInteraction.OrderSequence;
+	const uint64 ExpectedLifeGen = ActiveInteraction.LifeGeneration;
+	const uint64 ExpectedActionGen = ActiveInteraction.ActionGeneration;
+	const uint64 ExpectedToken = ActiveInteraction.LifetimeToken;
+
+	FOnPetInteractionFinished Callback = FOnPetInteractionFinished::CreateWeakLambda(
+		this,
+		[this, ExpectedPossessGen, ExpectedOrderSeq, ExpectedLifeGen, ExpectedActionGen, ExecutionId, ExpectedToken](
+			const FPetInteractionResult& Result)
+		{
+			HandleInteractionFinished(
+				ExpectedPossessGen, ExpectedOrderSeq, ExpectedLifeGen, ExpectedActionGen,
+				ExecutionId, ExpectedToken, Result);
+		});
+
+	bool bIsCancellable = Query.bCancellableAfterStart;
+	TOptional<FPetInteractionResult> ImmediateResult;
+	const bool bStartAccepted = Interactable->TryStartPetInteraction(
+		Pet, ActiveInteraction.ReservationId, ActiveInteraction.LifetimeToken,
+		ExecutionId, Callback, bIsCancellable, ImmediateResult);
+	ActiveInteraction.bStarting = false;
+
+	if (!bStartAccepted)
+	{
+		const uint64 ResId = ActiveInteraction.ReservationId;
+		ActiveInteraction.Reset();
+		Interactable->ReleasePetReservation(Pet, ResId);
+		Pet->FinishDirectCommand(
+			Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration,
+			EPetCommandKind::Interact, EPetCommandSignal::Failure, EPetCommandReason::EffectFailed);
+		return false;
+	}
+
+	ActiveInteraction.bCancellable = bIsCancellable;
+	if (!bIsCancellable)
+	{
+		ActiveInteraction.bCommittedProtected = Pet->EnterDirectCommandStage(
+			Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration, EPetCommandStage::CommittedInteraction);
+	}
+
+	UE_LOG(LogTemp, Display, TEXT("[APetCompanionAIController] [P07][Interact] 실행 시작 Pet=%s Order=%llu ExecId=%llu ResId=%llu 취소가능=%d"),
+		*Pet->GetName(), Key.OrderSequence, ExecutionId, ActiveInteraction.ReservationId, bIsCancellable ? 1 : 0);
+
+	// 동기 즉시 완료와 재진입 콜백을 단일 경로에서 정확히 1회 수렴
+	if (!ActiveInteraction.PendingResult.IsSet() && ImmediateResult.IsSet())
+	{
+		ActiveInteraction.PendingResult = ImmediateResult;
+	}
+	if (ActiveInteraction.PendingResult.IsSet() && !ActiveInteraction.bFinalized)
+	{
+		const FPetInteractionResult ToApply = ActiveInteraction.PendingResult.GetValue();
+		FinalizeActiveInteraction(ToApply);
+	}
+
+	return true;
+}
+
+EStateTreeRunStatus APetCompanionAIController::UpdateInteraction(const FPetAIExecutionKey& Key, uint64 Generation)
+{
+	if (Generation != PossessGeneration || ActiveInteraction.Key != Key
+		|| ActiveInteraction.PossessGeneration != Generation)
+	{
+		return EStateTreeRunStatus::Failed;
+	}
+
+	if (ActiveInteraction.bFinalized)
+	{
+		return ActiveInteraction.bLastSucceeded
+			? EStateTreeRunStatus::Succeeded
+			: EStateTreeRunStatus::Failed;
+	}
+
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	if (!Pet || !Pet->IsPetAlive() || !Pet->IsPetReady())
+	{
+		return EStateTreeRunStatus::Failed;
+	}
+
+	// 콜백 없이 대상이 파괴되거나 예약·수명 토큰이 무효화되면 TargetLost로 수렴
+	AActor* TargetActor = ActiveInteraction.TargetActor.Get();
+	const IPetInteractable* Interactable = Cast<IPetInteractable>(TargetActor);
+	if (!IsValid(TargetActor) || TargetActor->IsActorBeingDestroyed() || !Interactable
+		|| !Interactable->HasValidPetReservation(Pet, ActiveInteraction.ReservationId, ActiveInteraction.LifetimeToken))
+	{
+		FPetInteractionResult LostResult;
+		LostResult.ExecutionId = ActiveInteraction.ExecutionId;
+		LostResult.LifetimeToken = ActiveInteraction.LifetimeToken;
+		LostResult.PetId = Pet->GetPetInstanceId();
+		LostResult.Kind = EPetInteractionResultKind::TargetLost;
+		LostResult.Reason = EPetCommandReason::TargetLost;
+		FinalizeActiveInteraction(LostResult);
+		return EStateTreeRunStatus::Failed;
+	}
+
+	return EStateTreeRunStatus::Running;
+}
+
+void APetCompanionAIController::StopInteraction(const FPetAIExecutionKey& Key, uint64 Generation)
+{
+	if (ActiveInteraction.Key != Key || ActiveInteraction.PossessGeneration != Generation)
+	{
+		return;
+	}
+
+	if (!ActiveInteraction.bFinalized)
+	{
+		RevokePetInteractionAuthority();
+		return;
+	}
+
+	ActiveInteraction.Reset();
+}
+
+void APetCompanionAIController::HandleInteractionFinished(
+	uint64 ExpectedPossessGen, uint64 ExpectedOrderSeq, uint64 ExpectedLifeGen,
+	uint64 ExpectedActionGen, uint64 ExpectedExecId, uint64 ExpectedToken,
+	const FPetInteractionResult& Result)
+{
+	// 소유 세대·주문·실행 ID·수명 토큰 펜싱으로 지연·중복 통지 차단
+	if (PossessGeneration != ExpectedPossessGen
+		|| !ActiveInteraction.bStarted
+		|| ActiveInteraction.bFinalized
+		|| ActiveInteraction.PossessGeneration != ExpectedPossessGen
+		|| ActiveInteraction.OrderSequence != ExpectedOrderSeq
+		|| ActiveInteraction.LifeGeneration != ExpectedLifeGen
+		|| ActiveInteraction.ActionGeneration != ExpectedActionGen
+		|| ActiveInteraction.ExecutionId != ExpectedExecId
+		|| ActiveInteraction.LifetimeToken != ExpectedToken
+		|| Result.ExecutionId != ExpectedExecId
+		|| Result.LifetimeToken != ExpectedToken)
+	{
+		return;
+	}
+
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	if (!IsValid(Pet) || !Pet->IsPetAlive() || !Pet->IsPetReady()
+		|| (Result.PetId.IsValid() && Result.PetId != Pet->GetPetInstanceId()))
+	{
+		return;
+	}
+
+	if (ActiveInteraction.bStarting)
+	{
+		ActiveInteraction.PendingResult = Result;
+		return;
+	}
+
+	ActiveInteraction.PendingResult = Result;
+	FinalizeActiveInteraction(Result);
+}
+
+void APetCompanionAIController::FinalizeActiveInteraction(const FPetInteractionResult& Result)
+{
+	if (ActiveInteraction.bFinalized)
+	{
+		return;
+	}
+
+	ActiveInteraction.bFinalized = true;
+	ActiveInteraction.bStarted = false;
+	ActiveInteraction.bCommittedProtected = false;
+	ActiveInteraction.bReserved = false;
+	ActiveInteraction.bLastSucceeded = (Result.Kind == EPetInteractionResultKind::Succeeded);
+
+	const uint64 OrderSeq = ActiveInteraction.OrderSequence;
+	const uint64 LifeGen = ActiveInteraction.LifeGeneration;
+	const uint64 ActionGen = ActiveInteraction.ActionGeneration;
+	const uint64 ExecId = ActiveInteraction.ExecutionId;
+
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	if (!IsValid(Pet) || !Pet->IsPetAlive() || !Pet->IsPetReady())
+	{
+		return;
+	}
+
+	EPetCommandSignal Signal = EPetCommandSignal::Failure;
+	EPetCommandReason Reason = EPetCommandReason::EffectFailed;
+	switch (Result.Kind)
+	{
+	case EPetInteractionResultKind::Succeeded:
+		Signal = EPetCommandSignal::Success;
+		Reason = EPetCommandReason::None;
+		break;
+	case EPetInteractionResultKind::TargetLost:
+		Signal = EPetCommandSignal::Failure;
+		Reason = (Result.Reason != EPetCommandReason::None) ? Result.Reason : EPetCommandReason::TargetLost;
+		break;
+	case EPetInteractionResultKind::Cancelled:
+		Signal = EPetCommandSignal::Cancel;
+		Reason = (Result.Reason != EPetCommandReason::None) ? Result.Reason : EPetCommandReason::SettingsChanged;
+		break;
+	case EPetInteractionResultKind::Failed:
+	default:
+		Signal = EPetCommandSignal::Failure;
+		Reason = (Result.Reason != EPetCommandReason::None) ? Result.Reason : EPetCommandReason::EffectFailed;
+		break;
+	}
+
+	UE_LOG(LogTemp, Display, TEXT("[APetCompanionAIController] [P07][Interact] 실행 종결 Pet=%s Order=%llu ExecId=%llu 결과=%d 사유=%d"),
+		*Pet->GetName(), OrderSeq, ExecId, static_cast<int32>(Result.Kind), static_cast<int32>(Reason));
+
+	Pet->FinishDirectCommand(
+		OrderSeq, LifeGen, ActionGen,
+		EPetCommandKind::Interact, Signal, Reason);
 }

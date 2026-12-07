@@ -25,7 +25,8 @@ enum class EPetAIAction : uint8
 	Approaching,
 	Attacking,
 	Roaming,
-	Casting
+	Casting,
+	Interacting
 };
 
 /** 일반 공격 지점 탐색의 실패 사유 분류입니다. */
@@ -418,6 +419,18 @@ struct BORNTOENDURE_API FPetSTTask_Casting : public FPetSTTask_Idle
 	GENERATED_BODY()
 
 	FPetSTTask_Casting();
+	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, float DeltaTime) const override;
+	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+};
+
+/** 직접 상호작용 대상의 예약 재검증, 1회 시작, 보호 구간 및 종료를 수행하는 Leaf 태스크입니다. */
+USTRUCT(DisplayName = "Pet Interacting", meta = (Category = "Pet|AI"))
+struct BORNTOENDURE_API FPetSTTask_Interacting : public FPetSTTask_Idle
+{
+	GENERATED_BODY()
+
+	FPetSTTask_Interacting();
 	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
 	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, float DeltaTime) const override;
 	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;

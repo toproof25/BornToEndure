@@ -16,6 +16,7 @@
 #include "PetAIWorldScenario.generated.h"
 
 class APawn;
+class FAutomationTestBase;
 class APetCompanionCharacter;
 class APetCompanionAIController;
 class UPetActiveSkillDataAsset;
@@ -37,6 +38,13 @@ enum class EPetAIScenarioStage : uint8
 	VerifyCastProtection,
 	VerifyStopSkillTactics,
 	VerifySkillApproachInvalidation,
+	VerifyDirectAttackTactics,
+	VerifyGuardDirectAttackBatch,
+	VerifyRecallReplacementAndSkill,
+	VerifyAttackDuringAutoReturn,
+	VerifyDirectInteractionPriority,
+	VerifyInteractionCancellation,
+	VerifySkillGuardInteractCrossover,
 	VerifyDowned,
 	PreparingZeroHP,
 	Cleanup,
@@ -80,9 +88,12 @@ class BORNTOENDUREPETAITESTS_API FPetAIWorldScenarioRunner
 public:
 	~FPetAIWorldScenarioRunner();
 
-	/** 새 시나리오 실행을 준비하고 시작합니다. 이미 실행 중이면 거부합니다. */
-	bool StartScenario(UWorld* InWorld, FName InScenarioId, UPetBaseDataAsset* InPilotData,
-		float InTimeoutSeconds, const FVector& InAnchorLocation, FString& OutError);
+	/** 전제조건 검사 전에 새 실행 ID를 확정합니다. */
+	void BeginAttempt(FName InScenarioId, float InTimeoutSeconds);
+
+	/** 검증된 단일 PIE 월드에서 기존 실행 ID로 시나리오를 시작합니다. */
+	bool StartScenario(UWorld* InWorld, UPetBaseDataAsset* InPilotData,
+		const FVector& InAnchorLocation, FString& OutError);
 
 	/** 매 프레임 조건·경과 시간·Timeout을 평가하고 완료 여부를 반환합니다. */
 	FPetAIScenarioResult TickScenario(float DeltaSeconds);
@@ -96,19 +107,22 @@ public:
 	/** 실행 상태만 대기(Not Run)로 초기화합니다. */
 	void ResetStatus();
 
+	void SetTimeoutSeconds(float InTimeoutSeconds) { TimeoutSeconds = InTimeoutSeconds; }
 	bool IsRunning() const { return bRunning; }
 	FGuid GetExecutionId() const { return ExecutionId; }
 	FPetAIScenarioStatus GetStatus() const;
 
 private:
+	friend class FVerifyPetQ01PIEGuards;
+
 	struct FSpawnCompletion
 	{
 		FGuid ExecutionId;
+		TWeakObjectPtr<UWorld> World;
 		FGuid RequestId;
 		TWeakObjectPtr<APetCompanionCharacter> Pet;
 	};
 
-	bool PrepareWeaponFixture(UWorld& InWorld, UPetBaseDataAsset& InPilotData, FString& OutError);
 	bool RequestPetSpawn(UPetManagerComponent& ActiveManager, UPetBaseDataAsset& Data);
 	FPetAIScenarioResult FailAndCleanup(const FString& Reason, EPetAIScenarioStage TerminalStage = EPetAIScenarioStage::Failed);
 	FPetAIScenarioResult TickReturnScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
@@ -121,12 +135,17 @@ private:
 	FPetAIScenarioResult TickCastProtectionScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 	FPetAIScenarioResult TickStopSkillTacticsScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 	FPetAIScenarioResult TickSkillApproachInvalidationScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickDirectAttackTacticsScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickGuardDirectAttackBatchScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickRecallReplacementAndSkillScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickAttackDuringAutoReturnScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickDirectInteractionPriorityScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickInteractionCancellationScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickSkillGuardInteractCrossoverScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 
 	FGuid ExecutionId;
 	FName ScenarioId = NAME_None;
 	TWeakObjectPtr<UWorld> World;
-	UGameInstance* OwnedGameInstance = nullptr;
-	UWorld* OwnedWorld = nullptr;
 	TWeakObjectPtr<APawn> OwnerPawn;
 	TWeakObjectPtr<UPetManagerComponent> Manager;
 	TWeakObjectPtr<APetCompanionCharacter> AlivePet;
@@ -137,8 +156,6 @@ private:
 	EPetAIAction LastObservedAction = EPetAIAction::Idle;
 	TStrongObjectPtr<UPetBaseDataAsset> PilotData;
 	TStrongObjectPtr<UPetBaseDataAsset> ZeroHPData;
-	TStrongObjectPtr<UDataTable> TempWeaponTable;
-	TStrongObjectPtr<UPetFireWeaponItemDataAsset> TempWeaponFixture;
 	TArray<TStrongObjectPtr<UPetActiveSkillDataAsset>> KeptSkillFixtures;
 	FDelegateHandle SkillCastResultHandle;
 	int32 ObservedSkillCastCount = 0;
@@ -170,8 +187,18 @@ private:
 	bool bObservedInFlightInsideArrival = false;
 	bool bLastCleanupSucceeded = true;
 	FDelegateHandle RecallResultHandle;
+	FDelegateHandle SecondPetResultHandle;
 	uint64 RecallOrderSequence = 0;
+	uint64 SecondaryOrderSequence = 0;
 	TArray<FPetCommandResult> RecallResults;
+	TArray<FPetCommandResult> SecondaryResults;
+	TWeakObjectPtr<APetCompanionCharacter> SecondaryPet;
+	float P07HealthSnapshot = 0.f;
+	int32 P07IntSnapshot = 0;
+	uint64 P07ExecIdSnapshot = 0;
+	uint64 P07TokenSnapshot = 0;
+	bool bP07FlagA = false;
+	bool bP07FlagB = false;
 	float TimeoutSeconds = 10.f;
 	bool bRunning = false;
 };
@@ -199,6 +226,9 @@ public:
 
 	/** P06 Casting Leaf를 ST_PetCommand에 컴파일·저장하고 L_PetCommands에 P06 시험 액터를 배치합니다. */
 	static bool CreateAndSaveP06TestAssets(FString& OutError);
+
+	/** P07 Interacting Leaf를 ST_PetCommand에 컴파일·저장하고 L_PetCommands에 P07 시험 액터 7종과 대상 픽스처를 배치합니다. */
+	static bool CreateAndSaveP07TestAssets(FString& OutError);
 };
 
 /**
@@ -226,17 +256,37 @@ public:
 	/** ImGui 등 외부 제어에서 실행 중인 시나리오를 안전하게 중단합니다. */
 	void RequestAbort(const FString& Reason);
 
+	/** ImGui의 이름 지정 요청을 한 번 허용합니다. PrepareTest에서 소비합니다. */
+	void AuthorizeDashboardRun();
+
 	/** 실행 대기 상태로 초기화합니다(외부 진단 기록은 유지). */
 	void ResetRunnerState();
 
 protected:
+	virtual bool IsEditorOnlyLoadedInPIE() const override;
+	virtual void BeginPlay() override;
+	virtual void PrepareTest() override;
+	virtual bool IsReady_Implementation() override;
 	virtual void StartTest() override;
+	virtual void OnTimeout() override;
 	virtual void FinishTest(EFunctionalTestResult TestResult, const FString& Message) override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void CleanUp() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+	bool CanRunFromCurrentEntry(FString& OutReason) const;
+	const TCHAR* GetAttemptRoute() const;
+	void OnAutomationTestEnded(FAutomationTestBase* Test);
+	void DetachAutomationTest();
+
 	FPetAIWorldScenarioRunner Runner;
 	FString LastFailure;
+	FString PreparationReason;
+	TOptional<EPetAIScenarioStage> TerminalStage;
+	FAutomationTestBase* OwningAutomationTest = nullptr;
+	FDelegateHandle AutomationTestEndHandle;
+	bool bPIEBeganUnderAutomation = false;
+	bool bDashboardRunAuthorized = false;
+	bool bDashboardAttempt = false;
 };

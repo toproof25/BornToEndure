@@ -17,11 +17,13 @@
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Component/PetCombatComponent.h"
 #include "Component/PetManagerComponent.h"
+#include "Component/PetStatComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StateTreeAIComponent.h"
 #include "Components/StateTreeAIComponentSchema.h"
 #include "Core/BornToEndureGameModeBase.h"
+#include "Core/DefaultPlayerController.h"
 #include "Data/DataTableRow/EnemyDataRow.h"
 #include "Data/DataTableRow/WeaponItemDataRow.h"
 #include "Data/PetActiveSkillDataAsset.h"
@@ -39,11 +41,13 @@
 #include "FileHelpers.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "NavMesh/NavMeshBoundsVolume.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "NavigationSystem.h"
+#include "PetTestInteractionTarget.h"
 #include "StateTree.h"
 #include "StateTreeCompiler.h"
 #include "StateTreeCompilerLog.h"
@@ -51,7 +55,6 @@
 #include "StateTreeState.h"
 #include "StateTreeTransitionProbeTask.h"
 #include "Subsystem/ItemPoolSubsystem.h"
-#include "Tests/WeaponEquipTestFixture.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 
@@ -74,12 +77,20 @@ namespace
 	const FName CastProtectionScenarioId(TEXT("T06b_CastProtection"));
 	const FName StopSkillTacticsScenarioId(TEXT("T06e_StopSkillTactics"));
 	const FName SkillApproachInvalidationScenarioId(TEXT("T06g_SkillApproachInvalidation"));
+	const FName DirectAttackTacticsScenarioId(TEXT("T07a_DirectAttackTactics"));
+	const FName GuardDirectAttackBatchScenarioId(TEXT("T07b_GuardDirectAttackBatch"));
+	const FName RecallReplacementAndSkillScenarioId(TEXT("T07d_RecallReplacementAndSkill"));
+	const FName AttackDuringAutoReturnScenarioId(TEXT("T07e_AttackDuringAutoReturn"));
+	const FName DirectInteractionPriorityScenarioId(TEXT("T07g_DirectInteractionPriority"));
+	const FName InteractionCancellationScenarioId(TEXT("T07h_InteractionCancellation"));
+	const FName SkillGuardInteractCrossoverScenarioId(TEXT("T07i_SkillGuardInteractCrossover"));
 	const TCHAR* P06PIESkillPowerShotPath = TEXT("/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot.DA_Skill_TestPowerShot");
 	const TCHAR* FunctionalTestLevelPackagePath = TEXT("/Game/Tests/PetAI/L_PetCommands");
 
 	const TCHAR* FixtureIslandALabel = TEXT("PetAI_P04Fixture_IslandA");
 	const TCHAR* FixtureIslandBLabel = TEXT("PetAI_P04Fixture_IslandB");
 	const TCHAR* FixtureNarrowLedgeLabel = TEXT("PetAI_P04Fixture_NarrowLedge");
+	const TCHAR* FixtureP07InteractionTargetLabel = TEXT("PetAI_P07Fixture_InteractionTarget");
 
 	bool IsPIENavScenario(FName InScenarioId)
 	{
@@ -92,7 +103,14 @@ namespace
 			|| InScenarioId == FreeRoamCombatScenarioId
 			|| InScenarioId == CastProtectionScenarioId
 			|| InScenarioId == StopSkillTacticsScenarioId
-			|| InScenarioId == SkillApproachInvalidationScenarioId;
+			|| InScenarioId == SkillApproachInvalidationScenarioId
+			|| InScenarioId == DirectAttackTacticsScenarioId
+			|| InScenarioId == GuardDirectAttackBatchScenarioId
+			|| InScenarioId == RecallReplacementAndSkillScenarioId
+			|| InScenarioId == AttackDuringAutoReturnScenarioId
+			|| InScenarioId == DirectInteractionPriorityScenarioId
+			|| InScenarioId == InteractionCancellationScenarioId
+			|| InScenarioId == SkillGuardInteractCrossoverScenarioId;
 	}
 
 	UPetActiveSkillDataAsset* DuplicatePIESkillCopy(
@@ -133,6 +151,7 @@ namespace
 		if (UCapsuleComponent* Capsule = Enemy->GetCapsuleComponent())
 		{
 			Capsule->SetCollisionObjectType(ECC_GameTraceChannel3);
+			Capsule->SetCollisionResponseToChannel(ECC_GameTraceChannel2, ECR_Block);
 		}
 		if (UCharacterMovementComponent* MoveComp = Enemy->GetCharacterMovement())
 		{
@@ -153,36 +172,203 @@ namespace
 		return Enemy;
 	}
 
-	bool NeedsFourPetsScenario(FName InScenarioId)
+	int32 GetRequiredPetCountForScenario(FName InScenarioId)
 	{
-		return InScenarioId == ReturnScenarioId || InScenarioId == BoundaryScenarioId;
+		if (InScenarioId == ReturnScenarioId || InScenarioId == BoundaryScenarioId)
+		{
+			return 4;
+		}
+		if (InScenarioId == InteractionCancellationScenarioId)
+		{
+			return 2;
+		}
+		return 1;
 	}
 
-	AActor* FindFixtureActorByLabel(UWorld* InWorld, const TCHAR* ExpectedLabel)
+	const FName IdleDownedScenarioId(TEXT("T03b_IdleDowned"));
+
+	// 월드 참조를 소유하지 않으며 새 PIE에는 이전 월드의 정리 실패를 전달하지 않음
+	TSet<TWeakObjectPtr<UWorld>> UnsafeScenarioWorlds;
+	TSet<TWeakObjectPtr<UWorld>> RunningScenarioWorlds;
+
+	bool ValidateScenarioWorld(UWorld* World, FString& OutError)
 	{
-		if (!IsValid(InWorld))
+		if (!IsValid(World) || World->bIsTearingDown || World->WorldType != EWorldType::PIE
+			|| UWorld::RemovePIEPrefix(World->GetPackage()->GetName()) != FunctionalTestLevelPackagePath)
 		{
-			return nullptr;
+			OutError = TEXT("L_PetCommands의 유효한 PIE 월드가 필요함");
+			return false;
 		}
-		for (TActorIterator<AActor> It(InWorld); It; ++It)
+
+		int32 PlayWorldCount = 0;
+		const FWorldContext* ExpectedContext = nullptr;
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
 		{
-			AActor* Actor = *It;
-			if (!IsValid(Actor))
+			if (Context.World() && (Context.WorldType == EWorldType::PIE || Context.WorldType == EWorldType::Game))
+			{
+				++PlayWorldCount;
+				if (Context.World() == World)
+				{
+					ExpectedContext = &Context;
+				}
+			}
+		}
+		if (PlayWorldCount != 1 || !ExpectedContext || ExpectedContext->PIEInstance == INDEX_NONE
+			|| World->GetNetMode() != NM_Standalone || !GEditor
+			|| GEditor->PlayWorld != World || GEditor->IsSimulateInEditorInProgress())
+		{
+			OutError = TEXT("단일 Standalone PIE 인스턴스가 필요함");
+			return false;
+		}
+
+		if (UnsafeScenarioWorlds.Contains(World) || RunningScenarioWorlds.Contains(World))
+		{
+			OutError = UnsafeScenarioWorlds.Contains(World)
+				? TEXT("이 PIE의 이전 정리가 실패함. PIE 종료 및 재시작 필요")
+				: TEXT("이 PIE에 실행 중인 Pet 시나리오가 있음");
+			return false;
+		}
+		return true;
+	}
+
+	bool MatchesScenarioLabel(const APetCommandsFunctionalTest& Actor)
+	{
+		static const TMap<FString, FName> LegacyLabels = {
+			{ TEXT("T03b"), IdleDownedScenarioId },
+			{ TEXT("T04_Return"), ReturnScenarioId },
+			{ TEXT("T04_Boundary"), BoundaryScenarioId },
+			{ TEXT("T04_Terrain"), TerrainScenarioId },
+			{ TEXT("T04_Roam"), RoamScenarioId },
+			{ TEXT("T05b_GuardCombat"), GuardCombatScenarioId },
+			{ TEXT("T05e_FreeRoam"), FreeRoamCombatScenarioId }
+		};
+		FString Label = Actor.GetActorLabel();
+		if (!Label.RemoveFromStart(TEXT("FT_PetCommands_"), ESearchCase::CaseSensitive))
+		{
+			return false;
+		}
+		const FName* ScenarioId = LegacyLabels.Find(Label);
+		return (ScenarioId ? *ScenarioId : FName(*Label)) == Actor.ScenarioId;
+	}
+
+	const APetCommandsFunctionalTest* FindScenarioActor(UWorld& World, FName ScenarioId, FString& OutError)
+	{
+		const APetCommandsFunctionalTest* Match = nullptr;
+		for (TActorIterator<APetCommandsFunctionalTest> It(&World); It; ++It)
+		{
+			if (It->ScenarioId != ScenarioId || It->GetLevel() != World.PersistentLevel)
 			{
 				continue;
 			}
-#if WITH_EDITOR
-			if (Actor->GetActorLabel().Equals(ExpectedLabel, ESearchCase::IgnoreCase))
+			if (Match)
 			{
-				return Actor;
+				OutError = FString::Printf(TEXT("ScenarioId가 중복된 배치 액터: %s"), *ScenarioId.ToString());
+				return nullptr;
 			}
-#endif
-			if (Actor->GetName().Equals(ExpectedLabel, ESearchCase::IgnoreCase))
+			Match = *It;
+		}
+		if (!Match || !Match->IsEnabled())
+		{
+			OutError = FString::Printf(TEXT("유효한 배치 액터 없음: %s"), *ScenarioId.ToString());
+			return nullptr;
+		}
+		if (!MatchesScenarioLabel(*Match))
+		{
+			OutError = FString::Printf(TEXT("배치 액터 라벨과 ScenarioId 불일치: %s / %s"),
+				*Match->GetActorLabel(), *ScenarioId.ToString());
+			return nullptr;
+		}
+		return Match;
+	}
+
+	AActor* FindUniqueFixtureActor(UWorld& World, const TCHAR* ExpectedLabel)
+	{
+		AActor* Match = nullptr;
+		for (TActorIterator<AActor> It(&World); It; ++It)
+		{
+			AActor* Actor = *It;
+			if (Actor->GetActorLabel().Equals(ExpectedLabel, ESearchCase::IgnoreCase)
+				|| Actor->GetName().Equals(ExpectedLabel, ESearchCase::IgnoreCase))
 			{
-				return Actor;
+				if (Match)
+				{
+					return nullptr;
+				}
+				Match = Actor;
 			}
 		}
-		return nullptr;
+		return Match;
+	}
+
+	enum class EScenarioPreparation : uint8 { Ready, Waiting, Rejected };
+
+	EScenarioPreparation CheckScenarioPreparation(UWorld* World, FName ScenarioId,
+		const APetCommandsFunctionalTest* ExpectedActor, FString& OutReason)
+	{
+		// 엔진이 선택한 월드와 PersistentLevel의 유일한 시나리오 액터 확인
+		if (!ValidateScenarioWorld(World, OutReason))
+		{
+			return EScenarioPreparation::Rejected;
+		}
+		const APetCommandsFunctionalTest* Actor = FindScenarioActor(*World, ScenarioId, OutReason);
+		if (!Actor)
+		{
+			return EScenarioPreparation::Rejected;
+		}
+		if (ExpectedActor && Actor != ExpectedActor)
+		{
+			OutReason = TEXT("엔진이 선택한 액터와 배치 시나리오 액터가 다름");
+			return EScenarioPreparation::Rejected;
+		}
+		if (ScenarioId != IdleDownedScenarioId && !IsPIENavScenario(ScenarioId))
+		{
+			OutReason = FString::Printf(TEXT("알 수 없는 ScenarioId: %s"), *ScenarioId.ToString());
+			return EScenarioPreparation::Rejected;
+		}
+		if (Actor->PilotPetDataAsset.ToSoftObjectPath() != FSoftObjectPath(PilotDataAssetPath))
+		{
+			OutReason = TEXT("배치 액터의 Pilot DA가 지정된 L_PetCommands 픽스처와 다름");
+			return EScenarioPreparation::Rejected;
+		}
+
+		// 게임 월드 초기화 및 시나리오가 사용하는 Nav 준비 상태 확인
+		const UGameInstance* GameInstance = World->GetGameInstance();
+		const APlayerController* Controller = World->GetFirstPlayerController();
+		if (!World->HasBegunPlay() || !World->AreActorsInitialized()
+			|| !GameInstance || !GameInstance->GetSubsystem<UItemPoolSubsystem>()
+			|| !Controller || !Controller->GetPawnOrSpectator())
+		{
+			OutReason = TEXT("BeginPlay, GameInstance, ItemPoolSubsystem 또는 플레이어 Pawn 준비 대기");
+			return EScenarioPreparation::Waiting;
+		}
+		if (IsPIENavScenario(ScenarioId))
+		{
+			UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+			if (!Navigation || !Navigation->GetDefaultNavDataInstance(FNavigationSystem::DontCreate)
+				|| UNavigationSystemV1::IsNavigationBeingBuilt(World))
+			{
+				OutReason = TEXT("NavData 또는 Navigation 빌드 준비 대기");
+				return EScenarioPreparation::Waiting;
+			}
+		}
+
+		OutReason.Reset();
+		return EScenarioPreparation::Ready;
+	}
+
+	void LogScenarioAttempt(const TCHAR* Phase, const TCHAR* Route, const APetCommandsFunctionalTest* Actor,
+		const UWorld* World, FName ScenarioId, FGuid ExecutionId, const FString& Detail)
+	{
+		const FWorldContext* Context = GEngine && World ? GEngine->GetWorldContextFromWorld(World) : nullptr;
+		const FString NativeTestId = GIsAutomationTesting
+			? FAutomationTestFramework::Get().GetCurrentTestFullPath() : FString();
+		UE_LOG(LogTemp, Display,
+			TEXT("[PetAIQ01] Phase=%s Route=%s TestId=\"%s\" ExecutionId=%s ScenarioId=%s Actor=%s Label=%s Package=%s World=%s WorldType=%d PIEInstance=%d %s"),
+			Phase, Route, *NativeTestId, *ExecutionId.ToString(), *ScenarioId.ToString(), *GetPathNameSafe(Actor),
+			Actor ? *Actor->GetActorLabel() : TEXT("None"),
+			World ? *UWorld::RemovePIEPrefix(World->GetPackage()->GetName()) : TEXT("None"),
+			*GetPathNameSafe(World), World ? static_cast<int32>(World->WorldType) : INDEX_NONE,
+			Context ? Context->PIEInstance : INDEX_NONE, *Detail);
 	}
 
 	bool SaveAssetPackage(UPackage* Package, UObject* Asset, FString& OutError)
@@ -219,73 +405,36 @@ FPetAIWorldScenarioRunner::~FPetAIWorldScenarioRunner()
 	Cleanup();
 }
 
-bool FPetAIWorldScenarioRunner::PrepareWeaponFixture(UWorld& InWorld, UPetBaseDataAsset& InPilotData, FString& OutError)
+void FPetAIWorldScenarioRunner::BeginAttempt(FName InScenarioId, float InTimeoutSeconds)
 {
-	UGameInstance* GameInstance = InWorld.GetGameInstance();
-	UItemPoolSubsystem* Items = GameInstance ? GameInstance->GetSubsystem<UItemPoolSubsystem>() : nullptr;
-	if (!Items)
-	{
-		OutError = TEXT("UItemPoolSubsystem 조회 실패");
-		return false;
-	}
-
-	if (Items->GetWeaponItemDataRowByID(InPilotData.StartWeaponID) != nullptr)
-	{
-		return true;
-	}
-
-	if (&InWorld != OwnedWorld)
-	{
-		OutError = FString::Printf(TEXT("시험 월드에 시작 무기 행이 없음: %s"), *InPilotData.StartWeaponID.ToString());
-		return false;
-	}
-
-	// 격리 World의 임시 무기 데이터 준비
-	UDataTable* SourceTable = LoadObject<UDataTable>(nullptr, TEXT("/Game/Data/DataTableRow/DT_WeaponItem.DT_WeaponItem"));
-	if (!SourceTable)
-	{
-		OutError = TEXT("DT_WeaponItem 로드 실패");
-		return false;
-	}
-
-	TempWeaponTable.Reset(DuplicateObject<UDataTable>(SourceTable, GameInstance));
-	if (!TempWeaponTable.IsValid())
-	{
-		OutError = TEXT("DT_WeaponItem 복제 실패");
-		return false;
-	}
-
-	TempWeaponFixture = InstallEffectlessWeaponFixture(*TempWeaponTable, InPilotData.StartWeaponID);
-	if (!TempWeaponFixture.IsValid())
-	{
-		OutError = TEXT("시험용 무기 사본 설치 실패");
-		return false;
-	}
-
-	Items->InitializeItemPoolSubsystem(TempWeaponTable.Get(), 1);
-	return Items->GetWeaponItemDataRowByID(InPilotData.StartWeaponID) != nullptr;
+	check(!bRunning && !World.IsValid());
+	ExecutionId = FGuid::NewGuid();
+	ScenarioId = InScenarioId;
+	TimeoutSeconds = InTimeoutSeconds;
+	Stage = EPetAIScenarioStage::Waiting;
+	bLastCleanupSucceeded = true;
+	ElapsedSeconds = 0.f;
+	Summary.Reset();
+	LiveDetail.Reset();
 }
 
-bool FPetAIWorldScenarioRunner::StartScenario(UWorld* InWorld, FName InScenarioId, UPetBaseDataAsset* InPilotData,
-	float InTimeoutSeconds, const FVector& InAnchorLocation, FString& OutError)
+bool FPetAIWorldScenarioRunner::StartScenario(UWorld* InWorld, UPetBaseDataAsset* InPilotData,
+	const FVector& InAnchorLocation, FString& OutError)
 {
-	// 중복 실행 거부 및 입력 검증
-	if (bRunning)
+	// 실제 PIE 준비를 재검증하고 대체 월드나 Pilot 데이터를 만들지 않음
+	if (bRunning || !ExecutionId.IsValid())
 	{
-		OutError = FString::Printf(TEXT("이미 실행 중인 시나리오가 존재함 ExecutionId=%s"), *ExecutionId.ToString());
+		OutError = TEXT("새 실행이 없거나 이미 실행 중인 시나리오가 있음");
 		return false;
 	}
-
-	if (!IsValid(InWorld) || InWorld->bIsTearingDown)
+	if (CheckScenarioPreparation(InWorld, ScenarioId, nullptr, OutError) != EScenarioPreparation::Ready)
 	{
-		OutError = TEXT("유효하지 않은 월드");
 		return false;
 	}
-
-	UPetBaseDataAsset* ResolvedPilot = InPilotData ? InPilotData : LoadObject<UPetBaseDataAsset>(nullptr, PilotDataAssetPath);
+	UPetBaseDataAsset* ResolvedPilot = InPilotData;
 	if (!IsValid(ResolvedPilot) || !ResolvedPilot->UsesStateTreeExecutor())
 	{
-		OutError = TEXT("유효한 StateTree Pilot DA 로드 실패");
+		OutError = TEXT("배치 액터의 유효한 StateTree Pilot DA 로드 실패");
 		return false;
 	}
 
@@ -297,93 +446,63 @@ bool FPetAIWorldScenarioRunner::StartScenario(UWorld* InWorld, FName InScenarioI
 		return false;
 	}
 
-	if (IsPIENavScenario(InScenarioId) && !InWorld->GetGameInstance())
+	// Terrain의 실제 픽스처와 투영을 스폰 전에 확인하고 기존 경로 단언은 러너에서 유지
+	if (ScenarioId == TerrainScenarioId)
 	{
-		OutError = TEXT("P04 실제 Nav 시험은 L_PetCommands의 PIE에서 실행");
+		const AActor* IslandA = FindUniqueFixtureActor(*InWorld, FixtureIslandALabel);
+		const AActor* IslandB = FindUniqueFixtureActor(*InWorld, FixtureIslandBLabel);
+		const AActor* NarrowLedge = FindUniqueFixtureActor(*InWorld, FixtureNarrowLedgeLabel);
+		if (!IslandA || !IslandB || !NarrowLedge)
+		{
+			OutError = FString::Printf(TEXT("Terrain 필수 픽스처 누락 또는 중복 A=%d B=%d Ledge=%d (%s, %s, %s)"),
+				IslandA != nullptr, IslandB != nullptr, NarrowLedge != nullptr, FixtureIslandALabel, FixtureIslandBLabel, FixtureNarrowLedgeLabel);
+			return false;
+		}
+		const FVector SpawnOffset(0., 0., 120.);
+		FixtureIslandALocation = IslandA->GetActorLocation() + SpawnOffset;
+		FixtureIslandBLocation = IslandB->GetActorLocation() + SpawnOffset;
+		FixtureNarrowLedgeLocation = NarrowLedge->GetActorLocation() + SpawnOffset;
+		UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(InWorld);
+		FNavLocation Projected;
+		const FVector Extent(150., 150., 200.);
+		if (!Navigation->ProjectPointToNavigation(FixtureIslandALocation, Projected, Extent)
+			|| !Navigation->ProjectPointToNavigation(FixtureIslandBLocation, Projected, Extent)
+			|| !Navigation->ProjectPointToNavigation(FixtureNarrowLedgeLocation, Projected, Extent))
+		{
+			OutError = TEXT("Terrain 필수 픽스처의 Nav 투영 실패");
+			return false;
+		}
+	}
+
+	UItemPoolSubsystem* Items = InWorld->GetGameInstance()->GetSubsystem<UItemPoolSubsystem>();
+	if (!Items->GetWeaponItemDataRowByID(ResolvedPilot->StartWeaponID))
+	{
+		OutError = FString::Printf(TEXT("PIE 시작 무기 행 누락: %s"), *ResolvedPilot->StartWeaponID.ToString());
 		return false;
 	}
 
-	// 지형 의존 시나리오(T04c/T04d)는 사용자 배치 Fixture 액터 존재 여부를 먼저 확인
-	FixtureIslandALocation = FVector::ZeroVector;
-	FixtureIslandBLocation = FVector::ZeroVector;
-	FixtureNarrowLedgeLocation = FVector::ZeroVector;
-	if (InScenarioId == TerrainScenarioId)
+	// 소유 범위 등록 후 OwnerPawn과 PetManager 생성
+	for (auto It = UnsafeScenarioWorlds.CreateIterator(); It; ++It)
 	{
-		TArray<FString> MissingLabels;
-		AActor* IslandA = FindFixtureActorByLabel(InWorld, FixtureIslandALabel);
-		AActor* IslandB = FindFixtureActorByLabel(InWorld, FixtureIslandBLabel);
-		AActor* NarrowLedge = FindFixtureActorByLabel(InWorld, FixtureNarrowLedgeLabel);
-		if (!IslandA) { MissingLabels.Add(FixtureIslandALabel); }
-		if (!IslandB) { MissingLabels.Add(FixtureIslandBLabel); }
-		if (!NarrowLedge) { MissingLabels.Add(FixtureNarrowLedgeLabel); }
-
-		if (MissingLabels.Num() > 0)
+		if (!It->IsValid())
 		{
-			Stage = EPetAIScenarioStage::Skipped;
-			Summary = FString::Printf(TEXT("[Fixture 미배치] 누락 액터: %s"), *FString::Join(MissingLabels, TEXT(", ")));
-			LiveDetail = TEXT("L_PetCommands에 지정된 단절 섬·협소 단차 배치 및 Nav 빌드 후 재실행 필요");
-			OutError = Summary;
-			return false;
+			It.RemoveCurrent();
 		}
-
-		FixtureIslandALocation = IslandA->GetActorLocation() + FVector(0., 0., 120.);
-		FixtureIslandBLocation = IslandB->GetActorLocation() + FVector(0., 0., 120.);
-		FixtureNarrowLedgeLocation = NarrowLedge->GetActorLocation() + FVector(0., 0., 120.);
 	}
-
-	// Editor World(GameInstance 없음)에서 FunctionalTest가 실행되면 격리 GameInstance/World를 생성해 구동
-	UWorld* TargetWorld = InWorld;
-	if (!TargetWorld->GetGameInstance())
-	{
-		OwnedGameInstance = NewObject<UGameInstance>(GEngine);
-		if (!OwnedGameInstance)
-		{
-			OutError = TEXT("격리 GameInstance 생성 실패");
-			return false;
-		}
-		OwnedGameInstance->AddToRoot();
-		OwnedGameInstance->InitializeStandalone();
-		OwnedWorld = OwnedGameInstance->GetWorld();
-		const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/Engine.GameModeBase"), TRAVEL_Absolute);
-		if (!OwnedWorld || !OwnedWorld->SetGameMode(URL))
-		{
-			Cleanup();
-			OutError = TEXT("격리 World GameMode 설정 실패");
-			return false;
-		}
-		OwnedWorld->CreateAISystem();
-		OwnedWorld->InitializeActorsForPlay(URL);
-		OwnedWorld->BeginPlay();
-		TargetWorld = OwnedWorld;
-	}
-
-	if (!PrepareWeaponFixture(*TargetWorld, *ResolvedPilot, OutError))
-	{
-		Cleanup();
-		return false;
-	}
-
-	// 격리 OwnerPawn·PetManager 및 Pilot Pet 생성
-	ExecutionId = FGuid::NewGuid();
-	ScenarioId = InScenarioId;
-	World = TargetWorld;
+	RunningScenarioWorlds.Add(InWorld);
+	World = InWorld;
 	PilotData.Reset(ResolvedPilot);
-	TimeoutSeconds = InTimeoutSeconds > 0.f ? InTimeoutSeconds : 10.f;
-	ElapsedSeconds = 0.f;
-	IdleStartSeconds = 0.f;
 	ScenarioStep = 0;
 	StepObservedAt = 0.f;
 	BaselineRevisions.Reset();
 	bObservedInFlightInsideArrival = false;
-	bLastCleanupSucceeded = true;
-	Summary.Reset();
 	LiveDetail = TEXT("시작 무기 및 Pilot Pet 준비 중");
 	Stage = EPetAIScenarioStage::PreparingPilot;
 
-	const FVector SpawnAnchor = InScenarioId == TerrainScenarioId ? FixtureIslandALocation : InAnchorLocation;
+	const FVector SpawnAnchor = ScenarioId == TerrainScenarioId ? FixtureIslandALocation : InAnchorLocation;
 	FActorSpawnParameters OwnerParams;
 	OwnerParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	APawn* SpawnedOwner = TargetWorld->SpawnActor<APawn>(APawn::StaticClass(), SpawnAnchor, FRotator::ZeroRotator, OwnerParams);
+	APawn* SpawnedOwner = InWorld->SpawnActor<APawn>(APawn::StaticClass(), SpawnAnchor, FRotator::ZeroRotator, OwnerParams);
 	if (!IsValid(SpawnedOwner))
 	{
 		Cleanup();
@@ -391,7 +510,7 @@ bool FPetAIWorldScenarioRunner::StartScenario(UWorld* InWorld, FName InScenarioI
 		return false;
 	}
 
-	if (IsPIENavScenario(InScenarioId) && !SpawnedOwner->GetRootComponent())
+	if (IsPIENavScenario(ScenarioId) && !SpawnedOwner->GetRootComponent())
 	{
 		USceneComponent* AnchorRoot = NewObject<USceneComponent>(SpawnedOwner);
 		SpawnedOwner->AddInstanceComponent(AnchorRoot);
@@ -416,8 +535,8 @@ bool FPetAIWorldScenarioRunner::StartScenario(UWorld* InWorld, FName InScenarioI
 	}
 
 	UE_LOG(LogTemp, Display, TEXT("[FPetAIWorldScenarioRunner] 시나리오 시작 Id=%s ExecutionId=%s World=%s PIE=%d 요청=%s"),
-		*ScenarioId.ToString(), *ExecutionId.ToString(), *TargetWorld->GetOutermost()->GetName(),
-		TargetWorld->WorldType == EWorldType::PIE, *SpawnRequestId.ToString());
+		*ScenarioId.ToString(), *ExecutionId.ToString(), *InWorld->GetOutermost()->GetName(),
+		InWorld->WorldType == EWorldType::PIE, *SpawnRequestId.ToString());
 	return true;
 }
 
@@ -426,10 +545,12 @@ bool FPetAIWorldScenarioRunner::RequestPetSpawn(UPetManagerComponent& ActiveMana
 	// 콜백에 러너 주소를 남기지 않고 현재 요청의 완료 데이터만 전달
 	PendingSpawn = MakeShared<FSpawnCompletion>();
 	PendingSpawn->ExecutionId = ExecutionId;
+	PendingSpawn->World = World;
 	SpawnRequestId = ActiveManager.RequestSpawnAndAddPet(TEXT("Pet_01"), &Data,
 		[WeakCompletion = TWeakPtr<FSpawnCompletion>(PendingSpawn)](FGuid RequestId, APetCompanionCharacter* Pet)
 		{
-			if (const TSharedPtr<FSpawnCompletion> Completion = WeakCompletion.Pin())
+			if (const TSharedPtr<FSpawnCompletion> Completion = WeakCompletion.Pin();
+				Completion && Completion->World.IsValid() && (!Pet || Pet->GetWorld() == Completion->World.Get()))
 			{
 				Completion->RequestId = RequestId;
 				Completion->Pet = Pet;
@@ -471,7 +592,6 @@ void FPetAIWorldScenarioRunner::ResetStatus()
 	ElapsedSeconds = 0.f;
 	Summary.Reset();
 	LiveDetail.Reset();
-	bLastCleanupSucceeded = true;
 }
 
 FPetAIScenarioResult FPetAIWorldScenarioRunner::FailAndCleanup(const FString& Reason, EPetAIScenarioStage TerminalStage)
@@ -528,13 +648,6 @@ FPetAIScenarioResult FPetAIWorldScenarioRunner::TickScenario(float DeltaSeconds)
 			EPetAIScenarioStage::TimedOut);
 	}
 
-	// 자체 격리 World를 소유한 경우 매 프레임 틱 진행
-	if (OwnedWorld && !OwnedWorld->bIsTearingDown)
-	{
-		++GFrameCounter;
-		OwnedWorld->Tick(LEVELTICK_All, FMath::Max(DeltaSeconds, 0.016f));
-	}
-
 	UWorld* ActiveWorld = World.Get();
 	UPetManagerComponent* ActiveManager = Manager.Get();
 	if (!IsValid(ActiveWorld) || ActiveWorld->bIsTearingDown || !IsValid(ActiveManager))
@@ -545,7 +658,8 @@ FPetAIScenarioResult FPetAIWorldScenarioRunner::TickScenario(float DeltaSeconds)
 	// 현재 실행의 비동기 스폰 결과 접수
 	if (Stage == EPetAIScenarioStage::PreparingPilot || Stage == EPetAIScenarioStage::PreparingZeroHP)
 	{
-		if (!PendingSpawn || PendingSpawn->ExecutionId != ExecutionId || PendingSpawn->RequestId != SpawnRequestId)
+		if (!PendingSpawn || PendingSpawn->ExecutionId != ExecutionId || PendingSpawn->World != World
+			|| PendingSpawn->RequestId != SpawnRequestId)
 		{
 			return {};
 		}
@@ -572,21 +686,19 @@ FPetAIScenarioResult FPetAIWorldScenarioRunner::TickScenario(float DeltaSeconds)
 			return {};
 		}
 
-		if (OwnedWorld && SpawnedPet->GetCharacterMovement())
-		{
-			// 바닥이 없는 격리 World의 낙하 제외
-			SpawnedPet->GetCharacterMovement()->GravityScale = 0.f;
-			SpawnedPet->GetCharacterMovement()->StopMovementImmediately();
-		}
-		if (NeedsFourPetsScenario(ScenarioId) && ActiveManager->GetPetCount() < 4)
+		if (ActiveManager->GetPetCount() < GetRequiredPetCountForScenario(ScenarioId))
 		{
 			if (!AlivePet.IsValid())
 			{
 				AlivePet = SpawnedPet;
 			}
+			else if (!SecondaryPet.IsValid())
+			{
+				SecondaryPet = SpawnedPet;
+			}
 			if (!RequestPetSpawn(*ActiveManager, *PilotData.Get()))
 			{
-				return FailAndCleanup(TEXT("P04 네 슬롯 시험의 추가 Pet 스폰 요청 거부"));
+				return FailAndCleanup(TEXT("다중 슬롯 시험의 추가 Pet 스폰 요청 거부"));
 			}
 			return {};
 		}
@@ -595,7 +707,11 @@ FPetAIScenarioResult FPetAIWorldScenarioRunner::TickScenario(float DeltaSeconds)
 		{
 			AlivePet = SpawnedPet;
 		}
-		InitialAliveLocation = SpawnedPet->GetActorLocation();
+		else if (!SecondaryPet.IsValid() && SpawnedPet != AlivePet.Get())
+		{
+			SecondaryPet = SpawnedPet;
+		}
+		InitialAliveLocation = AlivePet->GetActorLocation();
 		IdleStartSeconds = ElapsedSeconds;
 		if (ScenarioId == ReturnScenarioId)
 		{
@@ -636,6 +752,34 @@ FPetAIScenarioResult FPetAIWorldScenarioRunner::TickScenario(float DeltaSeconds)
 		else if (ScenarioId == SkillApproachInvalidationScenarioId)
 		{
 			Stage = EPetAIScenarioStage::VerifySkillApproachInvalidation;
+		}
+		else if (ScenarioId == DirectAttackTacticsScenarioId)
+		{
+			Stage = EPetAIScenarioStage::VerifyDirectAttackTactics;
+		}
+		else if (ScenarioId == GuardDirectAttackBatchScenarioId)
+		{
+			Stage = EPetAIScenarioStage::VerifyGuardDirectAttackBatch;
+		}
+		else if (ScenarioId == RecallReplacementAndSkillScenarioId)
+		{
+			Stage = EPetAIScenarioStage::VerifyRecallReplacementAndSkill;
+		}
+		else if (ScenarioId == AttackDuringAutoReturnScenarioId)
+		{
+			Stage = EPetAIScenarioStage::VerifyAttackDuringAutoReturn;
+		}
+		else if (ScenarioId == DirectInteractionPriorityScenarioId)
+		{
+			Stage = EPetAIScenarioStage::VerifyDirectInteractionPriority;
+		}
+		else if (ScenarioId == InteractionCancellationScenarioId)
+		{
+			Stage = EPetAIScenarioStage::VerifyInteractionCancellation;
+		}
+		else if (ScenarioId == SkillGuardInteractCrossoverScenarioId)
+		{
+			Stage = EPetAIScenarioStage::VerifySkillGuardInteractCrossover;
 		}
 		else
 		{
@@ -714,6 +858,34 @@ FPetAIScenarioResult FPetAIWorldScenarioRunner::TickScenario(float DeltaSeconds)
 	if (Stage == EPetAIScenarioStage::VerifySkillApproachInvalidation)
 	{
 		return TickSkillApproachInvalidationScenario(*Pet, *AI);
+	}
+	if (Stage == EPetAIScenarioStage::VerifyDirectAttackTactics)
+	{
+		return TickDirectAttackTacticsScenario(*Pet, *AI);
+	}
+	if (Stage == EPetAIScenarioStage::VerifyGuardDirectAttackBatch)
+	{
+		return TickGuardDirectAttackBatchScenario(*Pet, *AI);
+	}
+	if (Stage == EPetAIScenarioStage::VerifyRecallReplacementAndSkill)
+	{
+		return TickRecallReplacementAndSkillScenario(*Pet, *AI);
+	}
+	if (Stage == EPetAIScenarioStage::VerifyAttackDuringAutoReturn)
+	{
+		return TickAttackDuringAutoReturnScenario(*Pet, *AI);
+	}
+	if (Stage == EPetAIScenarioStage::VerifyDirectInteractionPriority)
+	{
+		return TickDirectInteractionPriorityScenario(*Pet, *AI);
+	}
+	if (Stage == EPetAIScenarioStage::VerifyInteractionCancellation)
+	{
+		return TickInteractionCancellationScenario(*Pet, *AI);
+	}
+	if (Stage == EPetAIScenarioStage::VerifySkillGuardInteractCrossover)
+	{
+		return TickSkillGuardInteractCrossoverScenario(*Pet, *AI);
 	}
 
 	// 1단계: Alive 상태에서 Idle 유지·변위 허용오차·단일 ST Brain 확인
@@ -1898,14 +2070,41 @@ FPetAIScenarioResult FPetAIWorldScenarioRunner::TickFreeRoamCombatScenario(APetC
 
 bool FPetAIWorldScenarioRunner::Cleanup()
 {
+	if (World.IsExplicitlyNull())
+	{
+		return bLastCleanupSucceeded;
+	}
+
 	// 시험 결과 구독을 스폰·월드 정리 전에 회수
 	if (APetCompanionCharacter* Pet = AlivePet.Get(); IsValid(Pet) && RecallResultHandle.IsValid())
 	{
 		Pet->OnPetCommandResults.Remove(RecallResultHandle);
 	}
+	if (APetCompanionCharacter* Pet2 = SecondaryPet.Get(); IsValid(Pet2) && SecondPetResultHandle.IsValid())
+	{
+		Pet2->OnPetCommandResults.Remove(SecondPetResultHandle);
+	}
+	if (APetCompanionCharacter* Pet = AlivePet.Get(); IsValid(Pet) && SkillCastResultHandle.IsValid())
+	{
+		if (UPetCombatComponent* Combat = Pet->GetCombatComponent(); IsValid(Combat))
+		{
+			Combat->OnActiveSkillCastEnded.Remove(SkillCastResultHandle);
+		}
+	}
+	SkillCastResultHandle.Reset();
 	RecallResultHandle.Reset();
+	SecondPetResultHandle.Reset();
 	RecallOrderSequence = 0;
+	SecondaryOrderSequence = 0;
 	RecallResults.Reset();
+	SecondaryResults.Reset();
+	SecondaryPet.Reset();
+	P07HealthSnapshot = 0.f;
+	P07IntSnapshot = 0;
+	P07ExecIdSnapshot = 0;
+	P07TokenSnapshot = 0;
+	bP07FlagA = false;
+	bP07FlagB = false;
 	ImmediateMoveId = 0;
 	bInjectedStaleMove = false;
 	bShiftedFollowAnchor = false;
@@ -1916,7 +2115,15 @@ bool FPetAIWorldScenarioRunner::Cleanup()
 	// 대기 완료를 먼저 무효화한 뒤 시험 Owner의 EndPlay에서 요청 취소
 	PendingSpawn.Reset();
 	SpawnRequestId.Invalidate();
-	bool bCleanupOk = true;
+	bool bCleanupOk = bLastCleanupSucceeded;
+	const auto DestroyTestActor = [&bCleanupOk](AActor* Actor)
+	{
+		if (IsValid(Actor) && !Actor->IsActorBeingDestroyed() && !Actor->Destroy())
+		{
+			bCleanupOk = false;
+			UE_LOG(LogTemp, Error, TEXT("[FPetAIWorldScenarioRunner] 시험 액터 제거 실패 Actor=%s"), *Actor->GetPathName());
+		}
+	};
 	if (UPetManagerComponent* ActiveManager = Manager.Get())
 	{
 		const TArray<TObjectPtr<APetCompanionCharacter>> RemainingPets = ActiveManager->GetPetList();
@@ -1935,10 +2142,7 @@ bool FPetAIWorldScenarioRunner::Cleanup()
 
 	for (const TWeakObjectPtr<AActor>& Tracked : SpawnedTestActors)
 	{
-		if (AActor* Actor = Tracked.Get(); IsValid(Actor) && !Actor->IsActorBeingDestroyed())
-		{
-			Actor->Destroy();
-		}
+		DestroyTestActor(Tracked.Get());
 	}
 	SpawnedTestActors.Reset();
 	ObservedDamageSnapshot = 0.f;
@@ -1947,24 +2151,10 @@ bool FPetAIWorldScenarioRunner::Cleanup()
 	ObservedSkillCastCount = 0;
 	LastObservedCastSkillId = NAME_None;
 
-	if (APetCompanionCharacter* Pet = AlivePet.Get(); IsValid(Pet) && !Pet->IsActorBeingDestroyed())
-	{
-		if (UPetCombatComponent* Combat = Pet->GetCombatComponent(); IsValid(Combat) && SkillCastResultHandle.IsValid())
-		{
-			Combat->OnActiveSkillCastEnded.Remove(SkillCastResultHandle);
-		}
-		Pet->Destroy();
-	}
-	SkillCastResultHandle.Reset();
+	DestroyTestActor(AlivePet.Get());
 	KeptSkillFixtures.Reset();
-	if (APetCompanionCharacter* Pet = ZeroHPPet.Get(); IsValid(Pet) && !Pet->IsActorBeingDestroyed())
-	{
-		Pet->Destroy();
-	}
-	if (APawn* Owner = OwnerPawn.Get(); IsValid(Owner) && !Owner->IsActorBeingDestroyed())
-	{
-		Owner->Destroy();
-	}
+	DestroyTestActor(ZeroHPPet.Get());
+	DestroyTestActor(OwnerPawn.Get());
 
 	ReturnCheck = 0;
 	ScenarioStep = 0;
@@ -1977,33 +2167,16 @@ bool FPetAIWorldScenarioRunner::Cleanup()
 	ZeroHPPet.Reset();
 	Manager.Reset();
 	OwnerPawn.Reset();
-	World.Reset();
 	PilotData.Reset();
 	ZeroHPData.Reset();
-	TempWeaponTable.Reset();
-	TempWeaponFixture.Reset();
 
-	if (OwnedWorld)
+	// 첫 실패를 같은 PIE의 모든 실행 경로에 적용하고 시도 ID는 진단용으로 보존
+	if (!bCleanupOk && World.IsValid())
 	{
-		OwnedWorld->EndPlay(EEndPlayReason::EndPlayInEditor);
+		UnsafeScenarioWorlds.Add(World);
 	}
-	if (OwnedGameInstance)
-	{
-		OwnedGameInstance->Shutdown();
-	}
-	if (OwnedWorld && GEngine)
-	{
-		GEngine->DestroyWorldContext(OwnedWorld);
-		OwnedWorld->DestroyWorld(false);
-	}
-	if (OwnedGameInstance)
-	{
-		OwnedGameInstance->RemoveFromRoot();
-	}
-	OwnedWorld = nullptr;
-	OwnedGameInstance = nullptr;
-
-	ExecutionId.Invalidate();
+	RunningScenarioWorlds.Remove(World);
+	World.Reset();
 	bRunning = false;
 	bLastCleanupSucceeded = bCleanupOk;
 	return bCleanupOk;
@@ -2048,6 +2221,11 @@ static bool PopulateAndCompilePetStateTree(UStateTree* StateTree, bool bRuntimeT
 		CastingState.AddEnterCondition<FPetSTCondition_DesiredAction>().GetInstanceData().RequiredAction = EPetAIAction::Casting;
 		CastingState.AddTask<FPetSTTask_Casting>();
 		CastingState.AddTransition(EStateTreeTransitionTrigger::OnStateCompleted, EStateTreeTransitionType::GotoState, &AutonomousState);
+
+		UStateTreeState& InteractingState = AutonomousState.AddChildState(TEXT("Interacting"), EStateTreeStateType::State);
+		InteractingState.AddEnterCondition<FPetSTCondition_DesiredAction>().GetInstanceData().RequiredAction = EPetAIAction::Interacting;
+		InteractingState.AddTask<FPetSTTask_Interacting>();
+		InteractingState.AddTransition(EStateTreeTransitionTrigger::OnStateCompleted, EStateTreeTransitionType::GotoState, &AutonomousState);
 
 		UStateTreeState& ReturnState = AutonomousState.AddChildState(TEXT("Returning"), EStateTreeStateType::State);
 		ReturnState.AddEnterCondition<FPetSTCondition_DesiredAction>().GetInstanceData().RequiredAction = EPetAIAction::Returning;
@@ -2309,63 +2487,198 @@ APetCommandsFunctionalTest::APetCommandsFunctionalTest(const FObjectInitializer&
 	bIsEnabled = true;
 }
 
+bool APetCommandsFunctionalTest::IsEditorOnlyLoadedInPIE() const
+{
+	// Editor 전용 네이티브 및 BP 테스트 클래스에도 엔진이 PIE를 요청하도록 지정
+	return true;
+}
+
+void APetCommandsFunctionalTest::BeginPlay()
+{
+	bPIEBeganUnderAutomation = GIsAutomationTesting;
+	Super::BeginPlay();
+}
+
+bool APetCommandsFunctionalTest::CanRunFromCurrentEntry(FString& OutReason) const
+{
+	if (!OwningAutomationTest)
+	{
+		if (!bDashboardAttempt)
+		{
+			OutReason = TEXT("활성 Automation 또는 명시적인 ImGui 실행 요청이 없음");
+		}
+		return bDashboardAttempt;
+	}
+	if (!bPIEBeganUnderAutomation)
+	{
+		OutReason = TEXT("이미 열려 있던 사용자 PIE에서는 네이티브 실행을 시작할 수 없음");
+		return false;
+	}
+	const FString ExpectedTestSuffix = TEXT(".L_PetCommands.") + GetActorLabel();
+	if (!FAutomationTestFramework::Get().GetCurrentTestFullPath().EndsWith(ExpectedTestSuffix, ESearchCase::CaseSensitive))
+	{
+		OutReason = FString::Printf(TEXT("선택한 네이티브 테스트와 배치 액터 라벨 불일치: %s"), *GetActorLabel());
+		return false;
+	}
+	return true;
+}
+
+const TCHAR* APetCommandsFunctionalTest::GetAttemptRoute() const
+{
+	if (OwningAutomationTest)
+	{
+		return TEXT("Native");
+	}
+	return bDashboardAttempt ? TEXT("ImGui") : TEXT("Unowned");
+}
+
+void APetCommandsFunctionalTest::PrepareTest()
+{
+	LastFailure.Reset();
+	PreparationReason.Reset();
+	TerminalStage.Reset();
+	Runner.BeginAttempt(ScenarioId, TimeLimit);
+
+	FAutomationTestFramework& Framework = FAutomationTestFramework::Get();
+	OwningAutomationTest = GIsAutomationTesting ? Framework.GetCurrentTest() : nullptr;
+	bDashboardAttempt = bDashboardRunAuthorized && !OwningAutomationTest;
+	bDashboardRunAuthorized = false;
+	if (OwningAutomationTest)
+	{
+		AutomationTestEndHandle = Framework.OnTestEndEvent.AddUObject(this, &APetCommandsFunctionalTest::OnAutomationTestEnded);
+	}
+
+	LogScenarioAttempt(TEXT("Prepare"), GetAttemptRoute(),
+		this, GetWorld(), ScenarioId, Runner.GetExecutionId(), FString());
+	Super::PrepareTest();
+}
+
+bool APetCommandsFunctionalTest::IsReady_Implementation()
+{
+	// 일시적 준비 부족만 대기하고 잘못된 월드 또는 액터는 StartTest에서 오류로 확정
+	return !CanRunFromCurrentEntry(PreparationReason)
+		|| CheckScenarioPreparation(GetWorld(), ScenarioId, this, PreparationReason) != EScenarioPreparation::Waiting;
+}
+
 void APetCommandsFunctionalTest::StartTest()
 {
-	Super::StartTest();
-	LastFailure.Reset();
-
+	// Blueprint 시작 이벤트 전에 월드와 액터를 다시 확인
 	FString Error;
-	UPetBaseDataAsset* LoadedPilot = PilotPetDataAsset.LoadSynchronous();
-	if (!Runner.StartScenario(GetWorld(), ScenarioId, LoadedPilot, TimeLimit, GetActorLocation(), Error))
+	if (!CanRunFromCurrentEntry(Error) || CheckScenarioPreparation(GetWorld(), ScenarioId, this, Error) != EScenarioPreparation::Ready
+		|| !Runner.StartScenario(GetWorld(), PilotPetDataAsset.LoadSynchronous(), GetActorLocation(), Error))
 	{
-		const FPetAIScenarioStatus Status = Runner.GetStatus();
-		if (Status.Stage == EPetAIScenarioStage::Skipped)
-		{
-			FinishTest(EFunctionalTestResult::Invalid, Error);
-		}
-		else
-		{
-			FinishTest(EFunctionalTestResult::Failed, Error);
-		}
+		TerminalStage = EPetAIScenarioStage::Failed;
+		FinishTest(EFunctionalTestResult::Failed, Error);
+		return;
 	}
+
+	LogScenarioAttempt(TEXT("Start"), GetAttemptRoute(),
+		this, GetWorld(), ScenarioId, Runner.GetExecutionId(), FString());
+	Super::StartTest();
+}
+
+void APetCommandsFunctionalTest::OnTimeout()
+{
+	TerminalStage = EPetAIScenarioStage::TimedOut;
+	FinishTest(EFunctionalTestResult::Failed, PreparationReason.IsEmpty()
+		? TEXT("Functional Test 실행 제한 시간 초과")
+		: FString::Printf(TEXT("Functional Test 준비 제한 시간 초과: %s"), *PreparationReason));
 }
 
 FPetAIScenarioStatus APetCommandsFunctionalTest::GetScenarioStatus() const
 {
 	FPetAIScenarioStatus Status = Runner.GetStatus();
-	if (!LastFailure.IsEmpty()
-		&& Status.Stage != EPetAIScenarioStage::Skipped
-		&& Status.Stage != EPetAIScenarioStage::Aborted
-		&& Status.Stage != EPetAIScenarioStage::TimedOut)
+	if (TerminalStage.IsSet())
 	{
-		Status.Stage = EPetAIScenarioStage::Failed;
+		Status.Stage = TerminalStage.GetValue();
+	}
+	if (!LastFailure.IsEmpty())
+	{
 		Status.Summary = LastFailure;
+	}
+	else if (Status.Stage == EPetAIScenarioStage::Waiting && IsRunning())
+	{
+		Status.Stage = EPetAIScenarioStage::PreparingPilot;
+		Status.LiveDetail = PreparationReason;
 	}
 	return Status;
 }
 
 void APetCommandsFunctionalTest::RequestAbort(const FString& Reason)
 {
-	const FPetAIScenarioResult AbortResult = Runner.AbortScenario(Reason);
+	bDashboardRunAuthorized = false;
 	if (IsRunning())
 	{
-		FinishTest(EFunctionalTestResult::Failed, AbortResult.Summary);
+		TerminalStage = EPetAIScenarioStage::Aborted;
+		FinishTest(EFunctionalTestResult::Failed, Reason);
 	}
+}
+
+void APetCommandsFunctionalTest::AuthorizeDashboardRun()
+{
+	bDashboardRunAuthorized = true;
 }
 
 void APetCommandsFunctionalTest::ResetRunnerState()
 {
-	LastFailure.Reset();
-	Runner.ResetStatus();
+	bDashboardRunAuthorized = false;
+	if (!IsRunning())
+	{
+		LastFailure.Reset();
+		PreparationReason.Reset();
+		TerminalStage.Reset();
+		Runner.ResetStatus();
+	}
 }
 
 void APetCommandsFunctionalTest::FinishTest(EFunctionalTestResult TestResult, const FString& Message)
 {
-	if (IsRunning() && TestResult != EFunctionalTestResult::Succeeded)
+	if (!IsRunning())
 	{
-		LastFailure = Message.IsEmpty() ? LexToString(TestResult) : Message;
+		return;
 	}
-	Super::FinishTest(TestResult, Message);
+
+	// 엔진이 성공을 확정하기 전에 콜백과 시험 소유 상태를 회수
+	const TCHAR* Route = GetAttemptRoute();
+	DetachAutomationTest();
+	const FPetAIScenarioStatus ScenarioStatus = Runner.GetStatus();
+	const bool bAssertionsPassed = ScenarioStatus.Stage == EPetAIScenarioStage::Passed;
+	const bool bCleanupSucceeded = Runner.Cleanup();
+	FString FinalMessage = Message;
+	if (TestResult == EFunctionalTestResult::Succeeded && !bAssertionsPassed)
+	{
+		TestResult = EFunctionalTestResult::Failed;
+		FinalMessage = TEXT("기존 시나리오 단언이 끝나기 전에 성공 요청이 발생함");
+	}
+	if (!bCleanupSucceeded)
+	{
+		TestResult = EFunctionalTestResult::Failed;
+	}
+	if (TestResult != EFunctionalTestResult::Succeeded)
+	{
+		LastFailure = FinalMessage.IsEmpty() ? LexToString(TestResult) : FinalMessage;
+		if (!bCleanupSucceeded)
+		{
+			LastFailure += TEXT(" / 시험 소유 상태 정리 실패");
+		}
+		FinalMessage = LastFailure;
+	}
+	const EPetAIScenarioStage Stage = TerminalStage.Get(ScenarioStatus.Stage);
+	const TCHAR* Outcome = Stage == EPetAIScenarioStage::Aborted ? TEXT("Aborted")
+		: Stage == EPetAIScenarioStage::TimedOut ? TEXT("TimedOut")
+		: TestResult == EFunctionalTestResult::Succeeded ? TEXT("Passed") : TEXT("Failed");
+	if (TestResult != EFunctionalTestResult::Succeeded
+		&& Stage != EPetAIScenarioStage::Aborted && Stage != EPetAIScenarioStage::TimedOut)
+	{
+		TerminalStage = EPetAIScenarioStage::Failed;
+	}
+	const TCHAR* Assertions = bAssertionsPassed ? TEXT("Passed")
+		: ScenarioStatus.Stage == EPetAIScenarioStage::Waiting ? TEXT("NotRun")
+		: ScenarioStatus.Stage == EPetAIScenarioStage::Failed ? TEXT("Failed") : TEXT("Incomplete");
+	LogScenarioAttempt(TEXT("Terminal"), Route, this, GetWorld(), ScenarioId, Runner.GetExecutionId(),
+		FString::Printf(TEXT("Outcome=%s Assertions=%s Cleanup=%s ElapsedSeconds=%.3f Detail=%s"),
+			Outcome, Assertions, bCleanupSucceeded ? TEXT("Passed") : TEXT("Failed"), ScenarioStatus.ElapsedSeconds, *FinalMessage));
+	Super::FinishTest(TestResult, FinalMessage);
 }
 
 void APetCommandsFunctionalTest::Tick(float DeltaSeconds)
@@ -2386,14 +2699,36 @@ void APetCommandsFunctionalTest::Tick(float DeltaSeconds)
 
 void APetCommandsFunctionalTest::CleanUp()
 {
-	Runner.Cleanup();
+	if (IsRunning())
+	{
+		RequestAbort(TEXT("Functional Testing Manager 정리 중 중단"));
+	}
 	Super::CleanUp();
 }
 
 void APetCommandsFunctionalTest::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	Runner.Cleanup();
+	RequestAbort(TEXT("PIE 월드 종료 중 중단"));
+	DetachAutomationTest();
 	Super::EndPlay(EndPlayReason);
+}
+
+void APetCommandsFunctionalTest::OnAutomationTestEnded(FAutomationTestBase* Test)
+{
+	if (Test == OwningAutomationTest)
+	{
+		RequestAbort(TEXT("Automation 실행 종료로 시나리오 중단"));
+	}
+}
+
+void APetCommandsFunctionalTest::DetachAutomationTest()
+{
+	if (AutomationTestEndHandle.IsValid())
+	{
+		FAutomationTestFramework::Get().OnTestEndEvent.Remove(AutomationTestEndHandle);
+		AutomationTestEndHandle.Reset();
+	}
+	OwningAutomationTest = nullptr;
 }
 
 bool FPetAITestAssetBuilder::CreateAndSaveP04TestAssets(FString& OutError)
@@ -3255,6 +3590,1580 @@ bool FPetAITestAssetBuilder::CreateAndSaveP06TestAssets(FString& OutError)
 	return true;
 }
 
+FPetAIScenarioResult FPetAIWorldScenarioRunner::TickDirectAttackTacticsScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI)
+{
+	UWorld* ActiveWorld = World.Get();
+	APawn* Owner = OwnerPawn.Get();
+	UPetManagerComponent* ActiveManager = Manager.Get();
+	if (!IsValid(ActiveWorld) || !IsValid(Owner) || !IsValid(ActiveManager) || !PilotData.IsValid())
+	{
+		return FailAndCleanup(TEXT("T07a 시험 컨텍스트 무효"));
+	}
+
+	const float ReturnRadius = PilotData->ReturnSettings.ReturnStartRadius;
+
+	// 단계 0: Owner/Pet을 안전한 Nav 원점(-700,0,100)에 배치하고 자율 적 A + Follow 경계 외부 적 B 스폰 후 직접 AttackTarget B 발령
+	if (ScenarioStep == 0)
+	{
+		ActiveManager->SelectPetSlot(1);
+		RecallResultHandle = Pet.OnPetCommandResults.AddLambda([this](const TArray<FPetCommandResult>& Results)
+		{
+			RecallResults.Append(Results);
+		});
+
+		FPetCommand AutoOff;
+		AutoOff.Kind = EPetCommandKind::SetAutoSkill;
+		AutoOff.bEnabled = false;
+		ActiveManager->DispatchSelected(AutoOff);
+
+		const FVector BaseLoc(-700.f, 0.f, 100.f);
+		Owner->SetActorLocation(BaseLoc);
+		Pet.SetActorLocation(BaseLoc);
+
+		ABaseEnemyCharacter* EnemyA = SpawnPIECombatEnemy(ActiveWorld, BaseLoc + FVector(240.f, 220.f, 0.f), SpawnedTestActors, 5000.f);
+		ABaseEnemyCharacter* EnemyB = SpawnPIECombatEnemy(ActiveWorld, BaseLoc + FVector(ReturnRadius + 300.f, 0.f, 0.f), SpawnedTestActors, 15.f);
+		if (!EnemyA || !EnemyB)
+		{
+			return FailAndCleanup(TEXT("T07a 적 A/B 스폰 실패"));
+		}
+
+		const FCombatTargetRef RefB = FCombatTargetRef::Capture(EnemyB);
+		P07TokenSnapshot = RefB.ActivationGeneration;
+		FPetCommand AttackB;
+		AttackB.Kind = EPetCommandKind::Attack;
+		AttackB.Enemy = RefB;
+		const auto Res = ActiveManager->DispatchSelected(AttackB);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07a Follow 경계 외부 직접 AttackTarget B 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		bP07FlagA = false;
+		LiveDetail = TEXT("단계 0: Follow 경계 외부 적 B 직접 공격 진행 및 근접 적 C 유지 확인");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 1: 접근/공격 중 근접 적 C 스폰 → 대상 B 유지 및 실제 처치 완료(Completed) 대기
+	if (ScenarioStep == 1)
+	{
+		ABaseEnemyCharacter* EnemyB = SpawnedTestActors.IsValidIndex(1) ? Cast<ABaseEnemyCharacter>(SpawnedTestActors[1].Get()) : nullptr;
+		if (!bP07FlagA && (AI.GetActiveExecutionKey().Action == EPetAIAction::Approaching || AI.GetActiveExecutionKey().Action == EPetAIAction::Attacking))
+		{
+			SpawnPIECombatEnemy(ActiveWorld, Pet.GetActorLocation() + FVector(150.f, -150.f, 0.f), SpawnedTestActors, 5000.f);
+			bP07FlagA = true;
+		}
+
+		if (AI.GetActiveExecutionKey().Action == EPetAIAction::Attacking && EnemyB && EnemyB->IsCombatReady())
+		{
+			if (AI.GetActiveExecutionKey().TargetActor.Get() != EnemyB)
+			{
+				return FailAndCleanup(TEXT("T07a 더 가까운 적 C 출현 후 직접 공격 대상 B를 이탈함"));
+			}
+		}
+
+		const bool bBCompleted = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		if (!bBCompleted)
+		{
+			return {};
+		}
+
+		// C·A를 정리하여 순수 Follow 경계 복귀 확인
+		for (int32 i = 0; i < SpawnedTestActors.Num(); ++i)
+		{
+			if (AActor* A = SpawnedTestActors[i].Get(); IsValid(A) && !A->IsActorBeingDestroyed())
+			{
+				A->Destroy();
+			}
+		}
+		SpawnedTestActors.Reset();
+		LiveDetail = TEXT("단계 1: 적 B 처치 완료 → Follow 경계 내부 복귀 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 2: Follow 경계 내부 복귀 확인 → Free 전환 후 적 D 직접 공격 발령
+	if (ScenarioStep == 2)
+	{
+		if (FVector::Dist2D(Pet.GetNavAgentLocation(), Owner->GetNavAgentLocation()) > ReturnRadius)
+		{
+			return {};
+		}
+
+		FPetCommand FreeCmd;
+		FreeCmd.Kind = EPetCommandKind::SetTactic;
+		FreeCmd.Tactic = EPetTactic::Free;
+		ActiveManager->DispatchSelected(FreeCmd);
+
+		ABaseEnemyCharacter* EnemyD = SpawnPIECombatEnemy(ActiveWorld, Pet.GetActorLocation() + FVector(260.f, 0.f, 0.f), SpawnedTestActors, 15.f);
+		if (!EnemyD)
+		{
+			return FailAndCleanup(TEXT("T07a Free 검증용 적 D 스폰 실패"));
+		}
+
+		FPetCommand AttackD;
+		AttackD.Kind = EPetCommandKind::Attack;
+		AttackD.Enemy = FCombatTargetRef::Capture(EnemyD);
+		const auto Res = ActiveManager->DispatchSelected(AttackD);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07a Free 직접 AttackTarget D 수락 실패"));
+		}
+		SecondaryOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 2: Free 직접 AttackTarget D 처치 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 3: 적 D 처치 완료 후 Free Roaming 재개 확인
+	if (ScenarioStep == 3)
+	{
+		const bool bDCompleted = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == SecondaryOrderSequence && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		if (!bDCompleted)
+		{
+			return {};
+		}
+		LiveDetail = TEXT("단계 3: Free 적 D 처치 완료 → Roaming 재개 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	if (ScenarioStep == 4)
+	{
+		if (AI.GetActiveExecutionKey().Action != EPetAIAction::Roaming)
+		{
+			return {};
+		}
+
+		UE_LOG(LogTemp, Display, TEXT("[T07a_DirectAttackTactics] 완료 OrderB=%llu GenB=%llu OrderD=%llu"),
+			RecallOrderSequence, P07TokenSnapshot, SecondaryOrderSequence);
+		const bool bCleanupOk = Cleanup();
+		Stage = EPetAIScenarioStage::Passed;
+		Summary = TEXT("T07a Follow 경계 우회·대상 유지·확정 처치 후 Follow 복귀 및 Free Roaming 재개 통과");
+		LiveDetail = TEXT("모든 T07a 단언 통과");
+		FPetAIScenarioResult PassResult;
+		PassResult.bFinished = true;
+		PassResult.bPassed = true;
+		PassResult.bCleanupSucceeded = bCleanupOk;
+		PassResult.Summary = Summary;
+		return PassResult;
+	}
+
+	return {};
+}
+
+FPetAIScenarioResult FPetAIWorldScenarioRunner::TickGuardDirectAttackBatchScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI)
+{
+	UWorld* ActiveWorld = World.Get();
+	APawn* Owner = OwnerPawn.Get();
+	UPetManagerComponent* ActiveManager = Manager.Get();
+	if (!IsValid(ActiveWorld) || !IsValid(Owner) || !IsValid(ActiveManager) || !PilotData.IsValid())
+	{
+		return FailAndCleanup(TEXT("T07b 시험 컨텍스트 무효"));
+	}
+
+	const float ReturnRadius = PilotData->ReturnSettings.ReturnStartRadius;
+	const float GuardTol = PilotData->CombatSettings.IsValid() ? PilotData->CombatSettings.GuardBoundaryTolerance : 40.f;
+	const float EffectiveRadius = FMath::Max(0.f, ReturnRadius - GuardTol);
+	const float AttackRange = Pet.GetAttackRange();
+	const FVector GuardAnchor(-800.f, 0.f, 100.f);
+
+	// 단계 0: Guard 설정 및 내부 유효 사격 지점 적 1기 직접 공격 검증
+	if (ScenarioStep == 0)
+	{
+		ActiveManager->SelectPetSlot(1);
+		RecallResultHandle = Pet.OnPetCommandResults.AddLambda([this](const TArray<FPetCommandResult>& Results)
+		{
+			RecallResults.Append(Results);
+		});
+
+		FPetCommand AutoOff;
+		AutoOff.Kind = EPetCommandKind::SetAutoSkill;
+		AutoOff.bEnabled = false;
+		ActiveManager->DispatchSelected(AutoOff);
+
+		Owner->SetActorLocation(GuardAnchor);
+		Pet.SetActorLocation(GuardAnchor);
+
+		FPetCommand GuardCmd;
+		GuardCmd.Kind = EPetCommandKind::SetTactic;
+		GuardCmd.Tactic = EPetTactic::Guard;
+		GuardCmd.GuardLocation = GuardAnchor;
+		const auto GuardRes = ActiveManager->DispatchSelected(GuardCmd);
+		if (GuardRes.Num() != 1 || GuardRes[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07b Guard 설정 실패"));
+		}
+
+		// 내부 유효 지점(Guard 내부 사격 가능)
+		ABaseEnemyCharacter* InternalEnemy = SpawnPIECombatEnemy(ActiveWorld, GuardAnchor + FVector(FMath::Min(ReturnRadius * 0.7f, AttackRange + 140.f), 0.f, 0.f), SpawnedTestActors, 15.f);
+		if (!InternalEnemy)
+		{
+			return FailAndCleanup(TEXT("T07b 내부 적 스폰 실패"));
+		}
+
+		FPetCommand AttackInternal;
+		AttackInternal.Kind = EPetCommandKind::Attack;
+		AttackInternal.Enemy = FCombatTargetRef::Capture(InternalEnemy);
+		const auto Res = ActiveManager->DispatchSelected(AttackInternal);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07b 내부 직접 Attack 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 0: Guard 내부 유효 지점 직접 공격 완료 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 1: 내부 적 처치 완료 및 1배치 확인 → 기하 불가(ProvenOutside) 적 발령
+	if (ScenarioStep == 1)
+	{
+		const bool bInternalDone = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		if (!bInternalDone)
+		{
+			return {};
+		}
+		if (AI.GetLastDirectAttackBatchCount() != 1)
+		{
+			return FailAndCleanup(FString::Printf(TEXT("T07b 내부 직접 공격 배치 수 위반 (실제=%d 기대=1)"), AI.GetLastDirectAttackBatchCount()));
+		}
+
+		// 기하 불가 거리(ReturnRadius + AttackRange + 250cm)
+		const float ProvenOutsideDist = ReturnRadius + AttackRange + 250.f;
+		ABaseEnemyCharacter* FarEnemy = SpawnPIECombatEnemy(ActiveWorld, GuardAnchor + FVector(ProvenOutsideDist, 0.f, 0.f), SpawnedTestActors, 5000.f);
+		if (!FarEnemy)
+		{
+			return FailAndCleanup(TEXT("T07b ProvenOutside 적 스폰 실패"));
+		}
+
+		P07IntSnapshot = AI.GetTotalDirectAttackBatchCount();
+		FPetCommand AttackFar;
+		AttackFar.Kind = EPetCommandKind::Attack;
+		AttackFar.Enemy = FCombatTargetRef::Capture(FarEnemy);
+		const auto Res = ActiveManager->DispatchSelected(AttackFar);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07b ProvenOutside 직접 Attack 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 1: ProvenOutside PathFailed 및 Guard 보존 확인 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 2: ProvenOutside 검증 → 후보 소진(SearchExhausted != ProvenOutside) 적 발령
+	if (ScenarioStep == 2)
+	{
+		const bool bFailed = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Failed && R.Reason == EPetCommandReason::PathFailed;
+		});
+		if (!bFailed)
+		{
+			return {};
+		}
+		if (AI.GetLastDirectAttackFailureReason() != EPetAttackPointFailureReason::ProvenOutside
+			|| AI.GetLastDirectAttackBatchCount() != 1
+			|| AI.GetTotalDirectAttackBatchCount() != P07IntSnapshot + 1
+			|| Pet.GetCommandState().Tactic != EPetTactic::Guard
+			|| !Pet.GetCommandState().GuardLocation.IsSet())
+		{
+			return FailAndCleanup(FString::Printf(TEXT("T07b ProvenOutside 검증 실패 사유=%d 배치=%d 누적=%d"),
+				static_cast<int32>(AI.GetLastDirectAttackFailureReason()),
+				AI.GetLastDirectAttackBatchCount(), AI.GetTotalDirectAttackBatchCount()));
+		}
+
+		// 기하 겹침 영역(<= ReturnRadius + AttackRange)이면서 방사형 샘플 반경(SampleRadius)으로는 EffectiveRadius 내부 후보가 없는 경계대
+		const float SampleRadius = FMath::Clamp(AttackRange * 0.85f, 60.f, FMath::Max(60.f, AttackRange - 20.f));
+		const float ExhaustDist = FMath::Min(ReturnRadius + AttackRange - 5.f, EffectiveRadius + SampleRadius + 20.f);
+		if (ExhaustDist <= EffectiveRadius + SampleRadius || ExhaustDist > ReturnRadius + AttackRange)
+		{
+			return FailAndCleanup(TEXT("T07b SearchExhausted 경계대 계산 실패"));
+		}
+
+		Pet.SetActorLocation(GuardAnchor);
+		ABaseEnemyCharacter* ExhaustEnemy = SpawnPIECombatEnemy(ActiveWorld, GuardAnchor + FVector(ExhaustDist, 0.f, 0.f), SpawnedTestActors, 5000.f);
+		if (!ExhaustEnemy)
+		{
+			return FailAndCleanup(TEXT("T07b SearchExhausted 적 스폰 실패"));
+		}
+
+		P07IntSnapshot = AI.GetTotalDirectAttackBatchCount();
+		FPetCommand AttackExhaust;
+		AttackExhaust.Kind = EPetCommandKind::Attack;
+		AttackExhaust.Enemy = FCombatTargetRef::Capture(ExhaustEnemy);
+		const auto Res = ActiveManager->DispatchSelected(AttackExhaust);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07b SearchExhausted 직접 Attack 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 2: SearchExhausted(ProvenOutside 아님) 및 백오프·신규 주문 1배치 검증 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 3: SearchExhausted 확인 + 백오프 억제·사거리 변화 해제 확인 + 신규 명시 주문 1배치 부여 확인
+	if (ScenarioStep == 3)
+	{
+		const bool bFailed = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Failed && R.Reason == EPetCommandReason::PathFailed;
+		});
+		if (!bFailed)
+		{
+			return {};
+		}
+		if (AI.GetLastDirectAttackFailureReason() != EPetAttackPointFailureReason::SearchExhausted
+			|| AI.GetLastDirectAttackBatchCount() != 1
+			|| AI.GetTotalDirectAttackBatchCount() != P07IntSnapshot + 1
+			|| Pet.GetCommandState().Tactic != EPetTactic::Guard
+			|| !Pet.GetCommandState().GuardLocation.IsSet())
+		{
+			return FailAndCleanup(FString::Printf(TEXT("T07b SearchExhausted 검증 실패 사유=%d 배치=%d"),
+				static_cast<int32>(AI.GetLastDirectAttackFailureReason()), AI.GetLastDirectAttackBatchCount()));
+		}
+
+		ABaseEnemyCharacter* ExhaustEnemy = SpawnedTestActors.Num() > 0 ? Cast<ABaseEnemyCharacter>(SpawnedTestActors.Last().Get()) : nullptr;
+		if (!ExhaustEnemy)
+		{
+			return FailAndCleanup(TEXT("T07b SearchExhausted 적 참조 무효"));
+		}
+		const FCombatTargetRef ExhaustRef = FCombatTargetRef::Capture(ExhaustEnemy);
+		const double Now = ActiveWorld->GetTimeSeconds();
+		const FVector SavedGuardLoc = Pet.GetCommandState().GuardLocation.GetValue();
+		if (!AI.GetFailedTargetBackoff().IsSuppressed(ExhaustRef, Now, SavedGuardLoc, AttackRange, ExhaustEnemy->GetActorLocation(), true))
+		{
+			return FailAndCleanup(TEXT("T07b 실패 후 동일 세대 자율 재탐색 백오프 미적용"));
+		}
+		if (AI.GetFailedTargetBackoff().IsSuppressed(ExhaustRef, Now, SavedGuardLoc, AttackRange + 150.f, ExhaustEnemy->GetActorLocation(), true))
+		{
+			return FailAndCleanup(TEXT("T07b 사거리 변경 시 백오프가 해제되지 않음"));
+		}
+
+		// 백오프 중에도 신규 명시 Attack 주문은 1회 새 배치를 부여
+		P07IntSnapshot = AI.GetTotalDirectAttackBatchCount();
+		FPetCommand ExplicitRetry;
+		ExplicitRetry.Kind = EPetCommandKind::Attack;
+		ExplicitRetry.Enemy = ExhaustRef;
+		const auto Res = ActiveManager->DispatchSelected(ExplicitRetry);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07b 신규 명시 Attack 수락 실패"));
+		}
+		SecondaryOrderSequence = Res[0].Result.OrderSequence;
+		P07TokenSnapshot = ExhaustRef.ActivationGeneration;
+		LiveDetail = TEXT("단계 3: 신규 명시 Attack 1배치 부여 및 종결 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	if (ScenarioStep == 4)
+	{
+		const bool bRetryFailed = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == SecondaryOrderSequence && R.Outcome == EPetCommandOutcome::Failed && R.Reason == EPetCommandReason::PathFailed;
+		});
+		if (!bRetryFailed)
+		{
+			return {};
+		}
+		if (AI.GetTotalDirectAttackBatchCount() != P07IntSnapshot + 1
+			|| AI.GetLastDirectAttackBatchCount() != 1
+			|| Pet.GetCommandState().Tactic != EPetTactic::Guard
+			|| !Pet.GetCommandState().GuardLocation.IsSet())
+		{
+			return FailAndCleanup(TEXT("T07b 신규 명시 Attack 1배치 또는 Guard 보존 실패"));
+		}
+
+		UE_LOG(LogTemp, Display, TEXT("[T07b_GuardDirectAttackBatch] 완료 총배치=%d 마지막배치=%d 마지막사유=%d 대상세대=%llu 결과ID=%llu"),
+			AI.GetTotalDirectAttackBatchCount(), AI.GetLastDirectAttackBatchCount(),
+			static_cast<int32>(AI.GetLastDirectAttackFailureReason()), P07TokenSnapshot, SecondaryOrderSequence);
+		const bool bCleanupOk = Cleanup();
+		Stage = EPetAIScenarioStage::Passed;
+		Summary = TEXT("T07b Guard 내부 사격·ProvenOutside/SearchExhausted 분리·1배치 제한·백오프·신규 주문 1배치 통과");
+		LiveDetail = TEXT("모든 T07b 단언 통과");
+		FPetAIScenarioResult PassResult;
+		PassResult.bFinished = true;
+		PassResult.bPassed = true;
+		PassResult.bCleanupSucceeded = bCleanupOk;
+		PassResult.Summary = Summary;
+		return PassResult;
+	}
+
+	return {};
+}
+
+FPetAIScenarioResult FPetAIWorldScenarioRunner::TickRecallReplacementAndSkillScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI)
+{
+	UWorld* ActiveWorld = World.Get();
+	APawn* Owner = OwnerPawn.Get();
+	UPetManagerComponent* ActiveManager = Manager.Get();
+	UPetCombatComponent* Combat = Pet.GetCombatComponent();
+	if (!IsValid(ActiveWorld) || !IsValid(Owner) || !IsValid(ActiveManager) || !IsValid(Combat))
+	{
+		return FailAndCleanup(TEXT("T07d 시험 컨텍스트 무효"));
+	}
+
+	// 단계 0: 스킬 로드 + Stop + Owner 원거리 배치 + 명시 Recall 발령
+	if (ScenarioStep == 0)
+	{
+		if (Combat->IsActiveSkillLoading())
+		{
+			return {};
+		}
+		ActiveManager->SelectPetSlot(1);
+		UPetActiveSkillDataAsset* Skill = DuplicatePIESkillCopy(
+			P06PIESkillPowerShotPath, TEXT("P07_T07d_Skill"), 0.25f, 0.2f, 900.f, KeptSkillFixtures);
+		if (!Skill)
+		{
+			return FailAndCleanup(TEXT("T07d 스킬 복제 실패"));
+		}
+
+		RecallResultHandle = Pet.OnPetCommandResults.AddLambda([this](const TArray<FPetCommandResult>& Results)
+		{
+			RecallResults.Append(Results);
+		});
+		SkillCastResultHandle = Combat->OnActiveSkillCastEnded.AddLambda([this](const FPetActiveSkillCastResult& R)
+		{
+			++ObservedSkillCastCount;
+			LastObservedCastSkillId = R.SkillId;
+		});
+
+		FPetCommand AutoOff;
+		AutoOff.Kind = EPetCommandKind::SetAutoSkill;
+		AutoOff.bEnabled = false;
+		ActiveManager->DispatchSelected(AutoOff);
+
+		FPetCommand StopOn;
+		StopOn.Kind = EPetCommandKind::SetStop;
+		StopOn.bEnabled = true;
+		ActiveManager->DispatchSelected(StopOn);
+
+		Combat->SetActiveSkillOverride(Skill, TEXT("T07d_Skill"));
+		LiveDetail = TEXT("단계 0: T07d 스킬 로드 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 1: 스킬 로드 후 Recall 발령 → Focus 변경 독립성 확인 → AttackTarget A로 Recall 대체
+	if (ScenarioStep == 1)
+	{
+		const UPetActiveSkillDataAsset* Eff = Combat->GetEffectiveActiveSkill();
+		if (Combat->IsActiveSkillLoading() || !Eff || Eff->SkillId != TEXT("P07_T07d_Skill"))
+		{
+			return {};
+		}
+
+		Pet.SetActorLocation(FVector(200.f, 0.f, 100.f));
+		Owner->SetActorLocation(FVector(-650.f, 0.f, 100.f));
+		ABaseEnemyCharacter* EnemyA = SpawnPIECombatEnemy(ActiveWorld, FVector(420.f, 0.f, 100.f), SpawnedTestActors, 15.f);
+		ABaseEnemyCharacter* EnemyB = SpawnPIECombatEnemy(ActiveWorld, FVector(420.f, 220.f, 100.f), SpawnedTestActors, 5000.f);
+		if (!EnemyA || !EnemyB)
+		{
+			return FailAndCleanup(TEXT("T07d 적 A/B 스폰 실패"));
+		}
+
+		FPetCommand RecallCmd;
+		RecallCmd.Kind = EPetCommandKind::Recall;
+		const auto RecallRes = ActiveManager->DispatchSelected(RecallCmd);
+		if (RecallRes.Num() != 1 || RecallRes[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07d Recall 수락 실패"));
+		}
+		RecallOrderSequence = RecallRes[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 1: Recall Returning 진입 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 2: Returning 중 Focus 변경(전환 0) → AttackTarget A 대체 → 즉시 UseSkill B 발령
+	if (ScenarioStep == 2)
+	{
+		if (AI.GetActiveExecutionKey().Action != EPetAIAction::Returning)
+		{
+			return {};
+		}
+
+		ABaseEnemyCharacter* EnemyA = SpawnedTestActors.IsValidIndex(0) ? Cast<ABaseEnemyCharacter>(SpawnedTestActors[0].Get()) : nullptr;
+		ABaseEnemyCharacter* EnemyB = SpawnedTestActors.IsValidIndex(1) ? Cast<ABaseEnemyCharacter>(SpawnedTestActors[1].Get()) : nullptr;
+		if (!EnemyA || !EnemyB)
+		{
+			return FailAndCleanup(TEXT("T07d 적 A/B 참조 무효"));
+		}
+
+		// Focus 변경만으로 Recall/이동 전환 0회 검증
+		FActorSpawnParameters PCParams;
+		PCParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ADefaultPlayerController* FocusPC = ActiveWorld->SpawnActor<ADefaultPlayerController>(PCParams);
+		if (!FocusPC)
+		{
+			return FailAndCleanup(TEXT("T07d ADefaultPlayerController 스폰 실패"));
+		}
+		SpawnedTestActors.Add(FocusPC);
+		const FPetAIExecutionKey KeyBeforeFocus = AI.GetDesiredExecutionKey();
+		FocusPC->SetFocusTarget(EnemyA);
+		FocusPC->SetFocusTarget(EnemyB);
+		FocusPC->ClearFocusTarget();
+		if (AI.GetDesiredExecutionKey() != KeyBeforeFocus
+			|| !Pet.GetCommandState().Active.IsSet()
+			|| Pet.GetCommandState().Active->Command.OrderSequence != RecallOrderSequence)
+		{
+			return FailAndCleanup(TEXT("T07d Focus 변경만으로 Recall 실행이 변경됨"));
+		}
+
+		// AttackTarget A로 Recall 대체
+		FPetCommand AttackA;
+		AttackA.Kind = EPetCommandKind::Attack;
+		AttackA.Enemy = FCombatTargetRef::Capture(EnemyA);
+		const auto AttackRes = ActiveManager->DispatchSelected(AttackA);
+		if (AttackRes.Num() != 1 || AttackRes[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07d AttackTarget A 수락 실패"));
+		}
+		SecondaryOrderSequence = AttackRes[0].Result.OrderSequence;
+		const bool bRecallSuperseded = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Superseded && R.Reason == EPetCommandReason::Replaced;
+		});
+		if (!bRecallSuperseded)
+		{
+			return FailAndCleanup(TEXT("T07d AttackTarget A가 기존 Recall을 Superseded(Replaced)로 대체하지 않음"));
+		}
+
+		// UseSkill B 발령 → AttackTarget A를 Resume에 보류하고 스킬 완료 후 D02/D08 평가
+		FPetCommand SkillB;
+		SkillB.Kind = EPetCommandKind::EnemySkill;
+		SkillB.Enemy = FCombatTargetRef::Capture(EnemyB);
+		SkillB.SkillId = TEXT("P07_T07d_Skill");
+		const auto SkillRes = ActiveManager->DispatchSelected(SkillB);
+		if (SkillRes.Num() != 1 || SkillRes[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07d UseSkill B 수락 실패"));
+		}
+		P07ExecIdSnapshot = SkillRes[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 2: UseSkill B 완료 후 AttackTarget A 재개·처치 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 3: 스킬 B 완료 → AttackTarget A 재개(중복 Accepted 0) 및 처치 완료 확인 → D01 별도 실행 시작
+	if (ScenarioStep == 3)
+	{
+		const bool bSkillDone = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == P07ExecIdSnapshot && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		const bool bAttackADone = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == SecondaryOrderSequence && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		if (!bSkillDone || !bAttackADone)
+		{
+			return {};
+		}
+
+		// Attack A에 Accepted가 정확히 1회만 기록되었는지 확인(D08 재개 시 중복 Accepted 0)
+		int32 AttackAAcceptCount = 0;
+		for (const FPetCommandResult& R : RecallResults)
+		{
+			if (R.OrderSequence == SecondaryOrderSequence && R.Outcome == EPetCommandOutcome::Accepted)
+			{
+				++AttackAAcceptCount;
+			}
+		}
+		if (AttackAAcceptCount != 1)
+		{
+			return FailAndCleanup(FString::Printf(TEXT("T07d D08 재개 시 Accepted 중복 발생 (%d회)"), AttackAAcceptCount));
+		}
+
+		// 별도 실행(D01): Stop=true에서 단독 직접 AttackTarget C 완료 후 Stop 유지
+		FPetCommand StopAgain;
+		StopAgain.Kind = EPetCommandKind::SetStop;
+		StopAgain.bEnabled = true;
+		ActiveManager->DispatchSelected(StopAgain);
+
+		ABaseEnemyCharacter* EnemyC = SpawnPIECombatEnemy(ActiveWorld, Pet.GetActorLocation() + FVector(240.f, 0.f, 0.f), SpawnedTestActors, 15.f);
+		if (!EnemyC)
+		{
+			return FailAndCleanup(TEXT("T07d D01 시험용 적 C 스폰 실패"));
+		}
+		FPetCommand AttackC;
+		AttackC.Kind = EPetCommandKind::Attack;
+		AttackC.Enemy = FCombatTargetRef::Capture(EnemyC);
+		const auto ResC = ActiveManager->DispatchSelected(AttackC);
+		if (ResC.Num() != 1 || ResC[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07d D01 AttackTarget C 수락 실패"));
+		}
+		RecallOrderSequence = ResC[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 3: D01 단독 직접 AttackTarget C 완료 및 Stop 유지 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	if (ScenarioStep == 4)
+	{
+		const bool bCDone = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		if (!bCDone)
+		{
+			return {};
+		}
+		if (!Pet.GetCommandState().bStop)
+		{
+			return FailAndCleanup(TEXT("T07d D01 단독 직접 Attack 완료 후 Stop이 해제됨"));
+		}
+
+		UE_LOG(LogTemp, Display, TEXT("[T07d_RecallReplacementAndSkill] 완료 SkillSeq=%llu AttackASeq=%llu D01Seq=%llu 시전=%d"),
+			P07ExecIdSnapshot, SecondaryOrderSequence, RecallOrderSequence, ObservedSkillCastCount);
+		const bool bCleanupOk = Cleanup();
+		Stage = EPetAIScenarioStage::Passed;
+		Summary = TEXT("T07d Focus 독립성·Recall 대체·D08 스킬 후 공격 재개·D01 Stop 유지 통과");
+		LiveDetail = TEXT("모든 T07d 단언 통과");
+		FPetAIScenarioResult PassResult;
+		PassResult.bFinished = true;
+		PassResult.bPassed = true;
+		PassResult.bCleanupSucceeded = bCleanupOk;
+		PassResult.Summary = Summary;
+		return PassResult;
+	}
+
+	return {};
+}
+
+FPetAIScenarioResult FPetAIWorldScenarioRunner::TickAttackDuringAutoReturnScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI)
+{
+	UWorld* ActiveWorld = World.Get();
+	APawn* Owner = OwnerPawn.Get();
+	UPetManagerComponent* ActiveManager = Manager.Get();
+	if (!IsValid(ActiveWorld) || !IsValid(Owner) || !IsValid(ActiveManager) || !PilotData.IsValid())
+	{
+		return FailAndCleanup(TEXT("T07e 시험 컨텍스트 무효"));
+	}
+
+	const float ReturnRadius = PilotData->ReturnSettings.ReturnStartRadius;
+
+	// 단계 0: Follow Pet을 경계 외부에 두어 자율 Returning 진입 유도
+	if (ScenarioStep == 0)
+	{
+		ActiveManager->SelectPetSlot(1);
+		RecallResultHandle = Pet.OnPetCommandResults.AddLambda([this](const TArray<FPetCommandResult>& Results)
+		{
+			RecallResults.Append(Results);
+		});
+
+		FPetCommand AutoOff;
+		AutoOff.Kind = EPetCommandKind::SetAutoSkill;
+		AutoOff.bEnabled = false;
+		ActiveManager->DispatchSelected(AutoOff);
+
+		Pet.SetActorLocation(FVector(300.f, 0.f, 100.f));
+		Owner->SetActorLocation(FVector(300.f - ReturnRadius - 450.f, 0.f, 100.f));
+		LiveDetail = TEXT("단계 0: Follow 자율 Returning 진입 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 1: 자율 Returning 중 MoveId 캡처 → AttackTarget B 발령 → 이전 이동 취소 확인 → 구 MoveId 완료 주입
+	if (ScenarioStep == 1)
+	{
+		const FAIRequestID ReturnMoveId = AI.GetActiveMoveId();
+		if (AI.GetActiveExecutionKey().Action != EPetAIAction::Returning
+			|| AI.GetActiveExecutionKey().OrderSequence != 0
+			|| !ReturnMoveId.IsValid())
+		{
+			return {};
+		}
+
+		ImmediateMoveId = static_cast<uint32>(ReturnMoveId);
+		ABaseEnemyCharacter* EnemyB = SpawnPIECombatEnemy(ActiveWorld, Pet.GetActorLocation() + FVector(320.f, 0.f, 0.f), SpawnedTestActors, 15.f);
+		if (!EnemyB)
+		{
+			return FailAndCleanup(TEXT("T07e 적 B 스폰 실패"));
+		}
+
+		const FCombatTargetRef RefB = FCombatTargetRef::Capture(EnemyB);
+		P07TokenSnapshot = RefB.ActivationGeneration;
+		FPetCommand AttackB;
+		AttackB.Kind = EPetCommandKind::Attack;
+		AttackB.Enemy = RefB;
+		const auto Res = ActiveManager->DispatchSelected(AttackB);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07e 자율 Returning 중 AttackTarget B 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		if (AI.GetActiveMoveId() == ReturnMoveId)
+		{
+			return FailAndCleanup(TEXT("T07e AttackTarget B 수락 직후 이전 자율 복귀 이동이 취소되지 않음"));
+		}
+
+		// 구 복귀 이동 완료 통지를 강제 주입해도 신규 공격에 영향 없음
+		if (UPathFollowingComponent* PathFollowing = AI.GetPathFollowingComponent())
+		{
+			PathFollowing->OnRequestFinished.Broadcast(FAIRequestID(ImmediateMoveId), FPathFollowingResult(EPathFollowingResult::Success));
+		}
+		LiveDetail = TEXT("단계 1: 구 이동 완료 통지 무시 및 적 B 처치 완료 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 2: 적 B 처치 완료 확인 → Follow 경계 재평가 및 복귀 대기
+	if (ScenarioStep == 2)
+	{
+		const bool bBDone = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		if (!bBDone)
+		{
+			return {};
+		}
+		LiveDetail = TEXT("단계 2: 적 B 처치 완료 → Follow 경계 내부 복귀 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	if (ScenarioStep == 3)
+	{
+		if (FVector::Dist2D(Pet.GetNavAgentLocation(), Owner->GetNavAgentLocation()) > ReturnRadius)
+		{
+			return {};
+		}
+
+		UE_LOG(LogTemp, Display, TEXT("[T07e_AttackDuringAutoReturn] 완료 PriorAbortMoveId=%u OrderB=%llu GenB=%llu"),
+			ImmediateMoveId, RecallOrderSequence, P07TokenSnapshot);
+		const bool bCleanupOk = Cleanup();
+		Stage = EPetAIScenarioStage::Passed;
+		Summary = TEXT("T07e 자율 Returning 중 AttackTarget 대체·구 이동 무효화·처치 후 Follow 복귀 통과");
+		LiveDetail = TEXT("모든 T07e 단언 통과");
+		FPetAIScenarioResult PassResult;
+		PassResult.bFinished = true;
+		PassResult.bPassed = true;
+		PassResult.bCleanupSucceeded = bCleanupOk;
+		PassResult.Summary = Summary;
+		return PassResult;
+	}
+
+	return {};
+}
+
+FPetAIScenarioResult FPetAIWorldScenarioRunner::TickDirectInteractionPriorityScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI)
+{
+	UWorld* ActiveWorld = World.Get();
+	APawn* Owner = OwnerPawn.Get();
+	UPetManagerComponent* ActiveManager = Manager.Get();
+	UPetCombatComponent* Combat = Pet.GetCombatComponent();
+	UPetStatComponent* Stat = Pet.GetStatComponent();
+	if (!IsValid(ActiveWorld) || !IsValid(Owner) || !IsValid(ActiveManager) || !IsValid(Combat) || !IsValid(Stat) || !PilotData.IsValid())
+	{
+		return FailAndCleanup(TEXT("T07g 시험 컨텍스트 무효"));
+	}
+
+	const float ReturnRadius = PilotData->ReturnSettings.ReturnStartRadius;
+	const FVector GuardAnchor(-600.f, 0.f, 100.f);
+
+	// 단계 0: Guard + Stop + AutoSkill ON + 근접 적 + Guard 경계 외부 시험 대상 스폰 후 InteractTarget 발령
+	if (ScenarioStep == 0)
+	{
+		if (Combat->IsActiveSkillLoading())
+		{
+			return {};
+		}
+		ActiveManager->SelectPetSlot(1);
+		RecallResultHandle = Pet.OnPetCommandResults.AddLambda([this](const TArray<FPetCommandResult>& Results)
+		{
+			RecallResults.Append(Results);
+		});
+		SkillCastResultHandle = Combat->OnActiveSkillCastEnded.AddLambda([this](const FPetActiveSkillCastResult& R)
+		{
+			++ObservedSkillCastCount;
+			LastObservedCastSkillId = R.SkillId;
+		});
+
+		Owner->SetActorLocation(GuardAnchor);
+		Pet.SetActorLocation(GuardAnchor);
+
+		FPetCommand AutoOn;
+		AutoOn.Kind = EPetCommandKind::SetAutoSkill;
+		AutoOn.bEnabled = true;
+		ActiveManager->DispatchSelected(AutoOn);
+
+		FPetCommand GuardCmd;
+		GuardCmd.Kind = EPetCommandKind::SetTactic;
+		GuardCmd.Tactic = EPetTactic::Guard;
+		GuardCmd.GuardLocation = GuardAnchor;
+		ActiveManager->DispatchSelected(GuardCmd);
+
+		FPetCommand StopOn;
+		StopOn.Kind = EPetCommandKind::SetStop;
+		StopOn.bEnabled = true;
+		ActiveManager->DispatchSelected(StopOn);
+
+		ABaseEnemyCharacter* NearbyEnemy = SpawnPIECombatEnemy(ActiveWorld, GuardAnchor + FVector(180.f, 120.f, 0.f), SpawnedTestActors, 5000.f);
+		FActorSpawnParameters TargetParams;
+		TargetParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		APetTestInteractionTarget* Target = ActiveWorld->SpawnActor<APetTestInteractionTarget>(
+			APetTestInteractionTarget::StaticClass(), GuardAnchor + FVector(ReturnRadius + 250.f, 0.f, 0.f), FRotator::ZeroRotator, TargetParams);
+		if (!NearbyEnemy || !Target)
+		{
+			return FailAndCleanup(TEXT("T07g 근접 적 또는 시험 상호작용 대상 스폰 실패"));
+		}
+		SpawnedTestActors.Add(Target);
+		Target->SetInteractionRangeCm(150.f);
+		Target->SetAutoCompleteDelay(0.25f);
+		Target->SetCancellableAfterStart(true);
+
+		P07HealthSnapshot = Stat->GetCurrentHealth();
+		bP07FlagA = false;
+		P07TokenSnapshot = Target->GetLifetimeToken();
+
+		FPetCommand InteractCmd;
+		InteractCmd.Kind = EPetCommandKind::Interact;
+		InteractCmd.InteractionTarget = Target;
+		InteractCmd.InteractionLifetime = Target->GetLifetimeToken();
+		const auto Res = ActiveManager->DispatchSelected(InteractCmd);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07g Guard 경계 외부 InteractTarget 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 0: D06 경계 우회 접근·피격 반영·자율전투/자동스킬 0 감시 및 1회 완료 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 1: 접근·실행 중 자동 스킬/자율 발사 권한 0 감시, 접근 중 피격 정상 적용, 1회 완료 및 D05 보존 확인
+	if (ScenarioStep == 1)
+	{
+		if (ObservedSkillCastCount != 0 || Combat->HasNormalAttackAuthority())
+		{
+			return FailAndCleanup(TEXT("T07g 직접 상호작용 중 자동 스킬 또는 자율 공격 발사 권한 발생"));
+		}
+
+		if (!bP07FlagA && AI.GetActiveExecutionKey().Action == EPetAIAction::Approaching
+			&& AI.GetActiveExecutionKey().ApproachPurpose == EPetAIApproachPurpose::Interaction)
+		{
+			ABaseEnemyCharacter* NearbyEnemy = SpawnedTestActors.IsValidIndex(0) ? Cast<ABaseEnemyCharacter>(SpawnedTestActors[0].Get()) : nullptr;
+			const float AppliedDamage = Pet.TakeDamage(15.f, FDamageEvent(), nullptr, NearbyEnemy);
+			if (AppliedDamage <= 0.f || Stat->GetCurrentHealth() >= P07HealthSnapshot)
+			{
+				return FailAndCleanup(TEXT("T07g 상호작용 접근 중 피격 피해가 정상 반영되지 않음"));
+			}
+			bP07FlagA = true;
+		}
+
+		const bool bDone = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		if (!bDone)
+		{
+			return {};
+		}
+
+		APetTestInteractionTarget* Target = SpawnedTestActors.IsValidIndex(1) ? Cast<APetTestInteractionTarget>(SpawnedTestActors[1].Get()) : nullptr;
+		if (!bP07FlagA || !Target || Target->GetStartSuccessCount() != 1 || Target->HasActiveReservation())
+		{
+			return FailAndCleanup(TEXT("T07g 접근 피격, 1회 시작/완료 또는 예약 해제 검증 실패"));
+		}
+		if (Pet.GetCommandState().Tactic != EPetTactic::Guard
+			|| !Pet.GetCommandState().GuardLocation.IsSet()
+			|| !Pet.GetCommandState().bStop)
+		{
+			return FailAndCleanup(TEXT("T07g D05 완료 후 기존 Guard+Stop 설정이 보존되지 않음"));
+		}
+
+		UE_LOG(LogTemp, Display, TEXT("[T07g_DirectInteractionPriority] 완료 Order=%llu Token=%llu 시작=%d 자동스킬=%d"),
+			RecallOrderSequence, P07TokenSnapshot, Target->GetStartSuccessCount(), ObservedSkillCastCount);
+		const bool bCleanupOk = Cleanup();
+		Stage = EPetAIScenarioStage::Passed;
+		Summary = TEXT("T07g D06 경계 우회·접근 피격 정상 반영·자율 공격/자동 스킬 0·1회 완료·D05 Guard+Stop 보존 통과");
+		LiveDetail = TEXT("모든 T07g 단언 통과");
+		FPetAIScenarioResult PassResult;
+		PassResult.bFinished = true;
+		PassResult.bPassed = true;
+		PassResult.bCleanupSucceeded = bCleanupOk;
+		PassResult.Summary = Summary;
+		return PassResult;
+	}
+
+	return {};
+}
+
+FPetAIScenarioResult FPetAIWorldScenarioRunner::TickInteractionCancellationScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI)
+{
+	UWorld* ActiveWorld = World.Get();
+	APawn* Owner = OwnerPawn.Get();
+	UPetManagerComponent* ActiveManager = Manager.Get();
+	APetCompanionCharacter* Pet2 = SecondaryPet.Get();
+	if (!IsValid(ActiveWorld) || !IsValid(Owner) || !IsValid(ActiveManager) || !IsValid(Pet2))
+	{
+		return FailAndCleanup(TEXT("T07h 시험 컨텍스트 또는 2번째 Pet 무효"));
+	}
+
+	auto IssueInteractToSlot = [ActiveManager](int32 Slot, APetTestInteractionTarget* Target) -> FPetCommandResult
+	{
+		ActiveManager->SelectPetSlot(Slot);
+		FPetCommand Cmd;
+		Cmd.Kind = EPetCommandKind::Interact;
+		Cmd.InteractionTarget = Target;
+		Cmd.InteractionLifetime = Target->GetLifetimeToken();
+		const auto Res = ActiveManager->DispatchSelected(Cmd);
+		return Res.Num() == 1 ? Res[0].Result : FPetCommandResult{};
+	};
+
+	// 단계 0: 2마리 Pet 배치 + 원거리 시험 대상 스폰 → Pet1 접근 시작(접근 중 대체 예약 해제 검증)
+	if (ScenarioStep == 0)
+	{
+		RecallResultHandle = Pet.OnPetCommandResults.AddLambda([this](const TArray<FPetCommandResult>& R) { RecallResults.Append(R); });
+		SecondPetResultHandle = Pet2->OnPetCommandResults.AddLambda([this](const TArray<FPetCommandResult>& R) { SecondaryResults.Append(R); });
+
+		ActiveManager->SelectAllPetSlots();
+		FPetCommand AutoOff;
+		AutoOff.Kind = EPetCommandKind::SetAutoSkill;
+		AutoOff.bEnabled = false;
+		ActiveManager->DispatchSelected(AutoOff);
+
+		FPetCommand StopOn;
+		StopOn.Kind = EPetCommandKind::SetStop;
+		StopOn.bEnabled = true;
+		ActiveManager->DispatchSelected(StopOn);
+
+		Owner->SetActorLocation(FVector(-400.f, 0.f, 100.f));
+		Pet.SetActorLocation(FVector(-300.f, -80.f, 100.f));
+		Pet2->SetActorLocation(FVector(-300.f, 80.f, 100.f));
+
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		APetTestInteractionTarget* Target = ActiveWorld->SpawnActor<APetTestInteractionTarget>(
+			APetTestInteractionTarget::StaticClass(), FVector(350.f, 0.f, 100.f), FRotator::ZeroRotator, Params);
+		if (!Target)
+		{
+			return FailAndCleanup(TEXT("T07h 시험 대상 스폰 실패"));
+		}
+		SpawnedTestActors.Add(Target);
+		Target->SetInteractionRangeCm(160.f);
+		Target->SetCancellableAfterStart(true);
+		Target->SetAutoCompleteDelay(0.f);
+		Target->SetAutoCompleteSynchronously(false);
+
+		const FPetCommandResult Res = IssueInteractToSlot(1, Target);
+		if (Res.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07h 접근 대체용 InteractTarget 수락 실패"));
+		}
+		RecallOrderSequence = Res.OrderSequence;
+		LiveDetail = TEXT("단계 0: Pet1 접근 중 Recall 대체 → 예약 해제 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	APetTestInteractionTarget* Target = SpawnedTestActors.IsValidIndex(0) ? Cast<APetTestInteractionTarget>(SpawnedTestActors[0].Get()) : nullptr;
+	if (!Target)
+	{
+		return FailAndCleanup(TEXT("T07h 시험 대상 참조 무효"));
+	}
+
+	// 단계 1: 접근 중 Recall로 대체 → 예약 해제 확인 → 취소 가능 시작 진입용 재발령
+	if (ScenarioStep == 1)
+	{
+		if (AI.GetActiveExecutionKey().Action != EPetAIAction::Approaching
+			|| AI.GetActiveExecutionKey().ApproachPurpose != EPetAIApproachPurpose::Interaction
+			|| !Target->HasActiveReservation())
+		{
+			return {};
+		}
+
+		ActiveManager->SelectPetSlot(1);
+		FPetCommand RecallCmd;
+		RecallCmd.Kind = EPetCommandKind::Recall;
+		ActiveManager->DispatchSelected(RecallCmd);
+		if (Target->HasActiveReservation())
+		{
+			return FailAndCleanup(TEXT("T07h 접근 대체 직후 예약이 해제되지 않음"));
+		}
+
+		// Pet1을 대상 인근으로 이동 후 취소 가능 실행 시작 검증
+		Pet.SetActorLocation(Target->GetActorLocation() + FVector(-70.f, 0.f, 0.f));
+		const FPetCommandResult Res = IssueInteractToSlot(1, Target);
+		if (Res.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07h 취소 가능 시작 수락 실패"));
+		}
+		RecallOrderSequence = Res.OrderSequence;
+		LiveDetail = TEXT("단계 1: 취소 가능 Interacting 진입 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 2: 취소 가능 실행 확인 후 취소 → 취소 확인·예약 해제 검증 → 취소 불가 시작 발령
+	if (ScenarioStep == 2)
+	{
+		if (!Target->IsExecutionInProgress() || AI.GetActiveExecutionKey().Action != EPetAIAction::Interacting)
+		{
+			return {};
+		}
+
+		ActiveManager->SelectPetSlot(1);
+		FPetCommand CancelCmd;
+		CancelCmd.Kind = EPetCommandKind::SetStop;
+		CancelCmd.bEnabled = true;
+		ActiveManager->DispatchSelected(CancelCmd);
+		if (Target->IsExecutionInProgress() || Target->HasActiveReservation() || Target->GetCancelSuccessCount() != 1)
+		{
+			return FailAndCleanup(TEXT("T07h 취소 가능 구간 취소 확인 또는 예약 해제 실패"));
+		}
+
+		// 취소 불가 보호 구간 시작
+		Target->SetCancellableAfterStart(false);
+		const FPetCommandResult Res = IssueInteractToSlot(1, Target);
+		if (Res.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07h 취소 불가 시작 수락 실패"));
+		}
+		RecallOrderSequence = Res.OrderSequence;
+		LiveDetail = TEXT("단계 2: 취소 불가 CommittedInteraction 진입 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 3: CommittedInteraction 중 Recall 보류 → Pet1 Downed(예약 유지) → Pet2 거부 확인
+	if (ScenarioStep == 3)
+	{
+		if (!Target->IsExecutionInProgress()
+			|| !Pet.GetCommandState().Active.IsSet()
+			|| Pet.GetCommandState().Active->Stage != EPetCommandStage::CommittedInteraction)
+		{
+			return {};
+		}
+
+		P07ExecIdSnapshot = Target->GetActiveExecutionId();
+		P07TokenSnapshot = Target->GetLifetimeToken();
+
+		ActiveManager->SelectPetSlot(1);
+		FPetCommand DeferredRecall;
+		DeferredRecall.Kind = EPetCommandKind::Recall;
+		const auto DefRes = ActiveManager->DispatchSelected(DeferredRecall);
+		if (DefRes.Num() != 1 || DefRes[0].Result.Outcome != EPetCommandOutcome::Deferred)
+		{
+			return FailAndCleanup(TEXT("T07h 취소 불가 구간 중 Recall이 Deferred되지 않음"));
+		}
+
+		// Pet1 Downed: Pet1 권한은 즉시 회수, 대상 예약은 유지
+		Pet.TakeDamage(999999.f, FDamageEvent(), nullptr, nullptr);
+		if (Pet.IsPetAlive() || AI.GetActiveInteractionExecutionId() != 0
+			|| !Target->HasActiveReservation() || !Target->IsExecutionInProgress())
+		{
+			return FailAndCleanup(TEXT("T07h Downed 시 Pet 권한 회수 또는 대상 예약 유지 조건 위반"));
+		}
+
+		// Pet2 접근·예약 시도 → 거부(Failed) 대기
+		const FPetCommandResult Pet2Denied = IssueInteractToSlot(2, Target);
+		if (Pet2Denied.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07h Pet2 예약 시도 명령 수락 실패"));
+		}
+		SecondaryOrderSequence = Pet2Denied.OrderSequence;
+		LiveDetail = TEXT("단계 3: 예약 점유 중 Pet2 거부 확인 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 4: Pet2 거부 확인 → 대상 실제 종료(예약 1회 해제 + 지연 콜백) → Pet2 재시도 성공 대기
+	if (ScenarioStep == 4)
+	{
+		const bool bPet2Failed = SecondaryResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == SecondaryOrderSequence && R.Outcome == EPetCommandOutcome::Failed;
+		});
+		if (!bPet2Failed)
+		{
+			return {};
+		}
+		if (Target->GetReserveDeniedCount() < 1)
+		{
+			return FailAndCleanup(TEXT("T07h 대상 예약 거부 카운트 미증가"));
+		}
+
+		const int32 ReleasesBefore = Target->GetReservationReleaseCount();
+		if (!Target->CompleteActiveExecution(EPetInteractionResultKind::Succeeded, EPetCommandReason::None)
+			|| Target->HasActiveReservation()
+			|| Target->GetReservationReleaseCount() != ReleasesBefore + 1)
+		{
+			return FailAndCleanup(TEXT("T07h 대상 실제 종료 및 예약 1회 해제 실패"));
+		}
+
+		// 구 실행 ID 지연 콜백 주입 → Pet2 무영향
+		Target->InjectLateCallback(P07ExecIdSnapshot, P07TokenSnapshot, Pet.GetPetInstanceId(), EPetInteractionResultKind::Succeeded);
+
+		// 이제 Pet2가 실제 Nav 접근 후 상호작용 완료
+		Target->SetAutoCompleteDelay(0.15f);
+		const FPetCommandResult Pet2Ok = IssueInteractToSlot(2, Target);
+		if (Pet2Ok.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07h 실제 종료 후 Pet2 재시도 수락 실패"));
+		}
+		SecondaryOrderSequence = Pet2Ok.OrderSequence;
+		LiveDetail = TEXT("단계 4: 실제 종료 후 Pet2 접근·상호작용 완료 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	if (ScenarioStep == 5)
+	{
+		const bool bPet2Done = SecondaryResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == SecondaryOrderSequence && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		if (!bPet2Done)
+		{
+			return {};
+		}
+		if (Target->HasActiveReservation() || !Pet2->GetCommandState().bStop)
+		{
+			return FailAndCleanup(TEXT("T07h Pet2 완료 후 예약 잔류 또는 Stop 보존 실패"));
+		}
+
+		UE_LOG(LogTemp, Display, TEXT("[T07h_InteractionCancellation] 완료 시작=%d 취소=%d 거부=%d 해제=%d Pet2Seq=%llu"),
+			Target->GetStartSuccessCount(), Target->GetCancelSuccessCount(),
+			Target->GetReserveDeniedCount(), Target->GetReservationReleaseCount(), SecondaryOrderSequence);
+		const bool bCleanupOk = Cleanup();
+		Stage = EPetAIScenarioStage::Passed;
+		Summary = TEXT("T07h 접근 대체·취소 가능/불가 보호·Downed 예약 유지·실제 종료 후 2번 Pet 성공 통과");
+		LiveDetail = TEXT("모든 T07h 단언 통과");
+		FPetAIScenarioResult PassResult;
+		PassResult.bFinished = true;
+		PassResult.bPassed = true;
+		PassResult.bCleanupSucceeded = bCleanupOk;
+		PassResult.Summary = Summary;
+		return PassResult;
+	}
+
+	return {};
+}
+
+FPetAIScenarioResult FPetAIWorldScenarioRunner::TickSkillGuardInteractCrossoverScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI)
+{
+	UWorld* ActiveWorld = World.Get();
+	APawn* Owner = OwnerPawn.Get();
+	UPetManagerComponent* ActiveManager = Manager.Get();
+	UPetCombatComponent* Combat = Pet.GetCombatComponent();
+	if (!IsValid(ActiveWorld) || !IsValid(Owner) || !IsValid(ActiveManager) || !IsValid(Combat) || !PilotData.IsValid())
+	{
+		return FailAndCleanup(TEXT("T07i 시험 컨텍스트 무효"));
+	}
+
+	const float ReturnRadius = PilotData->ReturnSettings.ReturnStartRadius;
+	const FVector GuardAnchor(-500.f, 0.f, 100.f);
+
+	// 단계 0: Guard+Stop, 지연 스킬(0.45s, 900cm)과 단거리 스킬(0.2s, 260cm) 준비
+	if (ScenarioStep == 0)
+	{
+		if (Combat->IsActiveSkillLoading())
+		{
+			return {};
+		}
+		ActiveManager->SelectPetSlot(1);
+		UPetActiveSkillDataAsset* DelayedSkill = DuplicatePIESkillCopy(
+			P06PIESkillPowerShotPath, TEXT("P07_T07i_Delayed"), 0.45f, 0.15f, 900.f, KeptSkillFixtures);
+		UPetActiveSkillDataAsset* ShortSkill = DuplicatePIESkillCopy(
+			P06PIESkillPowerShotPath, TEXT("P07_T07i_Short"), 0.2f, 0.15f, 260.f, KeptSkillFixtures);
+		if (!DelayedSkill || !ShortSkill)
+		{
+			return FailAndCleanup(TEXT("T07i 스킬 복제 실패"));
+		}
+
+		RecallResultHandle = Pet.OnPetCommandResults.AddLambda([this](const TArray<FPetCommandResult>& R) { RecallResults.Append(R); });
+		SkillCastResultHandle = Combat->OnActiveSkillCastEnded.AddLambda([this](const FPetActiveSkillCastResult& R)
+		{
+			++ObservedSkillCastCount;
+			LastObservedCastSkillId = R.SkillId;
+		});
+
+		Owner->SetActorLocation(GuardAnchor);
+		Pet.SetActorLocation(GuardAnchor);
+
+		FPetCommand AutoOff;
+		AutoOff.Kind = EPetCommandKind::SetAutoSkill;
+		AutoOff.bEnabled = false;
+		ActiveManager->DispatchSelected(AutoOff);
+
+		FPetCommand GuardCmd;
+		GuardCmd.Kind = EPetCommandKind::SetTactic;
+		GuardCmd.Tactic = EPetTactic::Guard;
+		GuardCmd.GuardLocation = GuardAnchor;
+		ActiveManager->DispatchSelected(GuardCmd);
+
+		FPetCommand StopOn;
+		StopOn.Kind = EPetCommandKind::SetStop;
+		StopOn.bEnabled = true;
+		ActiveManager->DispatchSelected(StopOn);
+
+		Combat->SetActiveSkillOverride(DelayedSkill, TEXT("T07i_Delayed"));
+		LiveDetail = TEXT("단계 0: T07i 지연 스킬 로드 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 1: Guard+Stop 시전 시작 → 시전 중 InteractTarget 발령(Deferred + D02 Follow 전환 억제)
+	if (ScenarioStep == 1)
+	{
+		const UPetActiveSkillDataAsset* Eff = Combat->GetEffectiveActiveSkill();
+		if (Combat->IsActiveSkillLoading() || !Eff || Eff->SkillId != TEXT("P07_T07i_Delayed"))
+		{
+			return {};
+		}
+
+		ABaseEnemyCharacter* EnemySkill = SpawnPIECombatEnemy(ActiveWorld, GuardAnchor + FVector(300.f, 0.f, 0.f), SpawnedTestActors, 5000.f);
+		FActorSpawnParameters TParams;
+		TParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		APetTestInteractionTarget* Target = ActiveWorld->SpawnActor<APetTestInteractionTarget>(
+			APetTestInteractionTarget::StaticClass(), GuardAnchor + FVector(120.f, 120.f, 0.f), FRotator::ZeroRotator, TParams);
+		if (!EnemySkill || !Target)
+		{
+			return FailAndCleanup(TEXT("T07i 적 또는 시험 대상 스폰 실패"));
+		}
+		SpawnedTestActors.Add(Target);
+		Target->SetInteractionRangeCm(160.f);
+		Target->SetAutoCompleteSynchronously(true);
+
+		FPetCommand SkillCmd;
+		SkillCmd.Kind = EPetCommandKind::EnemySkill;
+		SkillCmd.Enemy = FCombatTargetRef::Capture(EnemySkill);
+		SkillCmd.SkillId = TEXT("P07_T07i_Delayed");
+		const auto Res = ActiveManager->DispatchSelected(SkillCmd);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07i 보호 시전 스킬 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 1: Casting 진입 후 InteractTarget 보류 발령 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 2: Casting 진입 시 InteractTarget 보류 발령
+	if (ScenarioStep == 2)
+	{
+		if (AI.GetActiveExecutionKey().Action != EPetAIAction::Casting || !Combat->IsCastingActiveSkill())
+		{
+			return {};
+		}
+
+		APetTestInteractionTarget* Target = SpawnedTestActors.IsValidIndex(1) ? Cast<APetTestInteractionTarget>(SpawnedTestActors[1].Get()) : nullptr;
+		if (!Target)
+		{
+			return FailAndCleanup(TEXT("T07i 시험 대상 참조 무효"));
+		}
+
+		FPetCommand InteractCmd;
+		InteractCmd.Kind = EPetCommandKind::Interact;
+		InteractCmd.InteractionTarget = Target;
+		InteractCmd.InteractionLifetime = Target->GetLifetimeToken();
+		const auto Res = ActiveManager->DispatchSelected(InteractCmd);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Deferred)
+		{
+			return FailAndCleanup(TEXT("T07i 시전 중 InteractTarget이 Deferred로 보류되지 않음"));
+		}
+		SecondaryOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 2: 시전 완료 후 보류 InteractTarget 완료 및 Guard+Stop 보존 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 3: 보류 InteractTarget 완료 및 D02 억제(Guard+Stop 보존) 확인 → 스킬 접근 실패(D07) 준비
+	if (ScenarioStep == 3)
+	{
+		const bool bInteractDone = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == SecondaryOrderSequence && R.Outcome == EPetCommandOutcome::Completed;
+		});
+		if (!bInteractDone)
+		{
+			return {};
+		}
+		if (Pet.GetCommandState().Tactic != EPetTactic::Guard || !Pet.GetCommandState().bStop)
+		{
+			return FailAndCleanup(TEXT("T07i 보류 InteractTarget 완료 후 D02 억제 또는 Guard+Stop 보존 실패"));
+		}
+
+		// 단거리 스킬로 전환 후 전투 허용 Guard(!bStop)에서 경계 외부 적 스킬 접근 실패(D07 Guard 보존) 검증
+		FPetCommand StopOff;
+		StopOff.Kind = EPetCommandKind::SetStop;
+		StopOff.bEnabled = false;
+		ActiveManager->DispatchSelected(StopOff);
+
+		Combat->SetActiveSkillOverride(KeptSkillFixtures[1].Get(), TEXT("T07i_Short"));
+		LiveDetail = TEXT("단계 3: D07 접근 실패용 단거리 스킬 로드·쿨다운 만료 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 4: 단거리 스킬 접근 실패(PathFailed, Guard 보존) 발령
+	if (ScenarioStep == 4)
+	{
+		const UPetActiveSkillDataAsset* Eff = Combat->GetEffectiveActiveSkill();
+		if (Combat->IsActiveSkillLoading() || !Eff || Eff->SkillId != TEXT("P07_T07i_Short")
+			|| Combat->GetActiveSkillCooldownRemaining() > 0.f)
+		{
+			return {};
+		}
+
+		ABaseEnemyCharacter* OutsideEnemy = SpawnPIECombatEnemy(ActiveWorld, GuardAnchor + FVector(ReturnRadius + 600.f, 0.f, 0.f), SpawnedTestActors, 5000.f);
+		if (!OutsideEnemy)
+		{
+			return FailAndCleanup(TEXT("T07i 외부 적 스폰 실패"));
+		}
+
+		FPetCommand FailSkill;
+		FailSkill.Kind = EPetCommandKind::EnemySkill;
+		FailSkill.Enemy = FCombatTargetRef::Capture(OutsideEnemy);
+		FailSkill.SkillId = TEXT("P07_T07i_Short");
+		const auto Res = ActiveManager->DispatchSelected(FailSkill);
+		if (Res.Num() != 1 || Res[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07i D07 스킬 수락 실패"));
+		}
+		RecallOrderSequence = Res[0].Result.OrderSequence;
+		LiveDetail = TEXT("단계 4: D07 스킬 PathFailed 및 Guard 보존 확인 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 5: D07 확인 후 지연 스킬로 복귀하여 스킬 중 무효화된 기존 Attack 재개 실패(TargetLost) 검증 준비
+	if (ScenarioStep == 5)
+	{
+		const bool bPathFailed = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == RecallOrderSequence && R.Outcome == EPetCommandOutcome::Failed && R.Reason == EPetCommandReason::PathFailed;
+		});
+		if (!bPathFailed)
+		{
+			return {};
+		}
+		if (Pet.GetCommandState().Tactic != EPetTactic::Guard || !Pet.GetCommandState().GuardLocation.IsSet())
+		{
+			return FailAndCleanup(TEXT("T07i D07 스킬 실패 후 Guard 보존 위반"));
+		}
+
+		FPetCommand StopOn;
+		StopOn.Kind = EPetCommandKind::SetStop;
+		StopOn.bEnabled = true;
+		ActiveManager->DispatchSelected(StopOn);
+
+		Combat->SetActiveSkillOverride(KeptSkillFixtures[0].Get(), TEXT("T07i_Delayed_Resume"));
+		LiveDetail = TEXT("단계 5: D08 무효 공격 재개 검증용 지연 스킬 재로드 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 6: AttackTarget(EnemyInvalid) 발령 → 즉시 EnemySkill(EnemySkill) 발령
+	if (ScenarioStep == 6)
+	{
+		const UPetActiveSkillDataAsset* Eff = Combat->GetEffectiveActiveSkill();
+		if (Combat->IsActiveSkillLoading() || !Eff || Eff->SkillId != TEXT("P07_T07i_Delayed")
+			|| Combat->GetActiveSkillCooldownRemaining() > 0.f)
+		{
+			return {};
+		}
+
+		ABaseEnemyCharacter* EnemySkill = SpawnedTestActors.IsValidIndex(0) ? Cast<ABaseEnemyCharacter>(SpawnedTestActors[0].Get()) : nullptr;
+		ABaseEnemyCharacter* EnemyInvalid = SpawnPIECombatEnemy(ActiveWorld, Pet.GetActorLocation() + FVector(240.f, -120.f, 0.f), SpawnedTestActors, 5000.f);
+		if (!EnemySkill || !EnemyInvalid)
+		{
+			return FailAndCleanup(TEXT("T07i 재개 검증 적 스폰 실패"));
+		}
+
+		FPetCommand AttackInvalid;
+		AttackInvalid.Kind = EPetCommandKind::Attack;
+		AttackInvalid.Enemy = FCombatTargetRef::Capture(EnemyInvalid);
+		const auto AtkRes = ActiveManager->DispatchSelected(AttackInvalid);
+		if (AtkRes.Num() != 1 || AtkRes[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07i 선행 AttackTarget 수락 실패"));
+		}
+		SecondaryOrderSequence = AtkRes[0].Result.OrderSequence;
+
+		FPetCommand SkillCmd;
+		SkillCmd.Kind = EPetCommandKind::EnemySkill;
+		SkillCmd.Enemy = FCombatTargetRef::Capture(EnemySkill);
+		SkillCmd.SkillId = TEXT("P07_T07i_Delayed");
+		const auto SkillRes = ActiveManager->DispatchSelected(SkillCmd);
+		if (SkillRes.Num() != 1 || SkillRes[0].Result.Outcome != EPetCommandOutcome::Accepted)
+		{
+			return FailAndCleanup(TEXT("T07i 중단용 EnemySkill 수락 실패"));
+		}
+		RecallOrderSequence = SkillRes[0].Result.OrderSequence;
+		bP07FlagA = false;
+		LiveDetail = TEXT("단계 6: 시전 중 선행 공격 대상 무효화 → 재개 시 TargetLost 대기");
+		++ScenarioStep;
+		return {};
+	}
+
+	// 단계 7: 시전 진입 시 EnemyInvalid 비활성화 → 스킬 완료 후 선행 Attack TargetLost 확인
+	if (ScenarioStep == 7)
+	{
+		if (!bP07FlagA && AI.GetActiveExecutionKey().Action == EPetAIAction::Casting)
+		{
+			if (ABaseEnemyCharacter* EnemyInvalid = Cast<ABaseEnemyCharacter>(SpawnedTestActors.Last().Get()))
+			{
+				EnemyInvalid->DeactivateActor_Implementation();
+			}
+			bP07FlagA = true;
+		}
+
+		const bool bResumeTargetLost = RecallResults.ContainsByPredicate([this](const FPetCommandResult& R)
+		{
+			return R.OrderSequence == SecondaryOrderSequence && R.Outcome == EPetCommandOutcome::Failed && R.Reason == EPetCommandReason::TargetLost;
+		});
+		if (!bResumeTargetLost)
+		{
+			return {};
+		}
+
+		UE_LOG(LogTemp, Display, TEXT("[T07i_SkillGuardInteractCrossover] 완료 SkillSeq=%llu InvalidAttackSeq=%llu 시전=%d"),
+			RecallOrderSequence, SecondaryOrderSequence, ObservedSkillCastCount);
+		const bool bCleanupOk = Cleanup();
+		Stage = EPetAIScenarioStage::Passed;
+		Summary = TEXT("T07i 시전 중 Interact 보류·D02 억제·D07 Guard 보존·무효 공격 재개 TargetLost 통과");
+		LiveDetail = TEXT("모든 T07i 단언 통과");
+		FPetAIScenarioResult PassResult;
+		PassResult.bFinished = true;
+		PassResult.bPassed = true;
+		PassResult.bCleanupSucceeded = bCleanupOk;
+		PassResult.Summary = Summary;
+		return PassResult;
+	}
+
+	return {};
+}
+
+bool FPetAITestAssetBuilder::CreateAndSaveP07TestAssets(FString& OutError)
+{
+	const TCHAR* TreePackageName = TEXT("/Game/AI/Pet/ST_PetCommand");
+	const TCHAR* TreeObjectPath = TEXT("/Game/AI/Pet/ST_PetCommand.ST_PetCommand");
+	UPetBaseDataAsset* Pilot = LoadObject<UPetBaseDataAsset>(nullptr, PilotDataAssetPath);
+	if (!IsValid(Pilot) || !Pilot->UsesStateTreeExecutor())
+	{
+		OutError = TEXT("P07 Pilot DA 미준비");
+		return false;
+	}
+
+	UWorld* TestWorld = LoadObject<UWorld>(nullptr, TEXT("/Game/Tests/PetAI/L_PetCommands.L_PetCommands"));
+	if (!IsValid(TestWorld) || !TestWorld->PersistentLevel)
+	{
+		OutError = TEXT("P07 시험 레벨(L_PetCommands) 로드 실패");
+		return false;
+	}
+
+	// 1. /Game/AI/Pet/ST_PetCommand를 Interacting Leaf 포함 구조로 재컴파일·저장
+	UStateTree* Tree = nullptr;
+	if (FPackageName::DoesPackageExist(TreePackageName))
+	{
+		Tree = LoadObject<UStateTree>(nullptr, TreeObjectPath);
+	}
+	if (IsValid(Tree))
+	{
+		Tree->Modify();
+		if (!PopulateAndCompilePetStateTree(Tree, true, OutError)
+			|| !SaveAssetPackage(Tree->GetOutermost(), Tree, OutError))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		UPackage* TreePackage = CreatePackage(TreePackageName);
+		Tree = BuildCompiledPetStateTree(TreePackage, TEXT("ST_PetCommand"), true, OutError);
+		if (!Tree || !SaveAssetPackage(TreePackage, Tree, OutError))
+		{
+			return false;
+		}
+	}
+
+	// 2. L_PetCommands에 P07 FunctionalTest 액터 7종 및 APetTestInteractionTarget 픽스처 배치 (P03–P06 보존)
+	struct FP07ActorSpec
+	{
+		FName Name;
+		FName Scenario;
+		FVector Location;
+		float TimeLimit;
+	};
+	const FP07ActorSpec Specs[] = {
+		{ TEXT("FT_PetCommands_T07a_DirectAttackTactics"), DirectAttackTacticsScenarioId, FVector(0., 0., 120.), 35.f },
+		{ TEXT("FT_PetCommands_T07b_GuardDirectAttackBatch"), GuardDirectAttackBatchScenarioId, FVector(0., 0., 120.), 35.f },
+		{ TEXT("FT_PetCommands_T07d_RecallReplacementAndSkill"), RecallReplacementAndSkillScenarioId, FVector(0., 0., 120.), 35.f },
+		{ TEXT("FT_PetCommands_T07e_AttackDuringAutoReturn"), AttackDuringAutoReturnScenarioId, FVector(0., 0., 120.), 35.f },
+		{ TEXT("FT_PetCommands_T07g_DirectInteractionPriority"), DirectInteractionPriorityScenarioId, FVector(0., 0., 120.), 35.f },
+		{ TEXT("FT_PetCommands_T07h_InteractionCancellation"), InteractionCancellationScenarioId, FVector(0., 0., 120.), 35.f },
+		{ TEXT("FT_PetCommands_T07i_SkillGuardInteractCrossover"), SkillGuardInteractCrossoverScenarioId, FVector(0., 0., 120.), 35.f }
+	};
+
+	bool bLevelModified = false;
+	for (const FP07ActorSpec& Spec : Specs)
+	{
+		if (FindObject<APetCommandsFunctionalTest>(TestWorld->PersistentLevel, *Spec.Name.ToString()))
+		{
+			continue;
+		}
+		FActorSpawnParameters Params;
+		Params.Name = Spec.Name;
+		Params.OverrideLevel = TestWorld->PersistentLevel;
+		APetCommandsFunctionalTest* Test = TestWorld->SpawnActor<APetCommandsFunctionalTest>(
+			APetCommandsFunctionalTest::StaticClass(), Spec.Location, FRotator::ZeroRotator, Params);
+		if (!Test)
+		{
+			OutError = FString::Printf(TEXT("P07 FunctionalTest 배치 실패: %s"), *Spec.Name.ToString());
+			return false;
+		}
+		Test->SetActorLabel(Spec.Name.ToString());
+		Test->TestLabel = Spec.Name.ToString();
+		Test->ScenarioId = Spec.Scenario;
+		Test->PilotPetDataAsset = Pilot;
+		Test->TimeLimit = Spec.TimeLimit;
+		bLevelModified = true;
+	}
+
+	if (!FindObject<APetTestInteractionTarget>(TestWorld->PersistentLevel, FixtureP07InteractionTargetLabel))
+	{
+		FActorSpawnParameters FixtureParams;
+		FixtureParams.Name = FixtureP07InteractionTargetLabel;
+		FixtureParams.OverrideLevel = TestWorld->PersistentLevel;
+		APetTestInteractionTarget* PlacedTarget = TestWorld->SpawnActor<APetTestInteractionTarget>(
+			APetTestInteractionTarget::StaticClass(), FVector(500., 500., 100.), FRotator::ZeroRotator, FixtureParams);
+		if (!PlacedTarget)
+		{
+			OutError = TEXT("P07 APetTestInteractionTarget 픽스처 배치 실패");
+			return false;
+		}
+		PlacedTarget->SetActorLabel(FixtureP07InteractionTargetLabel);
+		PlacedTarget->InteractionRangeCm = 150.f;
+		bLevelModified = true;
+	}
+
+	if (bLevelModified && !SaveAssetPackage(TestWorld->GetOutermost(), TestWorld, OutError))
+	{
+		return false;
+	}
+
+	UE_LOG(LogTemp, Display, TEXT("[FPetAITestAssetBuilder] P07 ST_PetCommand 재컴파일(Interacting 포함) 및 L_PetCommands 배치 완료 (레벨변경=%d)"), bLevelModified ? 1 : 0);
+	return true;
+}
+
 #if WITH_DEV_AUTOMATION_TESTS
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP04SetupAssetsTest,
 	"BornToEndure.PetAI.P04.SetupAssets", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -3274,96 +5183,301 @@ class FRunPetP04PIEScenario final : public IAutomationLatentCommand
 {
 public:
 	FRunPetP04PIEScenario(FAutomationTestBase& InTest, FName InScenarioId, float InTimeoutSeconds = 35.f)
-		: Test(InTest)
-		, TargetScenarioId(InScenarioId)
-		, TimeoutSeconds(InTimeoutSeconds)
+		: Test(InTest), ScenarioId(InScenarioId), TimeoutSeconds(InTimeoutSeconds)
 	{
 	}
 
-	virtual bool Update() override
+	~FRunPetP04PIEScenario() override
 	{
-		if (FPlatformTime::Seconds() - StartedAt > static_cast<double>(TimeoutSeconds) + 15.0)
+		if (Runner.GetExecutionId().IsValid() && !bTerminal)
 		{
-			Runner.AbortScenario(TEXT("PIE Automation 시간 초과"));
-			Test.AddError(FString::Printf(TEXT("P04 PIE 시작 또는 Functional Test 시간 초과 (%s)"), *TargetScenarioId.ToString()));
-			return true;
+			Finish(TEXT("Aborted"), bStarted ? TEXT("Incomplete") : TEXT("NotRun"), TEXT("Automation 명령 회수"));
+		}
+	}
+
+	bool Update() override
+	{
+		if (!Runner.GetExecutionId().IsValid())
+		{
+			Runner.BeginAttempt(ScenarioId, TimeoutSeconds);
+			LogScenarioAttempt(TEXT("Prepare"), TEXT("Wrapper"), nullptr, nullptr, ScenarioId, Runner.GetExecutionId(), FString());
 		}
 
-		UWorld* World = GEditor ? GEditor->PlayWorld : nullptr;
-		if (!World || !World->HasBegunPlay())
+		if (FPlatformTime::Seconds() - StartedAt > static_cast<double>(TimeoutSeconds) + 15.0)
+		{
+			return Finish(TEXT("TimedOut"), bStarted ? TEXT("Incomplete") : TEXT("NotRun"), PreparationReason.IsEmpty()
+				? TEXT("PIE 시작 또는 시나리오 시간 초과") : PreparationReason);
+		}
+
+		UWorld* PlayWorld = GEditor ? GEditor->PlayWorld : nullptr;
+		if (!World.IsExplicitlyNull() && (!PlayWorld || World.Get() != PlayWorld))
+		{
+			return Finish(TEXT("Aborted"), bStarted ? TEXT("Incomplete") : TEXT("NotRun"), TEXT("PIE 월드가 변경되거나 종료됨"));
+		}
+		if (!PlayWorld)
 		{
 			return false;
 		}
+		World = PlayWorld;
 
 		if (!bStarted)
 		{
-			APetCommandsFunctionalTest* MatchingActor = nullptr;
-			APetCommandsFunctionalTest* FallbackActor = nullptr;
-			for (TActorIterator<APetCommandsFunctionalTest> It(World); It; ++It)
+			// 동일 ScenarioId의 배치 액터와 저장된 위치·제한 시간만 사용
+			const EScenarioPreparation Ready = CheckScenarioPreparation(PlayWorld, ScenarioId, nullptr, PreparationReason);
+			if (Ready == EScenarioPreparation::Waiting)
 			{
-				if (It->ScenarioId == TargetScenarioId)
-				{
-					MatchingActor = *It;
-					break;
-				}
-				if (It->ScenarioId == ReturnScenarioId)
-				{
-					FallbackActor = *It;
-				}
+				return false;
+			}
+			if (Ready == EScenarioPreparation::Rejected)
+			{
+				return Finish(TEXT("Failed"), TEXT("NotRun"), PreparationReason);
 			}
 
-			// 해당 시나리오 액터가 아직 미배치된 경우 기존 Return 액터 기준 Anchor와 Pilot DA로 실행 가능
-			APetCommandsFunctionalTest* SourceActor = MatchingActor ? MatchingActor : FallbackActor;
-			UPetBaseDataAsset* PilotAsset = SourceActor
-				? SourceActor->PilotPetDataAsset.LoadSynchronous()
-				: LoadObject<UPetBaseDataAsset>(nullptr, PilotDataAssetPath);
-			const FVector Anchor = SourceActor ? SourceActor->GetActorLocation() : FVector(0., 0., 120.);
-			const float Limit = SourceActor && SourceActor->TimeLimit > 0.f ? SourceActor->TimeLimit : TimeoutSeconds;
-
-			FString Error;
-			bStarted = Runner.StartScenario(World, TargetScenarioId, PilotAsset, Limit, Anchor, Error);
-			if (!bStarted)
+			const APetCommandsFunctionalTest* SourceActor = FindScenarioActor(*PlayWorld, ScenarioId, PreparationReason);
+			if (!SourceActor)
 			{
-				if (Runner.GetStatus().Stage == EPetAIScenarioStage::Skipped)
-				{
-					Test.AddWarning(Error);
-				}
-				else
-				{
-					Test.AddError(Error);
-				}
-				return true;
+				return Finish(TEXT("Failed"), TEXT("NotRun"), PreparationReason);
 			}
+			Actor = SourceActor;
+			Runner.SetTimeoutSeconds(SourceActor->TimeLimit > 0.f ? SourceActor->TimeLimit : TimeoutSeconds);
+			if (!Runner.StartScenario(PlayWorld, SourceActor->PilotPetDataAsset.LoadSynchronous(),
+				SourceActor->GetActorLocation(), PreparationReason))
+			{
+				return Finish(TEXT("Failed"), TEXT("NotRun"), PreparationReason);
+			}
+
+			bStarted = true;
+			LogScenarioAttempt(TEXT("Start"), TEXT("Wrapper"), SourceActor, PlayWorld, ScenarioId, Runner.GetExecutionId(), FString());
 			return false;
 		}
 
-		const FPetAIScenarioResult Result = Runner.TickScenario(World->GetDeltaSeconds());
-		if (Result.bFinished)
+		const FPetAIScenarioResult Result = Runner.TickScenario(PlayWorld->GetDeltaSeconds());
+		if (!Result.bFinished)
 		{
-			if (Result.bPassed)
-			{
-				Test.AddInfo(Result.Summary);
-			}
-			else if (Result.bSkipped)
-			{
-				Test.AddWarning(Result.Summary);
-			}
-			else
-			{
-				Test.AddError(Result.Summary);
-			}
+			return false;
 		}
-		return Result.bFinished;
+		return Finish(Result.bPassed ? TEXT("Passed") : Result.bTimedOut ? TEXT("TimedOut") : TEXT("Failed"),
+			Result.bPassed ? TEXT("Passed") : Result.bTimedOut ? TEXT("Incomplete") : TEXT("Failed"), Result.Summary);
 	}
 
 private:
+	bool Finish(const TCHAR* Outcome, const TCHAR* Assertions, const FString& Detail)
+	{
+		const bool bCleanupSucceeded = Runner.Cleanup();
+		if (!bCleanupSucceeded && FCString::Strcmp(Outcome, TEXT("Passed")) == 0)
+		{
+			Outcome = TEXT("Failed");
+		}
+		LogScenarioAttempt(TEXT("Terminal"), TEXT("Wrapper"), Actor.Get(), World.Get(), ScenarioId, Runner.GetExecutionId(),
+			FString::Printf(TEXT("Outcome=%s Assertions=%s Cleanup=%s ElapsedSeconds=%.3f Detail=%s"),
+				Outcome, Assertions, bCleanupSucceeded ? TEXT("Passed") : TEXT("Failed"), Runner.GetStatus().ElapsedSeconds, *Detail));
+		bTerminal = true;
+		if (FCString::Strcmp(Outcome, TEXT("Passed")) == 0)
+		{
+			Test.AddInfo(Detail);
+		}
+		else
+		{
+			Test.AddError(FString::Printf(TEXT("%s (ScenarioId=%s Cleanup=%s)"), *Detail, *ScenarioId.ToString(),
+				bCleanupSucceeded ? TEXT("Passed") : TEXT("Failed")));
+		}
+
+		// 이 래퍼가 관찰한 세션만 종료하며 교체된 다른 PIE는 건드리지 않음
+		if (World.IsValid() && GEditor && GEditor->PlayWorld == World.Get())
+		{
+			GEditor->RequestEndPlayMap();
+		}
+		return true;
+	}
+
 	FAutomationTestBase& Test;
-	FName TargetScenarioId;
-	float TimeoutSeconds = 35.f;
+	FName ScenarioId;
+	float TimeoutSeconds;
 	double StartedAt = FPlatformTime::Seconds();
+	FString PreparationReason;
+	TWeakObjectPtr<UWorld> World;
+	TWeakObjectPtr<const APetCommandsFunctionalTest> Actor;
 	bool bStarted = false;
+	bool bTerminal = false;
 	FPetAIWorldScenarioRunner Runner;
 };
+
+class FVerifyPetQ01PIEGuards final : public IAutomationLatentCommand
+{
+public:
+	explicit FVerifyPetQ01PIEGuards(FAutomationTestBase& InTest) : Test(InTest)
+	{
+	}
+
+	bool Update() override
+	{
+		UWorld* World = GEditor ? GEditor->PlayWorld : nullptr;
+		FString Reason;
+		if (!World || CheckScenarioPreparation(World, IdleDownedScenarioId, nullptr, Reason) != EScenarioPreparation::Ready)
+		{
+			if (FPlatformTime::Seconds() - StartedAt < 15.0)
+			{
+				return false;
+			}
+			Test.AddError(FString::Printf(TEXT("Q01 guard PIE 준비 제한 시간 초과: %s"), *Reason));
+			return true;
+		}
+
+		if (!bCheckedStart)
+		{
+			if (!CheckStartGuards(*World))
+			{
+				return true;
+			}
+			bCheckedStart = true;
+			AbortFrame = GFrameNumber;
+			return false;
+		}
+		if (GFrameNumber - AbortFrame < 3)
+		{
+			return false;
+		}
+
+		Test.TestEqual(TEXT("중단 후 시험 Pawn 잔류 없음"), CountPawns(*World), InitialPawnCount);
+		CheckCleanupGuard(*World);
+		return true;
+	}
+
+private:
+	bool CheckStartGuards(UWorld& World)
+	{
+		FString Reason;
+		UWorld* EditorWorld = GEditor->GetEditorWorldContext().World();
+		Test.TestTrue(TEXT("일반 Editor 월드 거부"),
+			CheckScenarioPreparation(EditorWorld, IdleDownedScenarioId, nullptr, Reason) == EScenarioPreparation::Rejected);
+		Test.TestNull(TEXT("미배치 ScenarioId 거부"), FindScenarioActor(World, NAME_None, Reason));
+		const APetCommandsFunctionalTest* ReturnActor = FindScenarioActor(World, ReturnScenarioId, Reason);
+		const APetCommandsFunctionalTest* IdleActor = FindScenarioActor(World, IdleDownedScenarioId, Reason);
+		if (!Test.TestNotNull(TEXT("Return 액터"), ReturnActor) || !Test.TestNotNull(TEXT("T03b 액터"), IdleActor))
+		{
+			return false;
+		}
+		Test.TestTrue(TEXT("다른 액터의 지정 시나리오 실행 거부"),
+			CheckScenarioPreparation(&World, IdleDownedScenarioId, ReturnActor, Reason) == EScenarioPreparation::Rejected);
+
+		// PIE 복제 월드에서만 중복 액터와 Terrain 라벨 누락을 만들고 원래 상태를 복원
+		FActorSpawnParameters Params;
+		Params.ObjectFlags = RF_Transient;
+		Params.OverrideLevel = World.PersistentLevel;
+		APetCommandsFunctionalTest* Duplicate = World.SpawnActor<APetCommandsFunctionalTest>(Params);
+		if (!Test.TestNotNull(TEXT("임시 중복 액터"), Duplicate))
+		{
+			return false;
+		}
+		Duplicate->ScenarioId = IdleDownedScenarioId;
+		Test.TestNull(TEXT("중복 ScenarioId 거부"), FindScenarioActor(World, IdleDownedScenarioId, Reason));
+		Test.TestTrue(TEXT("임시 중복 액터 제거"), Duplicate->Destroy());
+
+		AActor* IslandB = FindUniqueFixtureActor(World, FixtureIslandBLabel);
+		const APetCommandsFunctionalTest* TerrainActor = FindScenarioActor(World, TerrainScenarioId, Reason);
+		if (!Test.TestNotNull(TEXT("Terrain IslandB"), IslandB) || !Test.TestNotNull(TEXT("Terrain 액터"), TerrainActor))
+		{
+			return false;
+		}
+		const FString OriginalLabel = IslandB->GetActorLabel();
+		IslandB->SetActorLabel(TEXT("Q01_TransientMissingIslandB"), false);
+		FPetAIWorldScenarioRunner MissingTerrain;
+		MissingTerrain.BeginAttempt(TerrainScenarioId, TerrainActor->TimeLimit);
+		const bool bTerrainStarted = MissingTerrain.StartScenario(&World, TerrainActor->PilotPetDataAsset.LoadSynchronous(),
+			TerrainActor->GetActorLocation(), Reason);
+		IslandB->SetActorLabel(OriginalLabel, false);
+		Test.TestFalse(TEXT("Terrain 라벨 누락으로 시나리오 실행 거부"), bTerrainStarted);
+		Test.TestTrue(TEXT("Terrain 오류에 누락된 라벨 포함"), Reason.Contains(FixtureIslandBLabel));
+		Test.TestTrue(TEXT("Terrain 전제조건 실패 후 정리 안전"), MissingTerrain.Cleanup());
+
+		// 스폰 요청 직후 중단하여 이전 콜백의 쓰기 대상과 소유 액터 회수 확인
+		InitialPawnCount = CountPawns(World);
+		FPetAIWorldScenarioRunner Interrupted;
+		Interrupted.BeginAttempt(IdleDownedScenarioId, IdleActor->TimeLimit);
+		if (!Test.TestTrue(TEXT("중단 재현용 시나리오 시작"), Interrupted.StartScenario(&World,
+			IdleActor->PilotPetDataAsset.LoadSynchronous(), IdleActor->GetActorLocation(), Reason)))
+		{
+			Test.AddInfo(Reason);
+			return false;
+		}
+		const FGuid InterruptedId = Interrupted.GetExecutionId();
+		const TWeakPtr<FPetAIWorldScenarioRunner::FSpawnCompletion> ClosedSpawn = Interrupted.PendingSpawn;
+		Test.TestTrue(TEXT("중단 전 비동기 완료 저장소 존재"), ClosedSpawn.IsValid());
+		Test.TestTrue(TEXT("중단 정리 성공"), Interrupted.AbortScenario(TEXT("Q01 비동기 스폰 직후 중단")).bCleanupSucceeded);
+		Test.TestFalse(TEXT("이전 콜백의 완료 저장소 회수"), ClosedSpawn.IsValid());
+		Test.TestEqual(TEXT("중단 후에도 실행 ID 보존"), Interrupted.GetExecutionId(), InterruptedId);
+		return true;
+	}
+
+	void CheckCleanupGuard(UWorld& World)
+	{
+		// 현재 테스트가 시작한 PIE에서만 Nav를 정리하며 이후 시나리오는 Nav를 사용하지 않음
+		World.SetNavigationSystem(nullptr);
+		FString Reason;
+		Test.TestTrue(TEXT("NavData 없는 PIE는 준비 대기"),
+			CheckScenarioPreparation(&World, ReturnScenarioId, nullptr, Reason) == EScenarioPreparation::Waiting);
+		Test.TestTrue(TEXT("Nav 준비 부족 원인 보존"), Reason.Contains(TEXT("NavData")));
+		const APetCommandsFunctionalTest* IdleActor = FindScenarioActor(World, IdleDownedScenarioId, Reason);
+		if (!Test.TestNotNull(TEXT("정리 재현용 T03b 액터"), IdleActor))
+		{
+			return;
+		}
+
+		FPetAIWorldScenarioRunner Runner;
+		Runner.BeginAttempt(IdleDownedScenarioId, IdleActor->TimeLimit);
+		if (!Test.TestTrue(TEXT("정리 실패 재현용 시나리오 시작"), Runner.StartScenario(&World,
+			IdleActor->PilotPetDataAsset.LoadSynchronous(), IdleActor->GetActorLocation(), Reason)))
+		{
+			Test.AddInfo(Reason);
+			return;
+		}
+		// 엔진 액터 제거를 고의로 망가뜨리지 않고 첫 정리 실패 결과만 주입
+		Runner.bLastCleanupSucceeded = false;
+		Test.TestFalse(TEXT("실패 주입이 실제 Cleanup 반환값에 반영됨"), Runner.Cleanup());
+		Test.TestFalse(TEXT("재호출이 첫 정리 실패를 덮지 않음"), Runner.Cleanup());
+		Runner.ResetStatus();
+		Test.TestFalse(TEXT("Reset이 첫 정리 실패를 덮지 않음"), Runner.GetStatus().bCleanupSucceeded);
+		Runner.BeginAttempt(IdleDownedScenarioId, IdleActor->TimeLimit);
+		Test.TestFalse(TEXT("정리 실패한 같은 PIE에서 새로운 실행 차단"), Runner.StartScenario(&World,
+			IdleActor->PilotPetDataAsset.LoadSynchronous(), IdleActor->GetActorLocation(), Reason));
+		Test.TestTrue(TEXT("실행 차단 원인이 정리 실패"), Reason.Contains(TEXT("정리가 실패")));
+		Test.TestEqual(TEXT("차단된 시도에서 새 Pawn 생성 없음"), CountPawns(World), InitialPawnCount);
+	}
+
+	static int32 CountPawns(UWorld& World)
+	{
+		int32 Count = 0;
+		for (TActorIterator<APawn> It(&World); It; ++It)
+		{
+			++Count;
+		}
+		return Count;
+	}
+
+	FAutomationTestBase& Test;
+	double StartedAt = FPlatformTime::Seconds();
+	uint64 AbortFrame = 0;
+	int32 InitialPawnCount = 0;
+	bool bCheckedStart = false;
+};
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetQ01PIEGuardsTest,
+	"BornToEndure.PetAI.Q01.PIE.LifecycleGuards", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetQ01PIEGuardsTest::RunTest(const FString& Parameters)
+{
+	if (!GEditor || GEditor->PlayWorld)
+	{
+		AddError(TEXT("Q01 LifecycleGuards는 PIE가 없는 Editor에서 시작해야 함"));
+		return false;
+	}
+	ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(FPackageName::LongPackageNameToFilename(
+		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	ADD_LATENT_AUTOMATION_COMMAND(FVerifyPetQ01PIEGuards(*this));
+	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP04LateExitStateTest,
 	"BornToEndure.PetAI.P04.T04e.LateExitState", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -3448,7 +5562,6 @@ bool FPetP04PIEReturnTest::RunTest(const FString& Parameters)
 		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, ReturnScenarioId, 35.f));
-	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }
 
@@ -3467,7 +5580,6 @@ bool FPetP04PIEBoundaryTest::RunTest(const FString& Parameters)
 		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, BoundaryScenarioId, 35.f));
-	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }
 
@@ -3486,7 +5598,6 @@ bool FPetP04PIERoamTest::RunTest(const FString& Parameters)
 		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, RoamScenarioId, 25.f));
-	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }
 
@@ -3505,7 +5616,6 @@ bool FPetP04PIETerrainTest::RunTest(const FString& Parameters)
 		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, TerrainScenarioId, 35.f));
-	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }
 
@@ -3537,7 +5647,6 @@ bool FPetP05PIETargetRetentionTest::RunTest(const FString& Parameters)
 		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, TargetRetentionScenarioId, 30.f));
-	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }
 
@@ -3555,7 +5664,6 @@ bool FPetP05PIEGuardCombatTest::RunTest(const FString& Parameters)
 		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, GuardCombatScenarioId, 30.f));
-	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }
 
@@ -3573,7 +5681,6 @@ bool FPetP05PIEFreeRoamTest::RunTest(const FString& Parameters)
 		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, FreeRoamCombatScenarioId, 30.f));
-	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }
 
@@ -3605,7 +5712,6 @@ bool FPetP06PIECastProtectionTest::RunTest(const FString& Parameters)
 		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, CastProtectionScenarioId, 30.f));
-	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }
 
@@ -3623,7 +5729,6 @@ bool FPetP06PIEStopSkillTacticsTest::RunTest(const FString& Parameters)
 		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, StopSkillTacticsScenarioId, 35.f));
-	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }
 
@@ -3641,7 +5746,139 @@ bool FPetP06PIESkillApproachInvalidationTest::RunTest(const FString& Parameters)
 		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, SkillApproachInvalidationScenarioId, 30.f));
-	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP07SetupAssetsTest,
+	"BornToEndure.PetAI.P07.SetupAssets", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP07SetupAssetsTest::RunTest(const FString& Parameters)
+{
+	FString Error;
+	if (!FPetAITestAssetBuilder::CreateAndSaveP07TestAssets(Error))
+	{
+		AddError(Error);
+		return false;
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP07PIEDirectAttackTacticsTest,
+	"BornToEndure.PetAI.P07.PIE.T07a_DirectAttackTactics", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP07PIEDirectAttackTacticsTest::RunTest(const FString& Parameters)
+{
+	if (!GEditor || GEditor->PlayWorld)
+	{
+		AddError(TEXT("P07 PIE 시험은 사용 중인 PIE 세션이 없는 Editor에서만 시작"));
+		return false;
+	}
+	ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(FPackageName::LongPackageNameToFilename(
+		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, DirectAttackTacticsScenarioId, 35.f));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP07PIEGuardDirectAttackBatchTest,
+	"BornToEndure.PetAI.P07.PIE.T07b_GuardDirectAttackBatch", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP07PIEGuardDirectAttackBatchTest::RunTest(const FString& Parameters)
+{
+	if (!GEditor || GEditor->PlayWorld)
+	{
+		AddError(TEXT("P07 PIE 시험은 사용 중인 PIE 세션이 없는 Editor에서만 시작"));
+		return false;
+	}
+	ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(FPackageName::LongPackageNameToFilename(
+		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, GuardDirectAttackBatchScenarioId, 35.f));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP07PIERecallReplacementAndSkillTest,
+	"BornToEndure.PetAI.P07.PIE.T07d_RecallReplacementAndSkill", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP07PIERecallReplacementAndSkillTest::RunTest(const FString& Parameters)
+{
+	if (!GEditor || GEditor->PlayWorld)
+	{
+		AddError(TEXT("P07 PIE 시험은 사용 중인 PIE 세션이 없는 Editor에서만 시작"));
+		return false;
+	}
+	ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(FPackageName::LongPackageNameToFilename(
+		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, RecallReplacementAndSkillScenarioId, 35.f));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP07PIEAttackDuringAutoReturnTest,
+	"BornToEndure.PetAI.P07.PIE.T07e_AttackDuringAutoReturn", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP07PIEAttackDuringAutoReturnTest::RunTest(const FString& Parameters)
+{
+	if (!GEditor || GEditor->PlayWorld)
+	{
+		AddError(TEXT("P07 PIE 시험은 사용 중인 PIE 세션이 없는 Editor에서만 시작"));
+		return false;
+	}
+	ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(FPackageName::LongPackageNameToFilename(
+		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, AttackDuringAutoReturnScenarioId, 35.f));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP07PIEDirectInteractionPriorityTest,
+	"BornToEndure.PetAI.P07.PIE.T07g_DirectInteractionPriority", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP07PIEDirectInteractionPriorityTest::RunTest(const FString& Parameters)
+{
+	if (!GEditor || GEditor->PlayWorld)
+	{
+		AddError(TEXT("P07 PIE 시험은 사용 중인 PIE 세션이 없는 Editor에서만 시작"));
+		return false;
+	}
+	ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(FPackageName::LongPackageNameToFilename(
+		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, DirectInteractionPriorityScenarioId, 35.f));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP07PIEInteractionCancellationTest,
+	"BornToEndure.PetAI.P07.PIE.T07h_InteractionCancellation", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP07PIEInteractionCancellationTest::RunTest(const FString& Parameters)
+{
+	if (!GEditor || GEditor->PlayWorld)
+	{
+		AddError(TEXT("P07 PIE 시험은 사용 중인 PIE 세션이 없는 Editor에서만 시작"));
+		return false;
+	}
+	ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(FPackageName::LongPackageNameToFilename(
+		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, InteractionCancellationScenarioId, 35.f));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP07PIESkillGuardInteractCrossoverTest,
+	"BornToEndure.PetAI.P07.PIE.T07i_SkillGuardInteractCrossover", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPetP07PIESkillGuardInteractCrossoverTest::RunTest(const FString& Parameters)
+{
+	if (!GEditor || GEditor->PlayWorld)
+	{
+		AddError(TEXT("P07 PIE 시험은 사용 중인 PIE 세션이 없는 Editor에서만 시작"));
+		return false;
+	}
+	ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(FPackageName::LongPackageNameToFilename(
+		FunctionalTestLevelPackagePath, FPackageName::GetMapPackageExtension())));
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	ADD_LATENT_AUTOMATION_COMMAND(FRunPetP04PIEScenario(*this, SkillGuardInteractCrossoverScenarioId, 35.f));
 	return true;
 }
 #endif

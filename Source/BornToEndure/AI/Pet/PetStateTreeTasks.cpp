@@ -547,3 +547,35 @@ void FPetSTTask_Casting::ExitState(FStateTreeExecutionContext& Context, const FS
 	}
 	FPetSTTask_Idle::ExitState(Context, Transition);
 }
+
+FPetSTTask_Interacting::FPetSTTask_Interacting()
+{
+	bShouldCallTick = true;
+}
+
+EStateTreeRunStatus FPetSTTask_Interacting::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
+{
+	const EStateTreeRunStatus Status = FPetSTTask_Idle::EnterState(Context, Transition);
+	const FInstanceDataType& Data = Context.GetInstanceData(*this);
+	APetCompanionAIController* AI = ResolvePetAIController(Context);
+	return Status == EStateTreeRunStatus::Running && Data.bHasCommittedKey && AI
+		&& AI->StartInteraction(Data.CommittedKey, Data.CommittedPossessGeneration)
+		? EStateTreeRunStatus::Running : EStateTreeRunStatus::Failed;
+}
+
+EStateTreeRunStatus FPetSTTask_Interacting::Tick(FStateTreeExecutionContext& Context, float DeltaTime) const
+{
+	const FInstanceDataType& Data = Context.GetInstanceData(*this);
+	APetCompanionAIController* AI = ResolvePetAIController(Context);
+	return AI ? AI->UpdateInteraction(Data.CommittedKey, Data.CommittedPossessGeneration) : EStateTreeRunStatus::Failed;
+}
+
+void FPetSTTask_Interacting::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
+{
+	const FInstanceDataType& Data = Context.GetInstanceData(*this);
+	if (APetCompanionAIController* AI = ResolvePetAIController(Context))
+	{
+		AI->StopInteraction(Data.CommittedKey, Data.CommittedPossessGeneration);
+	}
+	FPetSTTask_Idle::ExitState(Context, Transition);
+}

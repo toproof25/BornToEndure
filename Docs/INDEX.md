@@ -56,3 +56,4 @@ These documents retain historical design context and Editor authoring workflows.
 ## 5. Active Implementation Plans
 
 - [Pet AI Rework](./Plans/PetAIRework/INDEX.md) — Active phased implementation plan, phase dependencies, output contracts and implementation progress. Read the active phase and relevant dependencies and output contracts.
+- [Native QA Migration](./Plans/QARework/INDEX.md) — Q00 source inventory, execution migration phases, and review gates.

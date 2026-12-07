@@ -1,6 +1,6 @@
 # Exhaustive Delegate and Event Index
 
-> **Provenance:** Exhaustively scanned and reconciled against all 239 `.h`/`.cpp` files under `Source/BornToEndure/` and `Source/BornToEndurePetAITests/` on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, including uncommitted P04 Pet AI worktree files).
+> **Provenance:** Exhaustively scanned and reconciled against `Source/BornToEndure/` and `Source/BornToEndurePetAITests/` on branch `feat/pet-ai-system` (originally `80d08a6`; updated on 2026-12-07 KST for P07 additions `FOnEnemyDeathConfirmed` in `BaseEnemyCharacter.h` and `FOnPetInteractionFinished` in `Interface/PetInteractable.h`).
 > **Canonical Ownership Policy:** Every project-defined delegate's full 9-field contract (identity, declaration, exact signature, purpose, emission, binding, unbinding/lifetime, downstream effect, and evidence/status) lives canonically in its owning system document's `## Delegates and Events` section linked below. This document provides the complete common index, engine/plugin delegate inventory, and reconciliation ledger.
 
 ---
@@ -9,7 +9,7 @@
 
 | Category | Discovered in `Source/` | Documented & Linked | Status / Coverage Notes |
 |---|---|---|---|
-| Active project `DECLARE_*DELEGATE*` declarations / member instances | **38** | **38** | 100% reconciled (includes 2 `BlueprintAssignable`, 9 C++-only dynamic multicast, 19 native multicast, 8 native single-cast) |
+| Active project `DECLARE_*DELEGATE*` declarations / member instances | **40** | **40** | 100% reconciled (includes 2 `BlueprintAssignable`, 9 C++-only dynamic multicast, 20 native multicast, 9 native single-cast) |
 | Commented-out legacy `DECLARE_*DELEGATE*` declarations | **2** | **2** | `ABaseEnemy::OnEnemyHitSound`, `ABaseEnemy::OnEnemyHitNiagara` (`BaseEnemy.h`) |
 | Project `DECLARE_EVENT*` / sparse delegates | **0** | **0** | None exist in `Source/` |
 | Project async `TFunction` callback aliases / stored completion members | **4** | **4** | `FOnWeaponAssetsPrepared`, `FOnPetActiveSkillPrepared`, `UPetManagerComponent::FPendingPetSpawn::Completion`, `UPetItemComponent::FPendingWeaponPreparation::Completion` |
@@ -17,9 +17,10 @@
 | Engine & plugin delegate families bound in project code | **13** | **13** | Listed in Section 4 (`UEngine`, `AActor`, `UPrimitiveComponent`, `UButton`, `UEnhancedInputComponent`, `FTimerDelegate`, `FStreamableDelegate`/`FStreamableDelegateWithHandle`, `FImGuiDelegates`, `FImGuiModule`, `FWorldDelegates`, `FTSTicker`, `UPathFollowingComponent`, plus 1 commented `UNiagaraComponent::OnSystemFinished`) |
 | Blueprint-side dynamic bindings (`BlueprintAssignable` / WBP event graphs) | **Unverified** | **Gap disclosed** | **UE-MCP unavailable during the original inspection**; only `ABaseEnemyCharacter::OnEnemyKilled` and `ABaseEnemyCharacter::OnEnemyDeactivated` carry `UPROPERTY(BlueprintAssignable)` in C++. Any Blueprint-graph bindings to those two delegates (or BP-defined event dispatchers in `.uasset` files) are **unverified**. |
 
-### Active Project Delegate Utilization Breakdown (38 Active Declarations)
+### Active Project Delegate Utilization Breakdown (40 Active Declarations)
 
-- **Actively emitted & subscribed in production runtime:** 27
+- **Actively emitted & subscribed in production runtime:** 28
+- **Subscribed in production runtime, currently emitted by Editor test target (`IPetInteractable`):** 1 (`FOnPetInteractionFinished` — bound in `APetCompanionAIController::StartInteraction`, emitted by `APetTestInteractionTarget`)
 - **Actively emitted, subscribed only in automated tests:** 3 (`APetCompanionCharacter::OnPetLifeStateChanged`, `APetCompanionCharacter::OnPetCommandResults`, `UPetItemComponent::OnSynergyChanged`)
 - **Actively emitted, currently unsubscribed in C++:** 2 (`APetCompanionCharacter::OnPetHealthChanged`, `UPetItemComponent::OnItemRemoved`)
 - **Bound in `BeginPlay`, never invoked (dead call sites):** 4 (`UPetCombatComponent::SoundDelegate` & `NiagaraDelegate`, `ABaseWeapon::SoundDelegate` & `NiagaraDelegate`)
@@ -30,7 +31,7 @@
 
 ---
 
-## 2. Project-Defined Delegates (All 38 Active + 2 Legacy)
+## 2. Project-Defined Delegates (All 40 Active + 2 Legacy)
 
 | # | Delegate Type & Member Instance | Kind & Macro | Owner & Declaration File | Exact Signature | Status | Canonical Entry |
 |---|---|---|---|---|---|---|
@@ -72,6 +73,8 @@
 | 36 | `FStoreItemHovered` / `OnItemHovered` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_ThreeParams` | `UItemStoreEntryWidget` (`UI/ItemStoreEntryWidget.h`) | `void(int32, const FItemDataHandle&, bool)` | Source-confirmed | [UserInterface.md](../Systems/UserInterface.md#fstoreitemhovered--uitemstoreentrywidgetonitemhovered) |
 | 37 | `FOnActiveSkillCastEnded` / `OnActiveSkillCastEnded` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_OneParam` | `UPetCombatComponent` (`Component/PetCombatComponent.h`) | `void(const FPetActiveSkillCastResult&)` | Source-confirmed | [CombatWeaponsAndSkills.md](../Systems/CombatWeaponsAndSkills.md#fonactiveskillcastended--upetcombatcomponentonactiveskillcastended) |
 | 38 | `FOnEffectiveActiveSkillChanged` / `OnEffectiveActiveSkillChanged` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_TwoParams` | `UPetCombatComponent` (`Component/PetCombatComponent.h`) | `void(const UPetActiveSkillDataAsset*, uint32)` | Source-confirmed | [CombatWeaponsAndSkills.md](../Systems/CombatWeaponsAndSkills.md#foneffectiveactiveskillchanged--upetcombatcomponentoneffectiveactiveskillchanged) |
+| 39 | `FOnEnemyDeathConfirmed` / `OnEnemyDeathConfirmed` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_TwoParams` | `ABaseEnemyCharacter` (`Character/Enemy/BaseEnemyCharacter.h`) | `void(ABaseEnemyCharacter*, uint32)` | Source-confirmed & P07-verified | [EnemiesAndStatusEffects.md](../Systems/EnemiesAndStatusEffects.md#fonenemydeathconfirmed--abaseenemycharacteronenemydeathconfirmed) |
+| 40 | `FOnPetInteractionFinished` / callback param | Native Single-cast, `DECLARE_DELEGATE_OneParam` | `IPetInteractable` (`Interface/PetInteractable.h`) | `void(const FPetInteractionResult&)` | Bound in runtime; emitted by Editor test target (`APetTestInteractionTarget`) | [PetAIAndCommands.md](../Systems/PetAIAndCommands.md#fonpetinteractionfinished--ipetinteractabletrystartpetinteraction) |
 | L1 | `//FOnEnemyHitSound` / `//OnEnemyHitSound` | Commented legacy single-cast | `ABaseEnemy` (`Character/Enemy/BaseEnemy.h`) | `void(FName, FVector)` | **Commented / legacy** | [EnemiesAndStatusEffects.md](../Systems/EnemiesAndStatusEffects.md#fonenemyhitsound--abaseenemycharacteronenemyhitsound) |
 | L2 | `//FOnEnemyHitNiagara` / `//OnEnemyHitNiagara` | Commented legacy single-cast | `ABaseEnemy` (`Character/Enemy/BaseEnemy.h`) | `void(FName, FVector)` | **Commented / legacy** | [EnemiesAndStatusEffects.md](../Systems/EnemiesAndStatusEffects.md#fonenemyhitniagara--abaseenemycharacteronenemyhitniagara) |
 
