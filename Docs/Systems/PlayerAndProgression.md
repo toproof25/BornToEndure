@@ -1,6 +1,6 @@
 # Player, Progression, and Merchant Store
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). Blueprint component attachments on `BP_PlayerCharacter`, Enhanced Input assets under `Content/EnhacedInput/`, `BP_Merchant`, and `DT_StatItem` / `DT_WeaponItem` row contents are **unverified (UE-MCP unavailable during the original inspection)**.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (updated for P08 Enhanced Input Pet command bindings and `BP_PlayerCharacter` / `IMC_PlayerInputMappingContext` updates via `BornToEndure.PetAI.P08.SetupAssets` on 2026-12-07 KST). Blueprint component attachments on `BP_PlayerCharacter`, `BP_Merchant`, and `DT_StatItem` / `DT_WeaponItem` row contents remain unverified in Blueprint/table editors where not directly inspected.
 
 ## 1. Purpose and Boundaries
 
@@ -44,7 +44,8 @@ This system governs player character control, player health/death, world interac
 ### 3.1 Player Input, Interaction, Radar, and Health
 
 - **Enhanced Input bindings (`APlayerCharacter::SetupPlayerInputComponent`):**
-  - `MoveAction` (`Triggered`), `LookUpAction` (`Triggered`), `JumpAction` (`Started`/`Completed`), `SprintAction` (`Started`/`Canceled`/`Completed` → `UStatComponent::RecalculateSpeed`), `InteractionAction` (`Started` → `UInteractionComponent::TestInteraction`), `PetDetailOpenAction` (`Started` → `ADefaultPlayerController::HandleTabToggleInput`), and legacy `ClickLeftAction` (commented player-weapon stub).
+  - Core bindings: `MoveAction` (`Triggered`), `LookUpAction` (`Triggered`), `JumpAction` (`Started`/`Completed`), `SprintAction` (`Started`/`Canceled`/`Completed` → `UStatComponent::RecalculateSpeed`), `InteractionAction` (`Started` → `UInteractionComponent::TestInteraction`), `PetDetailOpenAction` (`Started` → `ADefaultPlayerController::HandleTabToggleInput`), and legacy `ClickLeftAction` (commented player-weapon stub).
+  - P08 Pet command bindings (`ETriggerEvent::Started`, wired to 16 Digital `UInputAction` properties on `BP_PlayerCharacter` and mapped in `IMC_PlayerInputMappingContext`): `PetSelect1Action`..`PetSelect4Action`, `PetSelectAllAction`, `PetFollowAction`, `PetFreeAction`, `PetGuardAction`, `PetStopAction`, `PetAutoSkillAction`, `PetSetFocusAction`, `PetClearFocusAction`, `PetAttackAction`, `PetRecallAction`, `PetUseSkillAction`, and `PetResetAction` → corresponding `ADefaultPlayerController::HandlePet*Input` handlers gated by `CanProcessGameplayPetCommands()`.
   - Mapping context `DefaultMappingContext` (priority `0`) is registered by `ADefaultPlayerController::SetUpPlayerInputMode`.
 - **Shared Enemy Radar (`UEnemyDetectorComponent`):**
   - Attached on Blueprint player character; starts a `0.15s` looping timer in `BeginPlay` (cleared in `EndPlay`) running `OverlapMultiByObjectType` (`DetectRadius = 2000.f`, `ECC_GameTraceChannel3`) and storing `TArray<TWeakObjectPtr<ABaseEnemyCharacter>> CachedEnemies`. Consumed by `UBTService_PetRadar` (see [Pet AI and Commands](./PetAIAndCommands.md)).
@@ -114,7 +115,7 @@ sequenceDiagram
   - **Initial EXP/Level HUD sync gap:** `UPlayerExperienceComponent::BeginPlay` broadcasts initial EXP before `ADefaultPlayerController::BeginPlay` binds `UPlayerExpBarWidget`, and `UPlayerExpBarWidget::InitializeWidget` does not pull initial values.
   - **Negative HP broadcast on death:** `UPlayerHealthComponent::HealthTakeDamage` broadcasts `OnPlayerHealthUpdate(CurrentHealth, MaxHealth)` before clamping lethal `CurrentHealth` to `0.0f`.
   - **`UInteractionComponent` constructor ignore bug:** `QueryParams.AddIgnoredActor(Owner)` runs in the constructor while `Owner` is null (`Owner` is assigned in `BeginPlay`); `TickComponent` runs a per-frame debug sweep; `Cast<IInteractable>` misses Blueprint-only `IInteractable` implementations.
-  - **Unchecked Blueprint component & state bugs:** `APlayerCharacter` dereferences `StatComp` without null check; `UStatComponent::RecalculateSpeed` never updates `bIsSprinting` and does not null-check `MoveComponent`.
+  - **Unchecked `UStatComponent` internal paths:** `APlayerCharacter::BeginPlay` now null-guards `StatComp`; inside `UStatComponent::RecalculateSpeed`, `bIsSprinting` is never updated and `MoveComponent` is not null-checked.
 
 ---
 
@@ -187,12 +188,12 @@ Canonical 9-field contracts for all delegates owned by this system. Reconciled i
 - **Evidence/status:** Source-confirmed (C++ only; not `BlueprintAssignable`).
 
 ### Engine / Cross-System Delegate Usages in This System
-- **Enhanced Input (`UEnhancedInputComponent::BindAction`):** `APlayerCharacter::SetupPlayerInputComponent` binds 7 input actions (10 trigger bindings total).
+- **Enhanced Input (`UEnhancedInputComponent::BindAction`):** `APlayerCharacter::SetupPlayerInputComponent` binds 23 input actions (26 trigger bindings total across 7 core actions and 16 P08 Pet command `Started` bindings).
 - **Cross-system `ABaseEnemyCharacter::OnEnemyKilled`:** Bound by `UPlayerExperienceComponent::RegisterEnemyPayload` via `RemoveDynamic` + `AddDynamic` (**not unbound in `EndPlay`**). See [Enemies and Status Effects](./EnemiesAndStatusEffects.md#5-delegates-and-events).
 
 ---
 
 ## 6. Validation and Limitations
 
-- **Automated tests:** `PetItemStatTests.cpp` (`FPetItemTransactionTest`) directly tests `UPlayerExperienceComponent::TrySpendGoldForPurchase` (insufficient gold, negative price, rollback, reentrancy block, concurrent kill-gold preservation), and `WeaponEffectTests.cpp` exercises store/weapon purchase preparation paths. `GameDebugActor` exposes non-shipping debug EXP/Level/Gold grants (`TryAddDebugExperience`, `TryGrantDebugLevel`, `TryAddDebugGold`). See [Testing and Debugging](../Reference/TestingAndDebugging.md). **Not executed in this documentation pass.**
-- **Unverified (UE-MCP unavailable during the original inspection):** `BP_PlayerCharacter` Blueprint-added components (`UStatComponent`, `UInteractionComponent`, `UEnemyDetectorComponent`), Enhanced Input mapping assets, `BP_Merchant` collision channels, and `DT_StatItem` / `DT_WeaponItem` row contents.
+- **Automated tests:** `PetItemStatTests.cpp` (`FPetItemTransactionTest`) directly tests `UPlayerExperienceComponent::TrySpendGoldForPurchase` (insufficient gold, negative price, rollback, reentrancy block, concurrent kill-gold preservation), `WeaponEffectTests.cpp` exercises store/weapon purchase preparation paths, and P08 tests (`BornToEndure.PetAI.P08.T08c.InputIsolationAndAssets`, `P08.PIE.T08c_InputIsolationAndHUD`, `P08.SetupAssets`) verify the 16 `IA_Pet*` assets, `IMC_PlayerInputMappingContext` (`>= 26` mappings), `BP_PlayerCharacter` CDO properties, and input isolation. `GameDebugActor` exposes non-shipping debug EXP/Level/Gold grants (`TryAddDebugExperience`, `TryGrantDebugLevel`, `TryAddDebugGold`). See [Testing and Debugging](../Reference/TestingAndDebugging.md).
+- **Unverified / user-confirmed boundaries:** `BP_PlayerCharacter` Blueprint-added components (`UStatComponent`, `UInteractionComponent`, `UEnemyDetectorComponent`), `BP_Merchant` collision channels, and `DT_StatItem` / `DT_WeaponItem` row contents remain uninspected in Blueprint/table editors. Live keyboard/aim feel in P08 interactive Editor PIE was confirmed complete by the user on 2026-12-07 KST.

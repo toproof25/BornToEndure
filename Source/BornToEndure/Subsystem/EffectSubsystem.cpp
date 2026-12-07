@@ -44,13 +44,18 @@ void UEffectSubsystem::PreloadEffectAssets(FPrimaryAssetId PrimaryAssetId)
 	TSharedPtr<FStreamableHandle>& StreamableHandle = Asset.StreamableHandle;
 
 	// 유효하지 않으면(최초의 경우) 새로 로드 후 TMap에 저장
+	UAssetManager& AssetManager = UAssetManager::Get();
 	if (!StreamableHandle.IsValid())
 	{
-		UAssetManager& AssetManager = UAssetManager::Get();
 		StreamableHandle = AssetManager.LoadPrimaryAsset(PrimaryAssetId);
+		// UAssetManager::LoadPrimaryAsset는 이미 로드된 에셋에 대해 작업 없음(nullptr)을 반환하므로 기존 핸들을 재조회
+		if (!StreamableHandle.IsValid())
+		{
+			StreamableHandle = AssetManager.GetPrimaryAssetHandle(PrimaryAssetId);
+		}
 	}
 
-	if (StreamableHandle.IsValid())
+	if (StreamableHandle.IsValid() || AssetManager.GetPrimaryAssetObject(PrimaryAssetId) != nullptr)
 	{
 		Asset.Count = 1;
 	}

@@ -31,13 +31,15 @@ All tests in `Source/BornToEndure/Tests/` compile under `WITH_DEV_AUTOMATION_TES
 
 ## 3. Editor Pet AI StateTree Test Module (`Source/BornToEndurePetAITests/`)
 
-Registered as an `Editor` module in `BornToEndure.uproject` (`BornToEndurePetAITests.Build.cs`). Depends on `BornToEndure`, `AIModule`, `GameplayTags`, `StateTreeModule`, `GameplayStateTreeModule`, `StateTreeEditorModule`, `PropertyBindingUtils`, `FunctionalTesting`, `UnrealEd`, `AssetTools`, `AssetRegistry`, `Kismet`, `NavigationSystem`, and `ImGui`.
+Registered as an `Editor` module in `BornToEndure.uproject` (`BornToEndurePetAITests.Build.cs`). Depends on `BornToEndure`, `AIModule`, `GameplayTags`, `StateTreeModule`, `GameplayStateTreeModule`, `StateTreeEditorModule`, `PropertyBindingUtils`, `FunctionalTesting`, `UnrealEd`, `AssetTools`, `AssetRegistry`, `Kismet`, `NavigationSystem`, `EnhancedInput`, `InputCore`, `UMG`, `Slate`, `SlateCore`, and `ImGui`.
 
 | File | Key Types & Role |
 |---|---|
-| `BornToEndurePetAITestsModule.cpp` | Pet-specific QA adapter and execution orchestrator. Discovers `APetCommandsFunctionalTest` actors in `/Game/Tests/PetAI/L_PetCommands`, supplies scenario metadata and diagnostic snapshots to the shared GameQA Dashboard, queues execution requests, and processes Functional Test operations during `OnWorldTickStart`. Owns per-world panel state, sequential batches, execution coordination and teardown. |
+| `BornToEndurePetAITestsModule.cpp` | Pet-specific QA module host. Registers `FWorldDelegates` / `FImGuiDelegates::OnWorldDebug` in `/Game/Tests/PetAI/L_PetCommands` and `/Game/Maps/PetTest` PIE, supplies scenario metadata (`GetScenarioMeta`) and diagnostic snapshots to the shared GameQA Dashboard, and delegates world/batch orchestration to `FPetQABatchController`. |
+| `PetQABatchController.{h,cpp}` | Classifies `EPetQAWorldKind` (`IsolatedLevel` vs `PetTest`), enforces `EPetQAEnvironmentEligibility` (`SafeInPetTestAndIsolated` vs `IsolatedLevelOnly` → `Skipped` with `/Game/Tests/PetAI/L_PetCommands` routing in `PetTest`), manages filter-independent `RunAll`/`RetryFailed`, duplicate batch rejection, cleanup-failure latching (`bWorldRequiresReinit`), and safe `Abort`/`Reset`/`ClearDiagnostics`. |
 | `StateTreeTransitionProbeTask.{h,cpp}` | Test-only `FPetSTTask_TransitionProbe` + controller-keyed `FPetSTProbeRegistry` tracking enter/exit/tick counts, unique `TokenId`s, committed keys, and injected `Succeeded`/`Failed` run statuses |
-| `PetAIWorldScenario.{h,cpp}` | `FPetAIWorldScenarioRunner` (`T03b_IdleDowned`, `T04_FollowGuardRecall`, `T04a_BoundaryHysteresis`, `T04cd_DisconnectedAndOffset`, `T04f_RoamProvider`, `T05a_TargetRetention`, `T05b_GuardCombatAndStop`, `T05e_FreeRoamCombat`, `T06b_CastProtection`, `T06e_StopSkillTactics`, `T06g_SkillApproachInvalidation`, `T07a_DirectAttackTactics`, `T07b_GuardDirectAttackBatch`, `T07d_RecallReplacementAndSkill`, `T07e_AttackDuringAutoReturn`, `T07g_DirectInteractionPriority`, `T07h_InteractionCancellation`, `T07i_SkillGuardInteractCrossover`), `FPetAITestAssetBuilder` (`P03`/`P04`/`P05`/`P06`/`P07`), `APetCommandsFunctionalTest` (`AFunctionalTest` BP adapter with `RequestAbort`/`ResetRunnerState`), and P04/P05/P06/P07 Automation tests (`BornToEndure.PetAI.P04.*`, `BornToEndure.PetAI.P05.*`, `BornToEndure.PetAI.P06.*`, `BornToEndure.PetAI.P07.SetupAssets`, `P07.PIE.T07a_DirectAttackTactics` .. `T07i_SkillGuardInteractCrossover`) |
+| `PetAIWorldScenario.{h,cpp}` | `FPetAIWorldScenarioRunner` (P03–P07 plus P08 `T08a_SelectionAndSkillKeys`, `T08b_GuardMarkerLifecycle`, `T08c_InputIsolationAndHUD`, `T08d_FixtureReuseAndCleanupLatch`, `T08f_BatchAbortCleanup`, `T08g_FocusAttackIndependence`, `StartScenarioInPetTest`, `InjectCleanupFailureForTest`, `IsWorldCleanupFailed`, `ClearUnsafeWorldForTest`), `FPetAITestAssetBuilder` (`P03`–`P08` including 16 `IA_Pet*` assets, `IMC_PlayerInputMappingContext`, `BP_PlayerCharacter`), `APetCommandsFunctionalTest`, and P04–P08 PIE Automation wrappers |
+| `PetAIInputAndQATests.cpp` | 5 `EditorContext \| EngineFilter` suites (`BornToEndure.PetAI.P08.T08a.SelectionAndSkillDispatch`, `T08b.GuardMarkerLifecycle`, `T08c.InputIsolationAndAssets`, `T08eh.PetTestBatchController`, `T08g.FocusAttackIndependence`) verifying Enhanced Input/CDO asset wiring, slot selection & mixed UseSkill dispatch, HUD/Guard marker recreation cleanup, UI/Slate/ImGui isolation, Focus/Attack independence, and `PetTest` QA batch/Skipped/cleanup-latch policies |
 | `PetAIDirectCommandTests.cpp` | 2 `EditorContext \| EngineFilter` World Automation suites (`BornToEndure.PetAI.P07.T07b.GuardNavUnavailable`, `BornToEndure.PetAI.P07.T07h.InteractionLifecycle`) verifying Guard 1-batch `NavUnavailable` behavior/backoff and 2-Pet `IPetInteractable` reservation, cancellable vs protected `CommittedInteraction`, Downed/removal Pet-only revocation, and late-callback fencing |
 | `PetTestInteractionTarget.{h,cpp}` | Editor-only `APetTestInteractionTarget : public AActor, public IPetInteractable` fixture with configurable approach point/range, lifetime token invalidation, single-owner reservation, `ExecutionId` deduplication, cancellable vs non-cancellable modes, sync/delayed completion, and late-callback injection |
 | `PetAISkillExecutionTests.cpp` | 5 `EditorContext \| EngineFilter` suites (`BornToEndure.PetAI.P06.T06a.FocusEligibilityAndAutoSkill`, `T06c.AbnormalTerminationAndSyncCast`, `T06d.SkillReplacementDuringCast`, `T06e.StopSkillPolicyTable`, `T06f.SelfSkillAndAttackResume`) verifying Focus/cooldown/OwnerPlayer/Self eligibility, AutoSkill reevaluation, 0s sync vs delayed cast & reentrancy, Downed/removal cleanup, skill replacement isolation, D02/D03/D07/D08 policy & runtime resume |
@@ -96,7 +98,7 @@ The caller owns row data, configuration strings and referenced arrays. All refer
 
 Actual execution requests and runner operations are processed during `OnWorldTickStart()`, outside the renderer.
 
-The current panel is configured as `Pet QA | Compact v3###PetAI_CompactDashboard_v3` for `/Game/Tests/PetAI/L_PetCommands`.
+The current panel is configured as `Pet QA | Compact v3###PetAI_CompactDashboard_v3` for `/Game/Tests/PetAI/L_PetCommands` (`IsolatedLevel` mode) and `/Game/Maps/PetTest` (`PetTest` mode, executing `SafeInPetTestAndIsolated` scenarios on `FPetQABatchController::PetTestRunner` and marking `IsolatedLevelOnly` scenarios as `Skipped` with routing instructions to `/Game/Tests/PetAI/L_PetCommands`).
 
 #### Editor execution
 
@@ -241,13 +243,46 @@ For QA integration changes, check fresh execution identity before accepting a te
   - `BornToEndure.PetAI.P07.SetupAssets`: 1/1 passed (`Saved/Logs/BornToEndure.log`).
   - P07 suite (`BornToEndure.PetAI.P07.T07+BornToEndure.PetAI.P07.PIE.`): **11/11 passed** (`Saved/Logs/P07_Verification_Final.log`).
   - Designated P01/P02/P05/P06 regressions (`BornToEndure.Pet.CommandPolicy+BornToEndure.Pet.CommandDispatch+BornToEndure.PetAI.P05.T05+BornToEndure.PetAI.P05.PIE.+BornToEndure.PetAI.P06.T06+BornToEndure.PetAI.P06.PIE.`, `SetupAssets` excluded): **27/27 passed** (`Saved/Logs/P07_Regressions_Final.log`).
-  - Independent read-only R2 review gate cleared (`PASS WITH MINOR NOTES`). Interactive Editor PIE `Alt+Q` ImGui visual/input check remains a manual user verification item (`-NullRHI` does not verify rendering or ImGui input).
+- Independent read-only R2 review gate cleared (`PASS WITH MINOR NOTES`). Interactive Editor PIE `Alt+Q` ImGui visual/input check remains a manual user verification item (`-NullRHI` does not verify rendering or ImGui input).
+
+### P08 Enhanced Input, HUD, ImGui, and PetTest QA validation
+
+- **Automation tests (`PetAIInputAndQATests.cpp`):**
+  - `BornToEndure.PetAI.P08.T08a.SelectionAndSkillDispatch`
+  - `BornToEndure.PetAI.P08.T08b.GuardMarkerLifecycle`
+  - `BornToEndure.PetAI.P08.T08c.InputIsolationAndAssets`
+  - `BornToEndure.PetAI.P08.T08eh.PetTestBatchController`
+  - `BornToEndure.PetAI.P08.T08g.FocusAttackIndependence`
+
+- **PIE / Functional Automation (`/Game/Tests/PetAI/L_PetCommands`):**
+  - `BornToEndure.PetAI.P08.PIE.T08a_SelectionAndSkillKeys`
+  - `BornToEndure.PetAI.P08.PIE.T08b_GuardMarkerLifecycle`
+  - `BornToEndure.PetAI.P08.PIE.T08c_InputIsolationAndHUD`
+  - `BornToEndure.PetAI.P08.PIE.T08d_FixtureReuseAndCleanupLatch`
+  - `BornToEndure.PetAI.P08.PIE.T08f_BatchAbortCleanup`
+  - `BornToEndure.PetAI.P08.PIE.T08g_FocusAttackIndependence`
+
+- `BornToEndure.PetAI.P08.SetupAssets` is an asset-authoring operation excluded from routine regression runs; it creates/saves the 16 `IA_Pet*` Digital `UInputAction` assets under `/Game/EnhacedInput/InputAction/`, appends mappings to `/Game/EnhacedInput/IMC_PlayerInputMappingContext`, wires CDO properties on `/Game/Bluepinrts/BP_PlayerCharacter`, and places the 6 P08 `APetCommandsFunctionalTest` actors in `/Game/Tests/PetAI/L_PetCommands`.
+- **Observed P08 verification (2026-12-07 KST, `UnrealEditor-Cmd.exe -NullRHI`):**
+  - `BornToEndureEditor Win64 Development` and `BornToEndure Win64 Development` builds passed (exit 0); `Binaries/Win64/BornToEndure.target` verified to exclude `BornToEndurePetAITests`.
+  - `BornToEndure.PetAI.P08.SetupAssets`: **1/1 passed** (`Saved/Logs/P08_SetupAssets.log`).
+  - P08 suite (`BornToEndure.PetAI.P08.T08+BornToEndure.PetAI.P08.PIE.`): **11/11 passed** (`Saved/Logs/P08_Tests.log`).
+  - Designated regressions (`BornToEndure.QA.Foundation+BornToEndure.Pet.CommandPolicy+BornToEndure.Pet.CommandDispatch+BornToEndure.Pet.P01.Lifecycle+BornToEndure.Pet.P02.ItemTransaction+BornToEndure.PetAI.P07.T07+BornToEndure.PetAI.P07.PIE.`, `SetupAssets` excluded): **27/27 passed** (`Saved/Logs/P08_Regressions.log`).
+  - Interactive Editor PIE verification (`PetTest` and `L_PetCommands` keyboard shortcuts, HUD/Guard markers with ImGui OFF, shop/detail/reward selection regression, `Alt+Q` ImGui) was confirmed complete by the user on 2026-12-07 KST (`-NullRHI` does not verify live viewport rendering or keyboard/ImGui interaction); after resolving native Functional Test warning promotion (`PlayerHUDWidget.cpp` normal init logs set to `Display`; `PetAIWorldScenario.cpp` `ExpectAutomationWarningOnce` single-occurrence expectation for intentional negative-path checks in `T08b`/`T08f`/`T08g`), the rebuilt Normal-RHI Editor run (`Saved/Logs/BornToEndure.log` `Test Run 3`) passed **24/24** `L_PetCommands` native Functional Tests (18 Q00 + 6 P08 leaves) with zero warnings/errors; P08 R1 review gate remains pending.
 
 ### QA migration inventory
 
 The frozen [Q00 acceptance manifest](../../Scripts/QA/ExpectedTests.json), dated 2026-12-07 KST, records 84 source-declared Automation registrations and 18 named Functional Test actors for L_PetCommands. The 84 registrations include 17 legacy scenario wrappers and 5 asset-authoring operations. Exclude SetupAssets from routine selections. The user confirmed normal operation of the currently placed tests. Q00 records this observation at map level. Per-case run outcomes and RHI are unspecified.
 
 Saved-map and Blueprint readback confirmed the actor inventory, and the local Editor Automation List matched all 102 scoped IDs. Independent review is closed for the recorded snapshot. Future additions require a new inventory revision. Retain existing GameQA execution and diagnostic controls through coexistence. See the [Q00 record](../Plans/QARework/Q00_Baseline.md) for fixture requirements, exclusions, history and review status.
+
+### Named native Pet Functional Tests (Q01)
+
+Use a cold Development Editor and select exact `Project.Functional Tests.Tests.PetAI.L_PetCommands` actor leaves. Use the saved actor label as the report identity and the saved object name as the invocation identity. A qualifying run starts from an idle Editor, uses one standalone PIE instance of `/Game/Tests/PetAI/L_PetCommands`, and proves the actual actor and `ScenarioId`. Close only the test-owned PIE before reusing the Editor if the native window leaves the session open.
+
+Use `[PetAIQ01]` records to correlate the native test ID, attempt ID, actor, map package, world, PIE instance, preparation, start and terminal. Require the exact public Unreal result and the terminal assertion and cleanup outcomes. Native error promotion can fail an otherwise completed runner (previously observed for unset combat-fixture hit-effect IDs, focus-only controller HUD initialization warnings, and `UEffectSubsystem::PreloadEffectAssets` treating `UAssetManager::LoadPrimaryAsset` returning `nullptr` for already-loaded assets as failure; now fixed across `PetAIWorldScenario.cpp`, `BaseProjectile.cpp`, `DefaultPlayerController.cpp`, and `EffectSubsystem.cpp`, achieving 18/18 native zero-warning passes in both Normal RHI and `-NullRHI`). Still retain valid input fixtures, required-prerequisite errors, and safe cleanup, and keep original logs and native reports. A canceled result or an unexecuted leaf does not qualify.
+
+The actor requires either an active native named-actor request from a test-launched PIE or a one-time dashboard request. The legacy wrapper uses the same runner and its matching saved actor. A missing or ambiguous actor, a missing required Terrain fixture, or failed cleanup prevents successful completion. A cleanup failure blocks new scenarios in that same PIE world. Note that issuing `StopTests` from idle on the same frame as UE's `RunTestOnMap` can tear down PIE early and trigger UE's `FunctionalTest.cpp:299` `EnsureFailed` in Editor World while `[PetAIQ01]` aborts safely with zero starts. The focused `BornToEndure.PetAI.Q01.PIE.LifecycleGuards` test covers the scenario-level prerequisite, abort and cleanup guard. See the [Q01 execution record](../Plans/QARework/Q01_NativeWorld.md#progress-record) for observed results, coordinated `Stop Tests` logs, and open manual confirmations.
 
 ## 4. Runtime Debug Tools and Legacy Benchmark Actors
 
@@ -257,7 +292,7 @@ Saved-map and Blueprint readback confirmed the actor inventory, and the local Ed
 |---|---|---|
 | `UDebugImGuiComponent` | `Source/BornToEndure/Component/Debug/DebugImGuiComponent.{h,cpp}` | Renders Pets (`DrawPetInfo`) and World & Memory (`UEffectSubsystem` preloads, `UObjectPoolSubsystem` `GetActorPools()`, `UWeaponAreaSubsystem` active areas) tabs via `FImGuiDelegates::OnWorldDebug` (note: lacks `#if !UE_BUILD_SHIPPING` guard; player/camera/movement helper methods exist but are not wired into `DebugDrawPlayerInfo()`) |
 | `AGameDebugActor` | `Source/BornToEndure/DebugCode/GameDebugActor.{h,cpp}` | Master ImGui debug window (`StartGame`, `EndGame`, `SkipToNextWave`, player invincibility, debug EXP/Level/Gold grants, enemy status inspector, owns `UPetDebugComponent`) via `FImGuiDelegates::OnWorldDebug` |
-| `UPetDebugComponent` | `Source/BornToEndure/DebugCode/PetDebugComponent.{h,cpp}` | Owned by `AGameDebugActor`; renders per-Pet management tab, world overlays/ranges, and deferred actions (invincibility, damage, heal, remove item) applied safely after ImGui window close |
+| `UPetDebugComponent` | `Source/BornToEndure/DebugCode/PetDebugComponent.{h,cpp}` | Owned by `AGameDebugActor`; renders per-Pet management tab (including P08 `#if !UE_BUILD_SHIPPING` `DrawCommandControlHeader`, slot buttons, `DrawSelectedPetCommandTelemetry` subscribed to `OnPetCommandResults`), world overlays/ranges, and deferred actions (invincibility, damage, heal, remove item, slot select/all, Follow/Free/Guard/Stop/AutoSkill/Recall/Reset/AttackFocus/UseSkill) applied safely in `ApplyPendingAction()` after ImGui window close, plus `EndPlay` telemetry unbinding |
 | `APetAddAndRemoveDebugActor` | `Source/BornToEndure/DebugCode/PetAddAndRemoveDebugActor.{h,cpp}` | ImGui panel for listing, adding, and removing Pets on the local player's `UPetManagerComponent` |
 | `APetItemDebugActor` | `Source/BornToEndure/Item/PetItemDebugActor.{h,cpp}` | ImGui panel for granting Stat/Weapon items (async catalog load via `FStreamableDelegate`) and inspecting synergies on owned Pets |
 
@@ -271,10 +306,11 @@ Saved-map and Blueprint readback confirmed the actor inventory, and the local Ed
 ## 5. Delegates and Events in Tests and Debug Tools
 
 All plugin/engine delegates used exclusively by tests and debug tools are reconciled in [Delegate Index](../Reference/DelegateIndex.md):
-- **`FImGuiDelegates::OnWorldDebug(World)`:** Bound in `BeginPlay` and removed via `FDelegateHandle ImGuiDelegateHandle` in `EndPlay` across `UDebugImGuiComponent`, `AGameDebugActor`, `APetAddAndRemoveDebugActor`, and `APetItemDebugActor`; also bound via `AddRaw` (`Panel->DrawHandle`) in `FBornToEndurePetAITestsModule::OnWorldTickStart` for `L_PetCommands` PIE and removed in `OnWorldCleanup` / `ShutdownModule`.
+- **`FImGuiDelegates::OnWorldDebug(World)`:** Bound in `BeginPlay` and removed via `FDelegateHandle ImGuiDelegateHandle` in `EndPlay` across `UDebugImGuiComponent`, `AGameDebugActor`, `APetAddAndRemoveDebugActor`, and `APetItemDebugActor`; also bound via `AddRaw` (`Panel->DrawHandle`) in `FBornToEndurePetAITestsModule::OnWorldTickStart` for `L_PetCommands` and `PetTest` PIE and removed in `OnWorldCleanup` / `ShutdownModule`. (`UPetDebugComponent` separately binds `APetCompanionCharacter::OnPetCommandResults` in `SyncPets` and unbinds in `EndPlay` under `#if !UE_BUILD_SHIPPING`.)
 - **`FImGuiModule::AddWorldImGuiDelegate` (`FImGuiDelegate`):** Bound in `BeginPlay` and removed in `EndPlay` in `ATestNiagaraPoolActor` and `ATest_BTSandBTTask_BP_CPP`.
 - **`FStreamableDelegate` (`APetItemDebugActor::RefreshCatalog`):** Bound via `CreateUObject(..., &APetItemDebugActor::OnCatalogLoaded)`; cancelled via `CatalogLoadHandle->CancelHandle()` in `RefreshCatalog` and `EndPlay`.
 - **`FWorldDelegates`:** `OnWorldPreActorTick` / `OnWorldPostActorTick` temporarily bound and immediately removed inside `WeaponEffectTests.cpp` (`FFireBurningMigrationTest`); `OnWorldTickStart` / `OnWorldCleanup` bound via `AddRaw` in `FBornToEndurePetAITestsModule::StartupModule` and removed in `ShutdownModule`.
+- **`FAutomationTestFramework::OnTestEndEvent` (`void(FAutomationTestBase*)`):** `APetCommandsFunctionalTest::PrepareTest` binds `OnAutomationTestEnded` with `AddUObject` while its native test is active. Only the matching engine test can trigger abort. The actor removes the handle before normal result publication and during EndPlay. The engine broadcast follows its success calculation, so actor abort evidence is required for native Stop.
 - **`UPathFollowingComponent::OnRequestFinished`:** Temporarily bound via `AddLambda` and immediately removed in `FPetAIWorldScenarioRunner::TickReturnScenario` (`PetAIWorldScenario.cpp`).
 - **`FTSTicker::GetCoreTicker().AddTicker`:** One-shot `FTickerDelegate` lambdas (returning `false`, weak fixture capture) in `WeaponEffectTests.cpp`.
 

@@ -96,7 +96,63 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Input)
 	TObjectPtr<UInputAction> PetDetailOpenAction;
 
+	/** * @brief Pet 슬롯 선택 및 전술·Focus·직접 명령 Enhanced Input 액션 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetSelect1Action;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetSelect2Action;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetSelect3Action;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetSelect4Action;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetSelectAllAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetFollowAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetFreeAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetGuardAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetStopAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetAutoSkillAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetSetFocusAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetClearFocusAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetAttackAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetRecallAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetUseSkillAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input|Pet")
+	TObjectPtr<UInputAction> PetResetAction;
+
 private:
+#if WITH_EDITOR
+	friend class FPetAITestAssetBuilder;
+#endif
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FPetP08InputTestAccess;
+#endif
+
 	/** 플레이어 준비가 끝나면 이 맵에 예약된 스타트 Pet을 한 번 추가합니다. */
 	void TrySpawnStarterPet();
 
@@ -121,6 +177,54 @@ private:
 
 	UFUNCTION()
 	void TabToggle(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetSelect1Input(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetSelect2Input(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetSelect3Input(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetSelect4Input(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetSelectAllInput(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetFollowInput(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetFreeInput(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetGuardInput(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetStopInput(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetAutoSkillInput(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetSetFocusInput(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetClearFocusInput(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetAttackInput(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetRecallInput(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetUseSkillInput(const FInputActionValue& Value);
+
+	UFUNCTION()
+	void OnPetResetInput(const FInputActionValue& Value);
 
 private:
 

@@ -7,13 +7,17 @@
 #if !UE_BUILD_SHIPPING
 #include "AIController.h"
 #include "BrainComponent.h"
+#include "Character/Pet/PetCompanionAIController.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Character/Player/PlayerCharacter.h"
 #include "Component/PetCombatComponent.h"
 #include "Component/PetItemComponent.h"
 #include "Component/PetManagerComponent.h"
 #include "Component/PetStatComponent.h"
+#include "Component/PlayerExperienceComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Core/DefaultPlayerController.h"
+#include "Data/PetActiveSkillDataAsset.h"
 #include "Data/PetSynergyDataAsset.h"
 #include "Data/PetWeaponItemDataAsset.h"
 #include "DrawDebugHelpers.h"
@@ -22,6 +26,8 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Item/Weapon/BaseWeapon.h"
+#include "NavigationSystem.h"
+#include "PlayerState/CombatPlayerState.h"
 #include "Stat/PetStatTypes.h"
 #include "Subsystem/ItemPoolSubsystem.h"
 #include "imgui.h"
@@ -93,6 +99,148 @@ namespace
 		{
 			ImGui::TextUnformatted("적중 효과 확률 보정 활성");
 		}
+	}
+
+	const char* GetCommandKindLabel(EPetCommandKind Kind)
+	{
+		switch (Kind)
+		{
+		case EPetCommandKind::Attack: return "Attack";
+		case EPetCommandKind::EnemySkill: return "EnemySkill";
+		case EPetCommandKind::SupportSkill: return "SupportSkill";
+		case EPetCommandKind::Interact: return "Interact";
+		case EPetCommandKind::Recall: return "Recall";
+		case EPetCommandKind::SetTactic: return "SetTactic";
+		case EPetCommandKind::SetStop: return "SetStop";
+		case EPetCommandKind::SetAutoSkill: return "SetAutoSkill";
+		case EPetCommandKind::Reset: return "Reset";
+		default: return "Unknown";
+		}
+	}
+
+	const char* GetTacticLabel(EPetTactic Tactic)
+	{
+		switch (Tactic)
+		{
+		case EPetTactic::Follow: return "Follow";
+		case EPetTactic::Guard: return "Guard";
+		case EPetTactic::Free: return "Free";
+		default: return "Unknown";
+		}
+	}
+
+	const char* GetStageLabel(EPetCommandStage Stage)
+	{
+		switch (Stage)
+		{
+		case EPetCommandStage::Approach: return "Approach";
+		case EPetCommandStage::Attack: return "Attack";
+		case EPetCommandStage::Casting: return "Casting";
+		case EPetCommandStage::Interaction: return "Interaction";
+		case EPetCommandStage::CommittedInteraction: return "CommittedInteraction";
+		case EPetCommandStage::Returning: return "Returning";
+		default: return "Unknown";
+		}
+	}
+
+	const char* GetOutcomeLabel(EPetCommandOutcome Outcome)
+	{
+		switch (Outcome)
+		{
+		case EPetCommandOutcome::Accepted: return "Accepted";
+		case EPetCommandOutcome::Deferred: return "Deferred";
+		case EPetCommandOutcome::Rejected: return "Rejected";
+		case EPetCommandOutcome::Completed: return "Completed";
+		case EPetCommandOutcome::Failed: return "Failed";
+		case EPetCommandOutcome::Cancelled: return "Cancelled";
+		case EPetCommandOutcome::Superseded: return "Superseded";
+		case EPetCommandOutcome::Expired: return "Expired";
+		default: return "Unknown";
+		}
+	}
+
+	const char* GetReasonLabel(EPetCommandReason Reason)
+	{
+		switch (Reason)
+		{
+		case EPetCommandReason::None: return "None";
+		case EPetCommandReason::WrongRecipient: return "WrongRecipient";
+		case EPetCommandReason::NotReady: return "NotReady";
+		case EPetCommandReason::Downed: return "Downed";
+		case EPetCommandReason::Gone: return "Gone";
+		case EPetCommandReason::Duplicate: return "Duplicate";
+		case EPetCommandReason::Stale: return "Stale";
+		case EPetCommandReason::InvalidPayload: return "InvalidPayload";
+		case EPetCommandReason::TargetLost: return "TargetLost";
+		case EPetCommandReason::UnsupportedTarget: return "UnsupportedTarget";
+		case EPetCommandReason::SkillUnavailable: return "SkillUnavailable";
+		case EPetCommandReason::MovementOwnedByPlayer: return "MovementOwnedByPlayer";
+		case EPetCommandReason::Deadline: return "Deadline";
+		case EPetCommandReason::PathFailed: return "PathFailed";
+		case EPetCommandReason::EffectFailed: return "EffectFailed";
+		case EPetCommandReason::Replaced: return "Replaced";
+		case EPetCommandReason::SettingsChanged: return "SettingsChanged";
+		case EPetCommandReason::UnsupportedExecutor: return "UnsupportedExecutor";
+		case EPetCommandReason::InvalidTarget: return "InvalidTarget";
+		default: return "Unknown";
+		}
+	}
+
+	const char* GetAIActionLabel(EPetAIAction Action)
+	{
+		switch (Action)
+		{
+		case EPetAIAction::Idle: return "Idle";
+		case EPetAIAction::ProbeA: return "ProbeA";
+		case EPetAIAction::ProbeB: return "ProbeB";
+		case EPetAIAction::Returning: return "Returning";
+		case EPetAIAction::Approaching: return "Approaching";
+		case EPetAIAction::Attacking: return "Attacking";
+		case EPetAIAction::Roaming: return "Roaming";
+		case EPetAIAction::Casting: return "Casting";
+		case EPetAIAction::Interacting: return "Interacting";
+		default: return "Unknown";
+		}
+	}
+
+	const char* GetApproachPurposeLabel(EPetAIApproachPurpose Purpose)
+	{
+		switch (Purpose)
+		{
+		case EPetAIApproachPurpose::None: return "None";
+		case EPetAIApproachPurpose::NormalAttack: return "NormalAttack";
+		case EPetAIApproachPurpose::ActiveSkill: return "ActiveSkill";
+		case EPetAIApproachPurpose::Interaction: return "Interaction";
+		case EPetAIApproachPurpose::Return: return "Return";
+		case EPetAIApproachPurpose::Roam: return "Roam";
+		default: return "Unknown";
+		}
+	}
+
+	const char* GetAttackFailureLabel(EPetAttackPointFailureReason Reason)
+	{
+		switch (Reason)
+		{
+		case EPetAttackPointFailureReason::None: return "None";
+		case EPetAttackPointFailureReason::ProvenOutside: return "ProvenOutside";
+		case EPetAttackPointFailureReason::SearchExhausted: return "SearchExhausted";
+		case EPetAttackPointFailureReason::NavUnavailable: return "NavUnavailable";
+		case EPetAttackPointFailureReason::Unreachable: return "Unreachable";
+		case EPetAttackPointFailureReason::TargetLost: return "TargetLost";
+		case EPetAttackPointFailureReason::NoLineOfSight: return "NoLineOfSight";
+		default: return "Unknown";
+		}
+	}
+
+	FString FormatExecutionKey(const FPetAIExecutionKey& Key)
+	{
+		return FString::Printf(TEXT("%s/%s (Ord=%llu Rev=%llu Life=%llu Act=%llu)"),
+			UTF8_TO_TCHAR(GetAIActionLabel(Key.Action)),
+			UTF8_TO_TCHAR(GetApproachPurposeLabel(Key.ApproachPurpose)),
+			Key.OrderSequence,
+			Key.DestinationRevision,
+			Key.LifeGeneration,
+			Key.ActionGeneration);
 	}
 
 	void DrawActiveSynergies(const UPetItemComponent& Items, bool bCompact)
@@ -254,18 +402,89 @@ namespace
 	}
 }
 
+void UPetDebugComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	UnbindAllTelemetry();
+	Super::EndPlay(EndPlayReason);
+}
+
+void UPetDebugComponent::UnbindAllTelemetry()
+{
+	for (const auto& Entry : PetCommandTelemetry)
+	{
+		if (APetCompanionCharacter* Pet = Entry.Value.Pet.Get())
+		{
+			Pet->OnPetCommandResults.Remove(Entry.Value.ResultHandle);
+		}
+	}
+	PetCommandTelemetry.Reset();
+}
+
+void UPetDebugComponent::HandlePetCommandResults(const TArray<FPetCommandResult>& Results, FGuid PetId)
+{
+	FPetCommandTelemetry* Telemetry = PetCommandTelemetry.Find(PetId);
+	if (!Telemetry)
+	{
+		return;
+	}
+
+	for (const FPetCommandResult& Result : Results)
+	{
+		const bool bTerminal = Result.Outcome == EPetCommandOutcome::Completed
+			|| Result.Outcome == EPetCommandOutcome::Failed
+			|| Result.Outcome == EPetCommandOutcome::Cancelled
+			|| Result.Outcome == EPetCommandOutcome::Superseded
+			|| Result.Outcome == EPetCommandOutcome::Expired
+			|| Result.Outcome == EPetCommandOutcome::Rejected;
+		if (!bTerminal)
+		{
+			continue;
+		}
+		Telemetry->RecentTerminalResults.Insert(Result, 0);
+		if (Telemetry->RecentTerminalResults.Num() > 6)
+		{
+			Telemetry->RecentTerminalResults.SetNum(6);
+		}
+	}
+}
+
 void UPetDebugComponent::SyncPets(APlayerController* PlayerController)
 {
-	const UPetManagerComponent* Manager = GetLocalPetManager(PlayerController);
+	UPetManagerComponent* Manager = GetLocalPetManager(PlayerController);
 	TSet<FGuid> CurrentPetIds;
 	if (IsValid(Manager))
 	{
-		for (const APetCompanionCharacter* Pet : Manager->GetPetList())
+		for (APetCompanionCharacter* Pet : Manager->GetPetList())
 		{
 			if (IsManagedPetValid(Pet))
 			{
-				CurrentPetIds.Add(Pet->GetPetInstanceId());
+				const FGuid PetId = Pet->GetPetInstanceId();
+				CurrentPetIds.Add(PetId);
+
+				FPetCommandTelemetry& Telemetry = PetCommandTelemetry.FindOrAdd(PetId);
+				if (Telemetry.Pet.Get() != Pet || !Telemetry.ResultHandle.IsValid())
+				{
+					if (APetCompanionCharacter* OldPet = Telemetry.Pet.Get())
+					{
+						OldPet->OnPetCommandResults.Remove(Telemetry.ResultHandle);
+					}
+					Telemetry.Pet = Pet;
+					Telemetry.ResultHandle = Pet->OnPetCommandResults.AddUObject(
+						this, &UPetDebugComponent::HandlePetCommandResults, PetId);
+				}
 			}
+		}
+	}
+
+	for (auto It = PetCommandTelemetry.CreateIterator(); It; ++It)
+	{
+		if (!CurrentPetIds.Contains(It.Key()))
+		{
+			if (APetCompanionCharacter* Pet = It.Value().Pet.Get())
+			{
+				Pet->OnPetCommandResults.Remove(It.Value().ResultHandle);
+			}
+			It.RemoveCurrent();
 		}
 	}
 
@@ -339,6 +558,7 @@ void UPetDebugComponent::SetAllOverlayOptions(FPetDisplayOptions& Options, bool 
 void UPetDebugComponent::DrawManagementTab()
 {
 	const UWorld* World = GetWorld();
+	const ADefaultPlayerController* PC = World ? Cast<ADefaultPlayerController>(World->GetFirstPlayerController()) : nullptr;
 	const UPetManagerComponent* Manager = World ? GetLocalPetManager(World->GetFirstPlayerController()) : nullptr;
 	if (!IsValid(Manager) || PetDisplayOptions.IsEmpty())
 	{
@@ -346,6 +566,7 @@ void UPetDebugComponent::DrawManagementTab()
 		return;
 	}
 
+	DrawCommandControlHeader(PC, *Manager);
 	DrawPetBulkControls(*Manager);
 	if (ImGui::BeginTabBar("PetManagementTabs", ImGuiTabBarFlags_FittingPolicyScroll))
 	{
@@ -360,6 +581,116 @@ void UPetDebugComponent::DrawManagementTab()
 			ImGui::EndTabItem();
 		}
 		ImGui::EndTabBar();
+	}
+}
+
+void UPetDebugComponent::DrawCommandControlHeader(const ADefaultPlayerController* PC, const UPetManagerComponent& Manager)
+{
+	ImGui::SeparatorText("Focus·명령 제어");
+
+	// Player Focus 및 보유 골드 표시
+	FString FocusText = TEXT("없음");
+	if (IsValid(PC))
+	{
+		if (const TOptional<FPetCommandFocus> Focus = PC->CaptureFocusTarget(); Focus.IsSet())
+		{
+			if (const AActor* Target = Focus->Actor.Get(); IsValid(Target))
+			{
+				FocusText = Focus->Enemy.IsCurrent()
+					? FString::Printf(TEXT("%s (Gen %u)"), *Target->GetName(), Focus->Enemy.ActivationGeneration)
+					: Target->GetName();
+			}
+		}
+	}
+	int32 Gold = 0;
+	if (const ACombatPlayerState* PS = IsValid(PC) ? PC->GetPlayerState<ACombatPlayerState>() : nullptr)
+	{
+		if (const UPlayerExperienceComponent* ExpComp = PS->GetPlayerExperienceComponent())
+		{
+			Gold = ExpComp->GetCurrentGold();
+		}
+	}
+	ImGui::Text("Focus: %s  |  골드: %d", TCHAR_TO_UTF8(*FocusText), Gold);
+
+	// 슬롯 1~4 및 전체 선택 버튼
+	for (int32 SlotNumber = 1; SlotNumber <= 4; ++SlotNumber)
+	{
+		if (SlotNumber > 1)
+		{
+			ImGui::SameLine();
+		}
+		const bool bOccupied = Manager.GetPetInSlot(SlotNumber) != nullptr;
+		const bool bSelected = !Manager.IsAllSlotsSelected() && Manager.GetSelectedSlot() == SlotNumber;
+		const FString Label = FString::Printf(TEXT("%s%d"), bSelected ? TEXT("*") : TEXT(""), SlotNumber);
+		ImGui::BeginDisabled(!bOccupied);
+		if (ImGui::SmallButton(TCHAR_TO_UTF8(*Label)))
+		{
+			PendingPetAction = {};
+			PendingPetAction.Action = FPendingPetAction::EAction::SelectSlot;
+			PendingPetAction.SlotNumber = SlotNumber;
+		}
+		ImGui::EndDisabled();
+	}
+	ImGui::SameLine();
+	if (ImGui::SmallButton(Manager.IsAllSlotsSelected() ? "*전체" : "전체"))
+	{
+		PendingPetAction = {};
+		PendingPetAction.Action = FPendingPetAction::EAction::SelectAllSlots;
+	}
+
+	// 지연 명령 버튼 (창 닫힌 뒤 ApplyPendingAction에서 실행)
+	if (ImGui::SmallButton("Follow"))
+	{
+		PendingPetAction = {};
+		PendingPetAction.Action = FPendingPetAction::EAction::CommandFollow;
+	}
+	ImGui::SameLine();
+	if (ImGui::SmallButton("Free"))
+	{
+		PendingPetAction = {};
+		PendingPetAction.Action = FPendingPetAction::EAction::CommandFree;
+	}
+	ImGui::SameLine();
+	if (ImGui::SmallButton("Guard(현위치)"))
+	{
+		PendingPetAction = {};
+		PendingPetAction.Action = FPendingPetAction::EAction::CommandGuard;
+	}
+	ImGui::SameLine();
+	if (ImGui::SmallButton("Stop 토글"))
+	{
+		PendingPetAction = {};
+		PendingPetAction.Action = FPendingPetAction::EAction::CommandStopToggle;
+	}
+	ImGui::SameLine();
+	if (ImGui::SmallButton("AutoSkill 토글"))
+	{
+		PendingPetAction = {};
+		PendingPetAction.Action = FPendingPetAction::EAction::CommandAutoSkillToggle;
+	}
+
+	if (ImGui::SmallButton("Attack(Focus)"))
+	{
+		PendingPetAction = {};
+		PendingPetAction.Action = FPendingPetAction::EAction::CommandAttackFocus;
+	}
+	ImGui::SameLine();
+	if (ImGui::SmallButton("UseSkill"))
+	{
+		PendingPetAction = {};
+		PendingPetAction.Action = FPendingPetAction::EAction::CommandUseSkill;
+	}
+	ImGui::SameLine();
+	if (ImGui::SmallButton("Recall"))
+	{
+		PendingPetAction = {};
+		PendingPetAction.Action = FPendingPetAction::EAction::CommandRecall;
+	}
+	ImGui::SameLine();
+	if (ImGui::SmallButton("Reset"))
+	{
+		PendingPetAction = {};
+		PendingPetAction.Action = FPendingPetAction::EAction::CommandReset;
 	}
 }
 
@@ -551,6 +882,11 @@ void UPetDebugComponent::DrawSelectedPet(const APetCompanionCharacter& Pet)
 		ImGui::EndDisabled();
 		ImGui::EndTabItem();
 	}
+	if (ImGui::BeginTabItem("명령·AI 상태"))
+	{
+		DrawSelectedPetCommandTelemetry(Pet);
+		ImGui::EndTabItem();
+	}
 	if (ImGui::BeginTabItem("스탯·전투"))
 	{
 		DrawPetDetails(Pet, false);
@@ -574,6 +910,131 @@ void UPetDebugComponent::DrawSelectedPet(const APetCompanionCharacter& Pet)
 		ImGui::EndTabItem();
 	}
 	ImGui::EndTabBar();
+}
+
+void UPetDebugComponent::DrawSelectedPetCommandTelemetry(const APetCompanionCharacter& Pet) const
+{
+	const FPetCommandState& State = Pet.GetCommandState();
+	const APetCompanionAIController* AI = Cast<APetCompanionAIController>(Pet.GetController());
+	const UPetCombatComponent* Combat = Pet.GetCombatComponent();
+
+	ImGui::Text("LifeState: %s  |  LifeGen: %llu  |  PossessGen: %llu",
+		Pet.GetLifeState() == EPetLifeState::Alive ? "Alive" : "Downed",
+		State.LifeGeneration,
+		AI ? AI->GetPossessGeneration() : 0ull);
+	ImGui::Text("Tactic: %s  |  Stop: %s  |  AutoSkill: %s",
+		GetTacticLabel(State.Tactic),
+		State.bStop ? "true" : "false",
+		State.bAutoSkill ? "true" : "false");
+	if (State.GuardLocation.IsSet())
+	{
+		const FVector& Loc = State.GuardLocation.GetValue();
+		ImGui::Text("GuardLocation: (%.1f, %.1f, %.1f)", Loc.X, Loc.Y, Loc.Z);
+	}
+	else
+	{
+		ImGui::TextDisabled("GuardLocation: 미지정");
+	}
+
+	ImGui::SeparatorText("주문 슬롯 (Active / Pending / Resume)");
+	if (State.Active.IsSet())
+	{
+		const FPetCommandExecution& Active = State.Active.GetValue();
+		ImGui::Text("Active: %s | Seq=%llu | ActGen=%llu | Stage=%s",
+			GetCommandKindLabel(Active.Command.Kind),
+			Active.Command.OrderSequence,
+			Active.ActionGeneration,
+			GetStageLabel(Active.Stage));
+	}
+	else
+	{
+		ImGui::TextDisabled("Active: 없음");
+	}
+	if (State.Pending.IsSet())
+	{
+		const FPetCommand& Pending = State.Pending.GetValue();
+		ImGui::Text("Pending: %s | Seq=%llu", GetCommandKindLabel(Pending.Kind), Pending.OrderSequence);
+	}
+	else
+	{
+		ImGui::TextDisabled("Pending: 없음");
+	}
+	if (State.Resume.IsSet())
+	{
+		const FPetCommand& Resume = State.Resume.GetValue();
+		ImGui::Text("Resume: %s | Seq=%llu", GetCommandKindLabel(Resume.Kind), Resume.OrderSequence);
+	}
+	else
+	{
+		ImGui::TextDisabled("Resume: 없음");
+	}
+
+	ImGui::SeparatorText("AI 실행 키 및 이동/전투 상태");
+	if (IsValid(AI))
+	{
+		ImGui::TextWrapped("DesiredKey: %s", TCHAR_TO_UTF8(*FormatExecutionKey(AI->GetDesiredExecutionKey())));
+		ImGui::TextWrapped("ActiveKey:  %s", TCHAR_TO_UTF8(*FormatExecutionKey(AI->GetActiveExecutionKey())));
+		ImGui::Text("ActiveMove FAIRequestID: %u", AI->GetActiveMoveId().GetID());
+
+		const FCombatTargetRef& Retained = AI->GetRetainedCombatTarget();
+		if (Retained.Actor.IsValid())
+		{
+			ImGui::Text("RetainedTarget: %s (Gen %u)",
+				TCHAR_TO_UTF8(*Retained.Actor->GetName()), Retained.ActivationGeneration);
+		}
+		else
+		{
+			ImGui::TextDisabled("RetainedTarget: 없음");
+		}
+
+		const FVector& RoamLoc = AI->GetRoamGoal();
+		ImGui::Text("Roam Attempts: %d  |  Goal: (%.0f, %.0f, %.0f)",
+			AI->GetLastRoamAttemptsUsed(), RoamLoc.X, RoamLoc.Y, RoamLoc.Z);
+		ImGui::Text("Guard Batch: %d (Total %d)  |  LastAttackFail: %s",
+			AI->GetLastDirectAttackBatchCount(),
+			AI->GetTotalDirectAttackBatchCount(),
+			GetAttackFailureLabel(AI->GetLastDirectAttackFailureReason()));
+		ImGui::Text("ActiveInteraction ExecId: %llu", AI->GetActiveInteractionExecutionId());
+	}
+	else
+	{
+		ImGui::TextDisabled("APetCompanionAIController 없음");
+	}
+
+	if (IsValid(Combat))
+	{
+		const FPetActiveSkillDebugInfo SkillInfo = Combat->GetActiveSkillDebugInfo();
+		const char* SkillPhase = SkillInfo.bLoading ? "Loading"
+			: SkillInfo.bLoadFailed ? "LoadFailed"
+			: !SkillInfo.CastingSkillId.IsNone() ? "Casting"
+			: SkillInfo.CooldownRemaining > 0.f ? "Cooldown"
+			: !SkillInfo.SkillId.IsNone() ? "Ready" : "None";
+		ImGui::Text("Skill Phase: %s (%s, CD %.1f/%.1fs, Cast %.1fs)",
+			SkillPhase,
+			TCHAR_TO_UTF8(*SkillInfo.SkillId.ToString()),
+			SkillInfo.CooldownRemaining,
+			SkillInfo.CooldownSeconds,
+			SkillInfo.CastRemaining);
+	}
+
+	ImGui::SeparatorText("최근 종결 결과 (FPetCommandResult)");
+	if (const FPetCommandTelemetry* Telemetry = PetCommandTelemetry.Find(Pet.GetPetInstanceId()))
+	{
+		if (Telemetry->RecentTerminalResults.IsEmpty())
+		{
+			ImGui::TextDisabled("기록된 종결 결과 없음");
+		}
+		else
+		{
+			for (const FPetCommandResult& Res : Telemetry->RecentTerminalResults)
+			{
+				ImGui::BulletText("#%llu  %s  (%s)",
+					Res.OrderSequence,
+					GetOutcomeLabel(Res.Outcome),
+					GetReasonLabel(Res.Reason));
+			}
+		}
+	}
 }
 
 void UPetDebugComponent::DrawPetOverlays(APlayerController* PlayerController)
@@ -899,10 +1360,172 @@ void UPetDebugComponent::ApplyPendingAction()
 
 	// 현재 소유 목록에서 요청 대상 ID 확보
 	const UWorld* World = GetWorld();
-	const UPetManagerComponent* InitialManager = World ? GetLocalPetManager(World->GetFirstPlayerController()) : nullptr;
+	ADefaultPlayerController* PC = World ? Cast<ADefaultPlayerController>(World->GetFirstPlayerController()) : nullptr;
+	UPetManagerComponent* InitialManager = World ? GetLocalPetManager(World->GetFirstPlayerController()) : nullptr;
 	if (!IsValid(InitialManager))
 	{
 		LastPetActionMessage = TEXT("조작 가능한 PetManager 없음");
+		return;
+	}
+
+	// 슬롯 선택 및 Pet AI 명령 요청은 UPetManagerComponent / Focus 계약으로 전달
+	if (Request.Action == EAction::SelectSlot)
+	{
+		const bool bOk = InitialManager->SelectPetSlot(Request.SlotNumber);
+		LastPetActionMessage = bOk
+			? FString::Printf(TEXT("슬롯 %d 선택"), Request.SlotNumber)
+			: FString::Printf(TEXT("슬롯 %d 선택 해제(비어 있음)"), Request.SlotNumber);
+		return;
+	}
+	if (Request.Action == EAction::SelectAllSlots)
+	{
+		InitialManager->SelectAllPetSlots();
+		LastPetActionMessage = InitialManager->IsAllSlotsSelected()
+			? TEXT("전체 슬롯 선택") : TEXT("전체 슬롯 선택 불가(보유 Pet 없음)");
+		return;
+	}
+	if (Request.Action >= EAction::CommandFollow && Request.Action <= EAction::CommandUseSkill)
+	{
+		FPetCommand Command;
+		bool bShouldDispatch = true;
+		switch (Request.Action)
+		{
+		case EAction::CommandFollow:
+			Command.Kind = EPetCommandKind::SetTactic;
+			Command.Tactic = EPetTactic::Follow;
+			break;
+		case EAction::CommandFree:
+			Command.Kind = EPetCommandKind::SetTactic;
+			Command.Tactic = EPetTactic::Free;
+			break;
+		case EAction::CommandGuard:
+		{
+			Command.Kind = EPetCommandKind::SetTactic;
+			Command.Tactic = EPetTactic::Guard;
+			const APawn* OwnerPawn = PC ? PC->GetPawn() : nullptr;
+			const UNavigationSystemV1* NavSys = World ? FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) : nullptr;
+			FNavLocation Projected;
+			if (!IsValid(OwnerPawn) || !NavSys
+				|| !NavSys->ProjectPointToNavigation(OwnerPawn->GetActorLocation(), Projected, FVector(200.f, 200.f, 300.f)))
+			{
+				bShouldDispatch = false;
+				LastPetActionMessage = TEXT("Guard Nav 투영 실패");
+			}
+			else
+			{
+				Command.GuardLocation = Projected.Location;
+			}
+			break;
+		}
+		case EAction::CommandStopToggle:
+		{
+			bool bAnySelected = false;
+			bool bAllStopped = true;
+			for (int32 SlotIdx = 1; SlotIdx <= 4; ++SlotIdx)
+			{
+				if (!InitialManager->IsAllSlotsSelected() && InitialManager->GetSelectedSlot() != SlotIdx)
+				{
+					continue;
+				}
+				if (const APetCompanionCharacter* Pet = InitialManager->GetPetInSlot(SlotIdx); IsValid(Pet))
+				{
+					bAnySelected = true;
+					bAllStopped &= Pet->GetCommandState().bStop;
+				}
+			}
+			Command.Kind = EPetCommandKind::SetStop;
+			Command.bEnabled = bAnySelected ? !bAllStopped : true;
+			break;
+		}
+		case EAction::CommandAutoSkillToggle:
+		{
+			bool bAnySelected = false;
+			bool bAllAutoSkill = true;
+			for (int32 SlotIdx = 1; SlotIdx <= 4; ++SlotIdx)
+			{
+				if (!InitialManager->IsAllSlotsSelected() && InitialManager->GetSelectedSlot() != SlotIdx)
+				{
+					continue;
+				}
+				if (const APetCompanionCharacter* Pet = InitialManager->GetPetInSlot(SlotIdx); IsValid(Pet))
+				{
+					bAnySelected = true;
+					bAllAutoSkill &= Pet->GetCommandState().bAutoSkill;
+				}
+			}
+			Command.Kind = EPetCommandKind::SetAutoSkill;
+			Command.bEnabled = bAnySelected ? !bAllAutoSkill : true;
+			break;
+		}
+		case EAction::CommandRecall:
+			Command.Kind = EPetCommandKind::Recall;
+			break;
+		case EAction::CommandReset:
+			Command.Kind = EPetCommandKind::Reset;
+			break;
+		case EAction::CommandAttackFocus:
+			Command.Kind = EPetCommandKind::Attack;
+			if (IsValid(PC))
+			{
+				if (const TOptional<FPetCommandFocus> Focus = PC->CaptureFocusTarget(); Focus.IsSet())
+				{
+					Command.Enemy = Focus->Enemy.IsCurrent() ? Focus->Enemy : FCombatTargetRef::Capture(Focus->Actor.Get());
+					if (!Command.Enemy.Actor.IsValid())
+					{
+						Command.Enemy.Actor = Focus->Actor;
+					}
+				}
+			}
+			break;
+		case EAction::CommandUseSkill:
+		{
+			const UPetActiveSkillDataAsset* Skill = nullptr;
+			for (int32 SlotIdx = 1; SlotIdx <= 4; ++SlotIdx)
+			{
+				if (!InitialManager->IsAllSlotsSelected() && InitialManager->GetSelectedSlot() != SlotIdx)
+				{
+					continue;
+				}
+				const APetCompanionCharacter* Pet = InitialManager->GetPetInSlot(SlotIdx);
+				const UPetCombatComponent* Combat = IsValid(Pet) ? Pet->GetCombatComponent() : nullptr;
+				if (const UPetActiveSkillDataAsset* Candidate = IsValid(Combat) ? Combat->GetEffectiveActiveSkill() : nullptr)
+				{
+					Skill = Candidate;
+					if (Pet->IsPetReady() && Pet->IsPetAlive() && Combat->GetActiveSkillCooldownRemaining() <= 0.f)
+					{
+						break;
+					}
+				}
+			}
+			Command.Kind = (Skill && Skill->Target == EPetActiveSkillTarget::Self)
+				? EPetCommandKind::SupportSkill : EPetCommandKind::EnemySkill;
+			Command.SkillId = Skill ? Skill->SkillId : NAME_None;
+			if (IsValid(PC))
+			{
+				if (const TOptional<FPetCommandFocus> Focus = PC->CaptureFocusTarget(); Focus.IsSet())
+				{
+					Command.Enemy = Focus->Enemy.IsCurrent() ? Focus->Enemy : FCombatTargetRef::Capture(Focus->Actor.Get());
+					if (!Command.Enemy.Actor.IsValid())
+					{
+						Command.Enemy.Actor = Focus->Actor;
+					}
+				}
+			}
+			break;
+		}
+		default:
+			bShouldDispatch = false;
+			break;
+		}
+
+		if (bShouldDispatch)
+		{
+			const TArray<FPetCommandDispatchResult> Dispatched = InitialManager->DispatchSelected(Command);
+			LastPetActionMessage = FString::Printf(TEXT("명령 %s 발령 · 수신 슬롯 %d개 (Seq %llu)"),
+				UTF8_TO_TCHAR(GetCommandKindLabel(Command.Kind)),
+				Dispatched.Num(),
+				InitialManager->GetLastOrderSequence());
+		}
 		return;
 	}
 	TArray<FGuid> TargetIds;

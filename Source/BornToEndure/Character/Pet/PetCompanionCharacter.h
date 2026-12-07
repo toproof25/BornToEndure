@@ -106,6 +106,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend struct FPetCommandDispatchTestAccess;
 	friend struct FPetP07DirectCommandTestAccess;
+	friend struct FPetP08InputTestAccess;
 	bool bSupportsPetCommandsForTest = false;
 #endif
 	TWeakObjectPtr<APawn> FollowPawn;

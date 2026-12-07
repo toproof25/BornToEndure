@@ -183,6 +183,7 @@ public:
 	const FCombatTargetRef& GetRetainedCombatTarget() const { return RetainedCombatTarget; }
 	const FPetFailedTargetBackoffTable& GetFailedTargetBackoff() const { return FailedTargetBackoff; }
 	int32 GetLastRoamAttemptsUsed() const { return LastRoamAttemptsUsed; }
+	const FVector& GetRoamGoal() const { return RoamGoal; }
 	double GetNextRoamRetryAfter() const { return NextRoamRetryAfter; }
 	int32 GetLastDirectAttackBatchCount() const { return LastDirectAttackBatchCount; }
 	int32 GetTotalDirectAttackBatchCount() const { return TotalDirectAttackBatchesExecuted; }

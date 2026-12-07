@@ -12,10 +12,12 @@
 #include "Data/PetFireWeaponItemDataAsset.h"
 #include "Engine/DataTable.h"
 #include "FunctionalTest.h"
+#include "UI/PlayerHUDWidget.h"
 #include "UObject/StrongObjectPtr.h"
 #include "PetAIWorldScenario.generated.h"
 
 class APawn;
+class ADefaultPlayerController;
 class FAutomationTestBase;
 class APetCompanionCharacter;
 class APetCompanionAIController;
@@ -45,6 +47,12 @@ enum class EPetAIScenarioStage : uint8
 	VerifyDirectInteractionPriority,
 	VerifyInteractionCancellation,
 	VerifySkillGuardInteractCrossover,
+	VerifyInputSelectionAndSkill,
+	VerifyGuardMarkerLifetime,
+	VerifyInputIsolationAndHUD,
+	VerifyFixtureReuseAndCleanupLatch,
+	VerifyBatchAbortCleanup,
+	VerifyFocusAttackIndependence,
 	VerifyDowned,
 	PreparingZeroHP,
 	Cleanup,
@@ -95,6 +103,10 @@ public:
 	bool StartScenario(UWorld* InWorld, UPetBaseDataAsset* InPilotData,
 		const FVector& InAnchorLocation, FString& OutError);
 
+	/** PetTest PIE 월드에서 안전 분류 시나리오를 직접 실행합니다. */
+	bool StartScenarioInPetTest(UWorld* InWorld, UPetBaseDataAsset* InPilotData,
+		const FVector& InAnchorLocation, FString& OutError);
+
 	/** 매 프레임 조건·경과 시간·Timeout을 평가하고 완료 여부를 반환합니다. */
 	FPetAIScenarioResult TickScenario(float DeltaSeconds);
 
@@ -106,6 +118,15 @@ public:
 
 	/** 실행 상태만 대기(Not Run)로 초기화합니다. */
 	void ResetStatus();
+
+	/** 시험용으로 다음 Cleanup() 반환값을 실패로 주입합니다. */
+	void InjectCleanupFailureForTest();
+
+	/** 해당 월드에서 이전 Cleanup 실패로 재초기화가 필요한지 반환합니다. */
+	static bool IsWorldCleanupFailed(const UWorld* InWorld);
+
+	/** 시험 정리 후 격리 테스트용 불안전 월드 잠금을 해제합니다. */
+	static void ClearUnsafeWorldForTest(const UWorld* InWorld);
 
 	void SetTimeoutSeconds(float InTimeoutSeconds) { TimeoutSeconds = InTimeoutSeconds; }
 	bool IsRunning() const { return bRunning; }
@@ -123,6 +144,8 @@ private:
 		TWeakObjectPtr<APetCompanionCharacter> Pet;
 	};
 
+	bool StartScenarioInternal(UWorld* InWorld, UPetBaseDataAsset* InPilotData,
+		const FVector& InAnchorLocation, bool bAllowPetTestWorld, FString& OutError);
 	bool RequestPetSpawn(UPetManagerComponent& ActiveManager, UPetBaseDataAsset& Data);
 	FPetAIScenarioResult FailAndCleanup(const FString& Reason, EPetAIScenarioStage TerminalStage = EPetAIScenarioStage::Failed);
 	FPetAIScenarioResult TickReturnScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
@@ -142,6 +165,12 @@ private:
 	FPetAIScenarioResult TickDirectInteractionPriorityScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 	FPetAIScenarioResult TickInteractionCancellationScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 	FPetAIScenarioResult TickSkillGuardInteractCrossoverScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickInputSelectionAndSkillScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickGuardMarkerLifetimeScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickInputIsolationAndHUDScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickFixtureReuseAndCleanupLatchScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickBatchAbortCleanupScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+	FPetAIScenarioResult TickFocusAttackIndependenceScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 
 	FGuid ExecutionId;
 	FName ScenarioId = NAME_None;
@@ -199,6 +228,8 @@ private:
 	uint64 P07TokenSnapshot = 0;
 	bool bP07FlagA = false;
 	bool bP07FlagB = false;
+	TWeakObjectPtr<ADefaultPlayerController> P08TestController;
+	TStrongObjectPtr<UPlayerHUDWidget> P08TestHUD;
 	float TimeoutSeconds = 10.f;
 	bool bRunning = false;
 };
@@ -229,6 +260,9 @@ public:
 
 	/** P07 Interacting Leaf를 ST_PetCommand에 컴파일·저장하고 L_PetCommands에 P07 시험 액터 7종과 대상 픽스처를 배치합니다. */
 	static bool CreateAndSaveP07TestAssets(FString& OutError);
+
+	/** P08 Digital InputAction 16종, IMC 매핑, BP_PlayerCharacter CDO 및 L_PetCommands P08 시험 액터를 생성·저장합니다. */
+	static bool CreateAndSaveP08TestAssets(FString& OutError);
 };
 
 /**
@@ -290,3 +324,19 @@ private:
 	bool bDashboardRunAuthorized = false;
 	bool bDashboardAttempt = false;
 };
+
+#if WITH_DEV_AUTOMATION_TESTS
+class ADefaultPlayerController;
+class APlayerCharacter;
+
+struct FPetP08InputTestAccess
+{
+	static void EnablePetCommands(APetCompanionCharacter& Pet);
+	static void SetPlayerHUDWidget(ADefaultPlayerController& PC, UPlayerHUDWidget* HUD);
+	static void SetStoreOpen(ADefaultPlayerController& PC, bool bOpen);
+	static void SetForceImGuiCapture(ADefaultPlayerController& PC, bool bCapture);
+	static void SetPetDetailVisible(UPlayerHUDWidget& HUD, bool bVisible);
+	static void SetForceLevelUpOpen(UPlayerHUDWidget& HUD, bool bOpen);
+	static bool VerifyPlayerCharacterBindings(const APlayerCharacter& PlayerCDO, FAutomationTestBase& Test);
+};
+#endif

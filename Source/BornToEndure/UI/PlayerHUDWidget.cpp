@@ -1,8 +1,16 @@
-﻿#include "UI/PlayerHUDWidget.h"
+﻿/**
+ * @file PlayerHUDWidget.cpp
+ * @brief 플레이어의 Main HUD, 레벨업 보상 연결 및 읽기 전용 Pet 명령·Guard 마커 관측 UI를 관리합니다.
+ */
+#include "UI/PlayerHUDWidget.h"
 
+#include "Blueprint/WidgetTree.h"
 #include "Components/TextBlock.h"
 #include "Components/ProgressBar.h"
 #include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/VerticalBox.h"
+#include "DrawDebugHelpers.h"
 
 #include "UI/PlayerHealthBarWidget.h"
 #include "UI/GameOverWidget.h"
@@ -21,69 +29,201 @@
 
 #include "Data/GameTypes.h"
 
-#include "PlayerState/CombatPlayerState.h"
+namespace
+{
+	const TCHAR* GetTacticDisplayLabel(EPetTactic Tactic)
+	{
+		switch (Tactic)
+		{
+		case EPetTactic::Follow: return TEXT("Follow");
+		case EPetTactic::Guard: return TEXT("Guard");
+		case EPetTactic::Free: return TEXT("Free");
+		default: return TEXT("Unknown");
+		}
+	}
 
+	const TCHAR* GetOutcomeDisplayLabel(EPetCommandOutcome Outcome)
+	{
+		switch (Outcome)
+		{
+		case EPetCommandOutcome::Accepted: return TEXT("Accepted");
+		case EPetCommandOutcome::Deferred: return TEXT("Deferred");
+		case EPetCommandOutcome::Rejected: return TEXT("Rejected");
+		case EPetCommandOutcome::Completed: return TEXT("Completed");
+		case EPetCommandOutcome::Failed: return TEXT("Failed");
+		case EPetCommandOutcome::Cancelled: return TEXT("Cancelled");
+		case EPetCommandOutcome::Superseded: return TEXT("Superseded");
+		case EPetCommandOutcome::Expired: return TEXT("Expired");
+		default: return TEXT("Unknown");
+		}
+	}
+
+	const TCHAR* GetReasonDisplayLabel(EPetCommandReason Reason)
+	{
+		switch (Reason)
+		{
+		case EPetCommandReason::None: return TEXT("None");
+		case EPetCommandReason::WrongRecipient: return TEXT("WrongRecipient");
+		case EPetCommandReason::NotReady: return TEXT("NotReady");
+		case EPetCommandReason::Downed: return TEXT("Downed");
+		case EPetCommandReason::Gone: return TEXT("Gone");
+		case EPetCommandReason::Duplicate: return TEXT("Duplicate");
+		case EPetCommandReason::Stale: return TEXT("Stale");
+		case EPetCommandReason::InvalidPayload: return TEXT("InvalidPayload");
+		case EPetCommandReason::TargetLost: return TEXT("TargetLost");
+		case EPetCommandReason::UnsupportedTarget: return TEXT("UnsupportedTarget");
+		case EPetCommandReason::SkillUnavailable: return TEXT("SkillUnavailable");
+		case EPetCommandReason::MovementOwnedByPlayer: return TEXT("MovementOwnedByPlayer");
+		case EPetCommandReason::Deadline: return TEXT("Deadline");
+		case EPetCommandReason::PathFailed: return TEXT("PathFailed");
+		case EPetCommandReason::EffectFailed: return TEXT("EffectFailed");
+		case EPetCommandReason::Replaced: return TEXT("Replaced");
+		case EPetCommandReason::SettingsChanged: return TEXT("SettingsChanged");
+		case EPetCommandReason::UnsupportedExecutor: return TEXT("UnsupportedExecutor");
+		case EPetCommandReason::InvalidTarget: return TEXT("InvalidTarget");
+		default: return TEXT("Unknown");
+		}
+	}
+}
+
+void UPlayerHUDWidget::NativeDestruct()
+{
+	// 위젯 파괴 시 모든 명령·수명 델리게이트와 캐시된 마커 스냅샷 정리
+	UnbindCommandDelegates();
+	CombatSlotSnapshots.Reset();
+	GuardMarkerSnapshots.Reset();
+	LatestCommandResultSnapshots.Reset();
+	DisplayedFocusSummary.Reset();
+	WeakPlayerCharacter.Reset();
+	ActiveLevelUpWidget.Reset();
+
+	Super::NativeDestruct();
+}
+
+void UPlayerHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+
+	const UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || !World->IsGameWorld() || GuardMarkerSnapshots.IsEmpty())
+	{
+		return;
+	}
+
+	// 활성 Guard 좌표마다 슬롯별 비충돌 월드 마커 렌더링
+	for (const FPetGuardMarkerSnapshot& Marker : GuardMarkerSnapshots)
+	{
+		const FColor MarkerColor = Marker.SlotNumber == 1 ? FColor(90, 215, 255)
+			: Marker.SlotNumber == 2 ? FColor(255, 190, 80)
+			: Marker.SlotNumber == 3 ? FColor(135, 240, 145)
+			: FColor(235, 130, 230);
+		const FVector MarkerPos = Marker.Location + FVector(0.f, 0.f, 6.f);
+		DrawDebugCircle(World, MarkerPos, 55.f, 24, MarkerColor, false, -1.f, 0, 2.f,
+			FVector::ForwardVector, FVector::RightVector, false);
+		DrawDebugString(World, MarkerPos + FVector(0.f, 0.f, 36.f),
+			FString::Printf(TEXT("Guard S%d"), Marker.SlotNumber), nullptr, MarkerColor, 0.f, false, 1.f);
+	}
+}
 
 void UPlayerHUDWidget::InitializeWidget(APlayerCharacter* PlayerCharacter)
 {
-	if (!PlayerCharacter) return;
+	if (!PlayerCharacter)
+	{
+		return;
+	}
+
+	// 재초기화 시 이전 바인딩을 먼저 해제하여 중복 구독 방지
+	UnbindCommandDelegates();
+	WeakPlayerCharacter = PlayerCharacter;
 
 	UPlayerHealthComponent* HealthComp = PlayerCharacter->GetPlayerHealthComp();
 	ACombatPlayerState* PlayerState = PlayerCharacter->GetPlayerState<ACombatPlayerState>();
 	UPlayerExperienceComponent* ExperienceComp = PlayerState ? PlayerState->GetPlayerExperienceComponent() : nullptr;
 	UPetManagerComponent* PetManagerComp = PlayerCharacter->GetPetManagerComp();
+	ADefaultPlayerController* PlayerController = Cast<ADefaultPlayerController>(PlayerCharacter->GetController());
 
 	if (HealthComp)
 	{
-		HealthBarWidget->InitializeWidget(HealthComp);
-		GameOverWidget->InitializeWidget(HealthComp);
-		UE_LOG(LogTemp, Warning, TEXT("[UPlayerHUDWidget] HealthComp 초기화 완료"));
+		if (HealthBarWidget)
+		{
+			HealthBarWidget->InitializeWidget(HealthComp);
+		}
+		if (GameOverWidget)
+		{
+			GameOverWidget->InitializeWidget(HealthComp);
+		}
+		UE_LOG(LogTemp, Display, TEXT("[UPlayerHUDWidget] HealthComp 초기화 완료"));
 	}
 
-	if (PlayerState && ExperienceComp)
+	if (PlayerState && ExperienceComp && PlayerExpBarWidget)
 	{
 		PlayerExpBarWidget->InitializeWidget(ExperienceComp);
-		UE_LOG(LogTemp, Warning, TEXT("[UPlayerHUDWidget] PlayerState와 ExperienceComp 초기화 완료"));
+		UE_LOG(LogTemp, Display, TEXT("[UPlayerHUDWidget] PlayerState와 ExperienceComp 초기화 완료"));
 	}
-	
-	if (HealthComp && PlayerState)
+
+	if (HealthComp && PlayerState && GameStatusWidget)
 	{
 		GameStatusWidget->InitializeWidget(HealthComp, PlayerState);
-		UE_LOG(LogTemp, Warning, TEXT("[UPlayerHUDWidget] GameStatusWidget 초기화 완료"));
+		UE_LOG(LogTemp, Display, TEXT("[UPlayerHUDWidget] GameStatusWidget 초기화 완료"));
 	}
 
 	if (PetManagerComp)
 	{
-		PetSelectionWidget->OnPetSelected.AddDynamic(this, &UPlayerHUDWidget::HandlePetSelected);
+		BoundPetManager = PetManagerComp;
+		if (PetSelectionWidget)
+		{
+			PetSelectionWidget->OnPetSelected.RemoveDynamic(this, &UPlayerHUDWidget::HandlePetSelected);
+			PetSelectionWidget->OnPetSelected.AddDynamic(this, &UPlayerHUDWidget::HandlePetSelected);
+		}
 
-		PetManagerComp->OnPetAdded.AddUObject(this, &UPlayerHUDWidget::HandlePetAddAndRemove);
-		PetManagerComp->OnPetRemoved.AddUObject(this, &UPlayerHUDWidget::HandlePetAddAndRemove);
+		PetAddedHandle = PetManagerComp->OnPetAdded.AddUObject(this, &UPlayerHUDWidget::HandlePetAddAndRemove);
+		PetRemovedHandle = PetManagerComp->OnPetRemoved.AddUObject(this, &UPlayerHUDWidget::HandlePetAddAndRemove);
+		CommandSelectionHandle = PetManagerComp->OnPetCommandSelectionChanged.AddUObject(this, &UPlayerHUDWidget::HandlePetCommandSelectionChanged);
+		CommandDispatchedHandle = PetManagerComp->OnPetCommandDispatched.AddUObject(this, &UPlayerHUDWidget::HandlePetCommandDispatched);
 		HandlePetAddAndRemove(PetManagerComp);
-		UE_LOG(LogTemp, Warning, TEXT("[UPlayerHUDWidget] PetManagerComp 초기화 완료"));
+		UE_LOG(LogTemp, Display, TEXT("[UPlayerHUDWidget] PetManagerComp 초기화 완료"));
+	}
+
+	if (PlayerController)
+	{
+		BoundPlayerController = PlayerController;
+		CommandFocusHandle = PlayerController->OnPetCommandFocusChanged.AddUObject(this, &UPlayerHUDWidget::HandlePetCommandFocusChanged);
 	}
 
 	if (PetDetailWidget && PetManagerComp)
 	{
-		PetManagerComp->OnPetItemReceived.AddUObject(PetDetailWidget, &UPetDetailWidget::UpdatePetDetail);
+		PetItemReceivedHandle = PetManagerComp->OnPetItemReceived.AddUObject(PetDetailWidget, &UPetDetailWidget::UpdatePetDetail);
 		PetDetailWidget->SetVisibility(ESlateVisibility::Collapsed);
 	}
+
+	// 선택적 바인딩 위젯이 없으면 런타임 오버레이 구성 후 소스 스냅샷으로 즉시 복원
+	EnsureCommandOverlayWidgets();
+	RefreshCommandHUDFromSnapshots();
 }
 
 void UPlayerHUDWidget::ShowLevelUpWidget(FLevelUpDataBundle LevelUpData)
 {
-	ULevelUpRewardWidget* LevelUpWidget = CreateWidget<ULevelUpRewardWidget>(GetWorld(), LevelUpWidgetClass);
+	if (!LevelUpWidgetClass)
+	{
+		return;
+	}
 
+	ULevelUpRewardWidget* LevelUpWidget = CreateWidget<ULevelUpRewardWidget>(GetWorld(), LevelUpWidgetClass);
 	if (LevelUpWidget)
 	{
+		ActiveLevelUpWidget = LevelUpWidget;
 		LevelUpWidget->InitializeWithLevelUpData(LevelUpData); /// 레벨업 보상 창에 데이터 전달
 		LevelUpWidget->AddToViewport(100);
-		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] 레벨업 창 활성화"));
+		UE_LOG(LogTemp, Warning, TEXT("[UPlayerHUDWidget] 레벨업 창 활성화"));
 	}
 }
 
 bool UPlayerHUDWidget::TogglePetDetailWidget()
 {
-	if (!PetDetailWidget) return false;
+	if (!PetDetailWidget)
+	{
+		return false;
+	}
 
 	bIsPetDetailWidgetVisible = !bIsPetDetailWidgetVisible;
 	PetDetailWidget->SetVisibility(bIsPetDetailWidgetVisible ? ESlateVisibility::Visible : ESlateVisibility::Hidden);
@@ -91,14 +231,352 @@ bool UPlayerHUDWidget::TogglePetDetailWidget()
 	return bIsPetDetailWidgetVisible;
 }
 
+bool UPlayerHUDWidget::IsLevelUpRewardOpen() const
+{
+#if WITH_DEV_AUTOMATION_TESTS
+	if (bForceLevelUpRewardOpenForTest)
+	{
+		return true;
+	}
+#endif
+	const ULevelUpRewardWidget* RewardWidget = ActiveLevelUpWidget.Get();
+	if (!IsValid(RewardWidget) || !RewardWidget->IsInViewport())
+	{
+		return false;
+	}
+
+	const ESlateVisibility CurrentVisibility = RewardWidget->GetVisibility();
+	return CurrentVisibility != ESlateVisibility::Collapsed && CurrentVisibility != ESlateVisibility::Hidden;
+}
+
+void UPlayerHUDWidget::RefreshCommandHUDFromSnapshots()
+{
+	CombatSlotSnapshots.Reset();
+	GuardMarkerSnapshots.Reset();
+	DisplayedFocusSummary = TEXT("Focus: None");
+
+	const UPetManagerComponent* Manager = BoundPetManager.Get();
+	if (IsValid(Manager))
+	{
+		CombatSlotSnapshots.Reserve(4);
+		for (int32 SlotNumber = 1; SlotNumber <= 4; ++SlotNumber)
+		{
+			FPetCombatSlotSnapshot SlotSnap;
+			SlotSnap.SlotNumber = SlotNumber;
+			SlotSnap.PetId = Manager->GetSlotPetId(SlotNumber);
+
+			const APetCompanionCharacter* Pet = Manager->GetPetInSlot(SlotNumber);
+			if (IsValid(Pet) && !Pet->IsActorBeingDestroyed())
+			{
+				const FPetCommandState& State = Pet->GetCommandState();
+				const FText PetName = Pet->GetPetName();
+				SlotSnap.bOccupied = true;
+				SlotSnap.bSelected = Manager->IsAllSlotsSelected() || Manager->GetSelectedSlot() == SlotNumber;
+				SlotSnap.DisplayName = PetName.IsEmpty() ? Pet->GetName() : PetName.ToString();
+				SlotSnap.LifeState = Pet->GetLifeState();
+				SlotSnap.Tactic = State.Tactic;
+				SlotSnap.bStop = State.bStop;
+				SlotSnap.bAutoSkill = State.bAutoSkill;
+				SlotSnap.bHasGuardLocation = State.GuardLocation.IsSet();
+				SlotSnap.GuardLocation = State.GuardLocation.Get(FVector::ZeroVector);
+
+				if (State.Tactic == EPetTactic::Guard && State.GuardLocation.IsSet())
+				{
+					FPetGuardMarkerSnapshot Marker;
+					Marker.SlotNumber = SlotNumber;
+					Marker.PetId = Pet->GetPetInstanceId();
+					Marker.Location = State.GuardLocation.GetValue();
+					GuardMarkerSnapshots.Add(Marker);
+				}
+			}
+			CombatSlotSnapshots.Add(MoveTemp(SlotSnap));
+		}
+
+		if (LatestCommandResultSnapshots.IsEmpty() && !Manager->GetLastDispatchResults().IsEmpty())
+		{
+			LatestCommandResultSnapshots = Manager->GetLastDispatchResults();
+		}
+	}
+
+	if (const ADefaultPlayerController* PC = BoundPlayerController.Get(); IsValid(PC))
+	{
+		if (const TOptional<FPetCommandFocus> Focus = PC->CaptureFocusTarget(); Focus.IsSet())
+		{
+			if (const AActor* TargetActor = Focus->Actor.Get(); IsValid(TargetActor))
+			{
+				DisplayedFocusSummary = Focus->Enemy.IsCurrent()
+					? FString::Printf(TEXT("Focus: %s (Gen %u)"), *TargetActor->GetName(), Focus->Enemy.ActivationGeneration)
+					: FString::Printf(TEXT("Focus: %s"), *TargetActor->GetName());
+			}
+		}
+	}
+
+	UpdateCommandOverlayText();
+}
+
+void UPlayerHUDWidget::UnbindCommandDelegates()
+{
+	if (UPetManagerComponent* Manager = BoundPetManager.Get())
+	{
+		Manager->OnPetAdded.Remove(PetAddedHandle);
+		Manager->OnPetRemoved.Remove(PetRemovedHandle);
+		Manager->OnPetItemReceived.Remove(PetItemReceivedHandle);
+		Manager->OnPetCommandSelectionChanged.Remove(CommandSelectionHandle);
+		Manager->OnPetCommandDispatched.Remove(CommandDispatchedHandle);
+	}
+	PetAddedHandle.Reset();
+	PetRemovedHandle.Reset();
+	PetItemReceivedHandle.Reset();
+	CommandSelectionHandle.Reset();
+	CommandDispatchedHandle.Reset();
+	BoundPetManager.Reset();
+
+	if (ADefaultPlayerController* PC = BoundPlayerController.Get())
+	{
+		PC->OnPetCommandFocusChanged.Remove(CommandFocusHandle);
+	}
+	CommandFocusHandle.Reset();
+	BoundPlayerController.Reset();
+
+	if (PetSelectionWidget)
+	{
+		PetSelectionWidget->OnPetSelected.RemoveDynamic(this, &UPlayerHUDWidget::HandlePetSelected);
+	}
+
+	for (const FBoundPetHandles& Entry : BoundPets)
+	{
+		if (APetCompanionCharacter* Pet = Entry.Pet.Get())
+		{
+			Pet->OnPetCommandResults.Remove(Entry.CommandResultsHandle);
+			Pet->OnPetLifeStateChanged.Remove(Entry.LifeStateHandle);
+		}
+	}
+	BoundPets.Reset();
+}
+
+void UPlayerHUDWidget::RebindOwnedPetDelegates(UPetManagerComponent* PetManagerComp)
+{
+	for (const FBoundPetHandles& Entry : BoundPets)
+	{
+		if (APetCompanionCharacter* Pet = Entry.Pet.Get())
+		{
+			Pet->OnPetCommandResults.Remove(Entry.CommandResultsHandle);
+			Pet->OnPetLifeStateChanged.Remove(Entry.LifeStateHandle);
+		}
+	}
+	BoundPets.Reset();
+
+	if (!IsValid(PetManagerComp))
+	{
+		return;
+	}
+
+	for (APetCompanionCharacter* Pet : PetManagerComp->GetPetList())
+	{
+		if (!IsValid(Pet) || Pet->IsActorBeingDestroyed())
+		{
+			continue;
+		}
+
+		FBoundPetHandles Entry;
+		Entry.Pet = Pet;
+		Entry.CommandResultsHandle = Pet->OnPetCommandResults.AddUObject(this, &UPlayerHUDWidget::HandlePetCommandResults);
+		Entry.LifeStateHandle = Pet->OnPetLifeStateChanged.AddUObject(this, &UPlayerHUDWidget::HandlePetLifeStateChanged);
+		BoundPets.Add(Entry);
+	}
+}
+
+void UPlayerHUDWidget::EnsureCommandOverlayWidgets()
+{
+	if (!RootCanvasPanel || !WidgetTree)
+	{
+		return;
+	}
+
+	const bool bNeedFallback = !PetCommandSlotsText || !PetFocusStatusText || !PetCommandResultText || !PetGuardMarkerText;
+	if (!bNeedFallback)
+	{
+		return;
+	}
+
+	if (!FallbackCommandOverlayBox)
+	{
+		FallbackCommandOverlayBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("PetCommandFallbackOverlay"));
+		if (!FallbackCommandOverlayBox)
+		{
+			return;
+		}
+		FallbackCommandOverlayBox->SetVisibility(ESlateVisibility::HitTestInvisible);
+		if (UCanvasPanelSlot* CanvasSlot = RootCanvasPanel->AddChildToCanvas(FallbackCommandOverlayBox))
+		{
+			CanvasSlot->SetAnchors(FAnchors(0.f, 0.f, 0.f, 0.f));
+			CanvasSlot->SetPosition(FVector2D(24.f, 180.f));
+			CanvasSlot->SetAutoSize(true);
+		}
+	}
+
+	const auto CreateFallbackText = [this](TObjectPtr<UTextBlock>& Field, const TCHAR* WidgetName)
+	{
+		if (!Field && FallbackCommandOverlayBox)
+		{
+			Field = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), WidgetName);
+			if (Field)
+			{
+				Field->SetVisibility(ESlateVisibility::HitTestInvisible);
+				FSlateFontInfo FontInfo = Field->GetFont();
+				FontInfo.Size = 13;
+				Field->SetFont(FontInfo);
+				Field->SetShadowOffset(FVector2D(1.f, 1.f));
+				Field->SetShadowColorAndOpacity(FLinearColor(0.f, 0.f, 0.f, 0.85f));
+				FallbackCommandOverlayBox->AddChildToVerticalBox(Field);
+			}
+		}
+	};
+
+	CreateFallbackText(PetCommandSlotsText, TEXT("PetCommandSlotsText"));
+	CreateFallbackText(PetFocusStatusText, TEXT("PetFocusStatusText"));
+	CreateFallbackText(PetCommandResultText, TEXT("PetCommandResultText"));
+	CreateFallbackText(PetGuardMarkerText, TEXT("PetGuardMarkerText"));
+}
+
+void UPlayerHUDWidget::UpdateCommandOverlayText()
+{
+	if (PetCommandSlotsText)
+	{
+		TArray<FString> Parts;
+		for (const FPetCombatSlotSnapshot& SlotSnap : CombatSlotSnapshots)
+		{
+			if (!SlotSnap.bOccupied)
+			{
+				Parts.Add(FString::Printf(TEXT("[%d:-]"), SlotSnap.SlotNumber));
+				continue;
+			}
+			Parts.Add(FString::Printf(TEXT("%s%d:%s(%s%s%s)%s"),
+				SlotSnap.bSelected ? TEXT("*") : TEXT(""),
+				SlotSnap.SlotNumber,
+				*SlotSnap.DisplayName,
+				GetTacticDisplayLabel(SlotSnap.Tactic),
+				SlotSnap.bStop ? TEXT(",Stop") : TEXT(""),
+				SlotSnap.bAutoSkill ? TEXT("") : TEXT(",Manual"),
+				SlotSnap.LifeState == EPetLifeState::Downed ? TEXT("[Downed]") : TEXT("")));
+		}
+		PetCommandSlotsText->SetText(FText::FromString(FString::Join(Parts, TEXT(" "))));
+	}
+
+	if (PetFocusStatusText)
+	{
+		PetFocusStatusText->SetText(FText::FromString(DisplayedFocusSummary));
+	}
+
+	if (PetCommandResultText)
+	{
+		if (LatestCommandResultSnapshots.IsEmpty())
+		{
+			PetCommandResultText->SetText(FText::FromString(TEXT("Cmd: None")));
+		}
+		else
+		{
+			TArray<FString> Parts;
+			for (const FPetCommandDispatchResult& Entry : LatestCommandResultSnapshots)
+			{
+				Parts.Add(FString::Printf(TEXT("S%d#%llu:%s(%s)"),
+					Entry.SlotNumber,
+					Entry.Result.OrderSequence,
+					GetOutcomeDisplayLabel(Entry.Result.Outcome),
+					GetReasonDisplayLabel(Entry.Result.Reason)));
+			}
+			PetCommandResultText->SetText(FText::FromString(TEXT("Cmd: ") + FString::Join(Parts, TEXT(" | "))));
+		}
+	}
+
+	if (PetGuardMarkerText)
+	{
+		if (GuardMarkerSnapshots.IsEmpty())
+		{
+			PetGuardMarkerText->SetText(FText::FromString(TEXT("Guard Markers: 0")));
+		}
+		else
+		{
+			TArray<FString> Parts;
+			for (const FPetGuardMarkerSnapshot& Marker : GuardMarkerSnapshots)
+			{
+				Parts.Add(FString::Printf(TEXT("S%d(%.0f,%.0f,%.0f)"),
+					Marker.SlotNumber, Marker.Location.X, Marker.Location.Y, Marker.Location.Z));
+			}
+			PetGuardMarkerText->SetText(FText::FromString(
+				FString::Printf(TEXT("Guard Markers(%d): %s"), GuardMarkerSnapshots.Num(), *FString::Join(Parts, TEXT(", ")))));
+		}
+	}
+}
+
+void UPlayerHUDWidget::HandlePetCommandSelectionChanged(UPetManagerComponent* PetManagerComp)
+{
+	RefreshCommandHUDFromSnapshots();
+}
+
+void UPlayerHUDWidget::HandlePetCommandDispatched(const TArray<FPetCommandDispatchResult>& Results)
+{
+	LatestCommandResultSnapshots = Results;
+	RefreshCommandHUDFromSnapshots();
+}
+
+void UPlayerHUDWidget::HandlePetCommandFocusChanged(const TOptional<FPetCommandFocus>& NewFocus)
+{
+	RefreshCommandHUDFromSnapshots();
+}
+
+void UPlayerHUDWidget::HandlePetCommandResults(const TArray<FPetCommandResult>& Results)
+{
+	const UPetManagerComponent* Manager = BoundPetManager.Get();
+	if (IsValid(Manager))
+	{
+		for (const FPetCommandResult& Result : Results)
+		{
+			const int32 SlotNumber = Manager->FindPetSlot(Result.PetId);
+			FPetCommandDispatchResult* Existing = LatestCommandResultSnapshots.FindByPredicate([&Result](const FPetCommandDispatchResult& Entry)
+			{
+				return Entry.Result.PetId == Result.PetId && Entry.Result.OrderSequence == Result.OrderSequence;
+			});
+			if (Existing)
+			{
+				Existing->Result = Result;
+				if (SlotNumber != 0)
+				{
+					Existing->SlotNumber = SlotNumber;
+				}
+			}
+			else
+			{
+				LatestCommandResultSnapshots.Add({ SlotNumber, Result });
+			}
+		}
+	}
+	RefreshCommandHUDFromSnapshots();
+}
+
+void UPlayerHUDWidget::HandlePetLifeStateChanged(APetCompanionCharacter* Pet, EPetLifeState NewLifeState)
+{
+	RefreshCommandHUDFromSnapshots();
+}
+
 void UPlayerHUDWidget::HandlePetAddAndRemove(UPetManagerComponent* PetManagerComp)
 {
-	PetSelectionWidget->InitializeWidget(PetManagerComp);
-	UE_LOG(LogTemp, Warning, TEXT("[UPlayerHUDWidget] PetManagerComp 초기화 완료"));
+	if (PetSelectionWidget && PetManagerComp)
+	{
+		PetSelectionWidget->InitializeWidget(PetManagerComp);
+	}
+	RebindOwnedPetDelegates(PetManagerComp);
+	RefreshCommandHUDFromSnapshots();
+	UE_LOG(LogTemp, Display, TEXT("[UPlayerHUDWidget] PetManagerComp 초기화 완료"));
 }
 
 void UPlayerHUDWidget::HandlePetSelected(APetCompanionCharacter* InSelectedPet)
 {
+	if (!InSelectedPet || !PetDetailWidget)
+	{
+		return;
+	}
+
 	UE_LOG(LogTemp, Warning, TEXT("[UPlayerHUDWidget] HandlePetSelected: 선택된 펫: %s"), *InSelectedPet->GetName());
 
 	// 능력치 위젯, 아이템 위젯에 데이터를 전달

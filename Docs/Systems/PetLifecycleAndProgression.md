@@ -23,7 +23,7 @@ This system owns the player's active Pet roster (up to 4 fixed slots), synchrono
 
 | Class / Interface | Role | Source Path |
 |---|---|---|
-| `UPetManagerComponent` (`UActorComponent`) | Player-owned 4-slot Pet formation hub (`SpawnAndAddPet`, `RequestSpawnAndAddPet`, `RemovePet`, `TryGiveItemToPet`, `TryGivePreparedWeaponToPet`, `TryRemoveItemFromPet`, `SelectPetSlot`, `SelectAllPetSlots`, `DispatchSelected`) | `Source/BornToEndure/Component/PetManagerComponent.h`, `Source/BornToEndure/Component/PetManagerComponent.cpp` |
+| `UPetManagerComponent` (`UActorComponent`) | Player-owned 4-slot Pet formation hub (`SpawnAndAddPet`, `RequestSpawnAndAddPet`, `RemovePet`, `TryGiveItemToPet`, `TryGivePreparedWeaponToPet`, `TryRemoveItemFromPet`, `SelectPetSlot`, `SelectAllPetSlots`, `DispatchSelected`, slot/selection/last-dispatch getters, `OnPetCommandSelectionChanged`, `OnPetCommandDispatched`) | `Source/BornToEndure/Component/PetManagerComponent.h`, `Source/BornToEndure/Component/PetManagerComponent.cpp` |
 | `APetCompanionCharacter` (`ACharacter`) | Pet pawn owning `PetStatComp`, `PetItemComp`, `PetCombatComp`, `StatusEffectComp`, `DetectionSphere`; manages readiness (`TryInitializePet`, `SetFollowOwner`, `IsPetReady`), health/Downed (`TakeDamage`, `Heal`, `EnterDowned`), and command ingress (`ReceivePetCommand`) | `Source/BornToEndure/Character/Pet/PetCompanionCharacter.h`, `Source/BornToEndure/Character/Pet/PetCompanionCharacter.cpp` |
 | `UPetStatComponent` (`UActorComponent`) | Stat sheet + modifier list + cache (`InitializeBaseStats`, `InitializeHealthFromBase`, `ApplyModifierBatch`, `BroadcastStatChanges`, `ReplaceModifiersForSource`, `RemoveModifiersForSource`, `GetFinalStat`, `ApplyHealthDamage`, `ApplyHealthHealing`) | `Source/BornToEndure/Component/PetStatComponent.h`, `Source/BornToEndure/Component/PetStatComponent.cpp` |
 | `PetStatTypes.h` | Core stat enums/structs (`EPetStatType`, `EPetLifeState`, `EStatModifierType`, `FStatModifier`, `FPetBaseStatSheet`) | `Source/BornToEndure/Stat/PetStatTypes.h` |
@@ -103,7 +103,7 @@ flowchart TD
 
 ## 5. Delegates and Events
 
-Canonical 9-field contracts for all 10 delegates and 2 async `TFunction` callbacks owned by this system. Reconciled in [Delegate Index](../Reference/DelegateIndex.md).
+Canonical 9-field contracts for all 12 delegates and 2 async `TFunction` callbacks owned by this system. Reconciled in [Delegate Index](../Reference/DelegateIndex.md).
 
 ### `UPetManagerComponent::FOnPetAdded` / `OnPetAdded`
 - **Identity and type:** Native multicast delegate, `UPetManagerComponent::FOnPetAdded`, member `OnPetAdded`.
@@ -161,10 +161,10 @@ Canonical 9-field contracts for all 10 delegates and 2 async `TFunction` callbac
 - **Exact signature:** `void(APetCompanionCharacter*, EPetLifeState)`
 - **Purpose:** Announces transitions between `EPetLifeState::Alive` and `EPetLifeState::Downed`.
 - **Emission/invocation:** `APetCompanionCharacter::EnterDowned` (`PetCompanionCharacter.cpp`), guarded by `!bEndingPlay`, after AI/movement/combat stop.
-- **Binding and receiver:** Test subscriber in `Source/BornToEndure/Tests/PetHealthTests.cpp` via `AddLambda`. No production runtime subscribers yet.
-- **Unbinding and lifetime:** `PetHealthTests.cpp` calls `Pet->OnPetLifeStateChanged.Clear()`.
-- **Downstream effect:** Observed by health lifecycle tests; ready for future HUD/revival UI.
-- **Evidence/status:** Source-confirmed (test-subscribed only).
+- **Binding and receiver:** Tests (`PetHealthTests.cpp` via `AddLambda`) and runtime HUD (`UPlayerHUDWidget` via `BoundPets` in `UI/PlayerHUDWidget.cpp`, explicitly unbound on `InitializeWidget` and `NativeDestruct`).
+- **Unbinding and lifetime:** `PetHealthTests.cpp` calls `Pet->OnPetLifeStateChanged.Clear()`. `UPlayerHUDWidget` removes its `LifeStateHandle` in `UnbindCommandDelegates()`.
+- **Downstream effect:** Observed by health lifecycle tests and refreshes HUD combat slot `Downed` / Guard marker state.
+- **Evidence/status:** Source-confirmed and verified in P08 automated/PIE tests (`T08a`, `T08b`).
 
 ### `APetCompanionCharacter::FOnPetCommandResults` / `OnPetCommandResults`
 - **Identity and type:** Native multicast delegate, `APetCompanionCharacter::FOnPetCommandResults`, member `OnPetCommandResults`.
@@ -172,10 +172,32 @@ Canonical 9-field contracts for all 10 delegates and 2 async `TFunction` callbac
 - **Exact signature:** `void(const TArray<FPetCommandResult>&)`
 - **Purpose:** Publishes tactical command reducer outcomes, including terminal Recall success or path failure, to observers.
 - **Emission/invocation:** `PetCompanionCharacter.cpp`: `ReceivePetCommand`, `FinishRecall`, `EnterDowned`, and `EndPlay` (final `Removed` results). `FinishRecall` commits the reducer state before broadcasting and drops mismatched order, life, and action generations.
-- **Binding and receiver:** Tests in `Source/BornToEndure/Tests/PetCommandDispatchTests.cpp` (4 sites) and the P04 Recall scenario in `Source/BornToEndurePetAITests/PetAIWorldScenario.cpp` bind via `AddLambda`. No production runtime subscribers yet.
-- **Unbinding and lifetime:** `APetCompanionCharacter::EndPlay` calls `OnPetCommandResults.Clear()` after final broadcast; all test subscriptions call `Remove(Handle)`.
-- **Downstream effect:** Verified by dispatch/reentrancy tests; see [Pet AI and Commands](./PetAIAndCommands.md).
-- **Evidence/status:** Source-confirmed (test-subscribed only).
+- **Binding and receiver:** Tests (`PetCommandDispatchTests.cpp` [4 sites] and `PetAIWorldScenario.cpp`), plus runtime `UPlayerHUDWidget` (slot/Guard/result HUD refresh) and `#if !UE_BUILD_SHIPPING UPetDebugComponent` (per-Pet terminal result telemetry).
+- **Unbinding and lifetime:** `APetCompanionCharacter::EndPlay` calls `OnPetCommandResults.Clear()` after final broadcast; `UPlayerHUDWidget` unbinds in `UnbindCommandDelegates()` (`InitializeWidget`/`NativeDestruct`); `UPetDebugComponent` unbinds in `SyncPets` and `EndPlay`; test subscriptions call `Remove(Handle)`.
+- **Downstream effect:** Drives read-only command HUD updates, ImGui terminal reason telemetry, and dispatch/reentrancy tests; see [Pet AI and Commands](./PetAIAndCommands.md).
+- **Evidence/status:** Source-confirmed and P08-verified (`T08a`–`T08c`).
+
+### `UPetManagerComponent::FOnPetCommandSelectionChanged` / `OnPetCommandSelectionChanged`
+- **Identity and type:** Native multicast delegate, `UPetManagerComponent::FOnPetCommandSelectionChanged`, member `OnPetCommandSelectionChanged`.
+- **Declaration and owner:** `Source/BornToEndure/Component/PetManagerComponent.h` (`DECLARE_MULTICAST_DELEGATE_OneParam`), owned by `UPetManagerComponent`.
+- **Exact signature:** `void(UPetManagerComponent*)`
+- **Purpose:** Notifies read-only observers (`UPlayerHUDWidget`) when slot selection (`SelectPetSlot`/`SelectAllPetSlots`/empty-slot deselection) changes.
+- **Emission/invocation:** `UPetManagerComponent::SelectPetSlot`, `SelectAllPetSlots`, and `RemovePet` (`PetManagerComponent.cpp`) when selection state changes.
+- **Binding and receiver:** `UPlayerHUDWidget::InitializeWidget` (`UI/PlayerHUDWidget.cpp`) via `AddUObject(this, &UPlayerHUDWidget::HandleCommandSelectionChanged)`.
+- **Unbinding and lifetime:** `UPlayerHUDWidget::UnbindCommandDelegates` removes handles in `InitializeWidget` and `NativeDestruct`; `UPetManagerComponent::EndPlay` clears all subscribers.
+- **Downstream effect:** Calls `UPlayerHUDWidget::RefreshCommandHUDFromSnapshots()` to highlight the selected command slot(s) or clear highlight.
+- **Evidence/status:** Source-confirmed and P08-verified (`T08a`, `T08c`).
+
+### `UPetManagerComponent::FOnPetCommandDispatched` / `OnPetCommandDispatched`
+- **Identity and type:** Native multicast delegate, `UPetManagerComponent::FOnPetCommandDispatched`, member `OnPetCommandDispatched`.
+- **Declaration and owner:** `Source/BornToEndure/Component/PetManagerComponent.h` (`DECLARE_MULTICAST_DELEGATE_OneParam`), owned by `UPetManagerComponent`.
+- **Exact signature:** `void(const TArray<FPetCommandDispatchResult>&)`
+- **Purpose:** Delivers initial per-slot batch dispatch results immediately after `DispatchSelected`, deduplicated across reentrant dispatches via `LastRecordedDispatchSequence`.
+- **Emission/invocation:** `UPetManagerComponent::DispatchSelected` (`PetManagerComponent.cpp`).
+- **Binding and receiver:** `UPlayerHUDWidget::InitializeWidget` (`UI/PlayerHUDWidget.cpp`) via `AddUObject(this, &UPlayerHUDWidget::HandleCommandDispatched)`.
+- **Unbinding and lifetime:** `UPlayerHUDWidget::UnbindCommandDelegates` removes handles in `InitializeWidget` and `NativeDestruct`; `UPetManagerComponent::EndPlay` clears subscribers and `LastDispatchResults`.
+- **Downstream effect:** Updates `LatestCommandResultSnapshots` and HUD command result text on `UPlayerHUDWidget`.
+- **Evidence/status:** Source-confirmed and P08-verified (`T08a`, `T08c`, `T08g`).
 
 ### `UPetStatComponent::FOnStatChanged` / `OnStatChanged`
 - **Identity and type:** Native multicast delegate, `UPetStatComponent::FOnStatChanged`, member `OnStatChanged`.

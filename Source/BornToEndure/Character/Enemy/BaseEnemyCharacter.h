@@ -145,8 +145,12 @@ protected:
     UPROPERTY(EditAnywhere, Category = "Effects")
     FPrimaryAssetId HitEnemySoundId;
 
-    UPROPERTY(EditAnywhere, Category = "Effects")
-    FPrimaryAssetId HitEnemyNiagaraId;
+	UPROPERTY(EditAnywhere, Category = "Effects")
+	FPrimaryAssetId HitEnemyNiagaraId;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FPetAIEnemyTestAccess;
+#endif
 
 private:
 	UPROPERTY()

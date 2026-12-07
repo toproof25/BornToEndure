@@ -6,11 +6,13 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "AI/Pet/PetCommandPolicy.h"
 #include "PetDebugComponent.generated.h"
 
 class APlayerController;
 class APetCompanionCharacter;
 class UPetManagerComponent;
+class ADefaultPlayerController;
 
 UCLASS()
 class BORNTOENDURE_API UPetDebugComponent : public UActorComponent
@@ -19,6 +21,8 @@ class BORNTOENDURE_API UPetDebugComponent : public UActorComponent
 
 #if !UE_BUILD_SHIPPING
 public:
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
 	/** 현재 플레이어의 Pet 목록에 맞춰 표시 설정을 갱신합니다. */
 	void SyncPets(APlayerController* PlayerController);
 	void DrawManagementTab();
@@ -39,9 +43,34 @@ private:
 		FColor DebugColor = FColor::White;
 	};
 
+	struct FPetCommandTelemetry
+	{
+		TWeakObjectPtr<APetCompanionCharacter> Pet;
+		FDelegateHandle ResultHandle;
+		TArray<FPetCommandResult> RecentTerminalResults;
+	};
+
 	struct FPendingPetAction
 	{
-		enum class EAction : uint8 { None, SetInvincibility, Damage, Heal, RemoveItem };
+		enum class EAction : uint8
+		{
+			None,
+			SetInvincibility,
+			Damage,
+			Heal,
+			RemoveItem,
+			SelectSlot,
+			SelectAllSlots,
+			CommandFollow,
+			CommandFree,
+			CommandGuard,
+			CommandStopToggle,
+			CommandAutoSkillToggle,
+			CommandRecall,
+			CommandReset,
+			CommandAttackFocus,
+			CommandUseSkill
+		};
 
 		FGuid PetId;
 		EAction Action = EAction::None;
@@ -49,19 +78,26 @@ private:
 		bool bInvincible = false;
 		bool bApplyToAll = false;
 		FGuid ItemInstanceId;
+		int32 SlotNumber = 0;
 	};
 
 	static void SetAllOverlayOptions(FPetDisplayOptions& Options, bool bEnabled);
 
+	void UnbindAllTelemetry();
+	void HandlePetCommandResults(const TArray<FPetCommandResult>& Results, FGuid PetId);
+
+	void DrawCommandControlHeader(const ADefaultPlayerController* PC, const UPetManagerComponent& Manager);
 	void DrawPetBulkControls(const UPetManagerComponent& Manager);
 	void DrawPetList(const UPetManagerComponent& Manager);
 	void DrawSelectedPet(const APetCompanionCharacter& Pet);
+	void DrawSelectedPetCommandTelemetry(const APetCompanionCharacter& Pet) const;
 	void DrawActiveSkillsTab(const UPetManagerComponent& Manager);
 
 	void DrawPetDetails(const APetCompanionCharacter& Pet, bool bWorldOverlay) const;
 	void DrawPetInventory(const APetCompanionCharacter& Pet, bool bAllowRemoval);
 
 	TMap<FGuid, FPetDisplayOptions> PetDisplayOptions;
+	TMap<FGuid, FPetCommandTelemetry> PetCommandTelemetry;
 	FGuid SelectedPetId;
 	FPendingPetAction PendingPetAction;
 	int32 BulkHealthAmount = 10;

@@ -253,8 +253,10 @@ APetCompanionCharacter* UPetManagerComponent::SpawnPreparedPet(FName RowName, UP
 	FPetSlot& Slot = PetSlots[SlotNumber - 1];
 	Slot.RequestId.Invalidate();
 	Slot.PetId = InstanceId;
+	bool bSelectionChanged = false;
 	if (!bInitialSelectionMade && NewPet->IsPetReady() && NewPet->IsPetAlive())
 	{
+		bSelectionChanged = SelectedSlot != SlotNumber || bSelectAll;
 		SelectedSlot = SlotNumber;
 		bSelectAll = false;
 		bInitialSelectionMade = true;
@@ -262,6 +264,10 @@ APetCompanionCharacter* UPetManagerComponent::SpawnPreparedPet(FName RowName, UP
 
 	UE_LOG(LogPetManager, Display, TEXT("[UPetManagerComponent] [P01][SpawnAndAddPet] 등록 완료 Pet=%s GUID=%s 행=%s 보유=%d Added=1"),
 		*NewPet->GetName(), *InstanceId.ToString(), *RowName.ToString(), PetList.Num());
+	if (bSelectionChanged && !bEndingPlay && GetWorld() && !GetWorld()->bIsTearingDown)
+	{
+		OnPetCommandSelectionChanged.Broadcast(this);
+	}
 	OnPetAdded.Broadcast(this);
 	// 동기 Added 구독자가 Pet을 제거한 경우 소멸 중인 Actor를 반환하지 않습니다.
 	return IsValid(NewPet) && !NewPet->IsActorBeingDestroyed() && PetList.Contains(NewPet) ? NewPet : nullptr;
@@ -311,6 +317,7 @@ void UPetManagerComponent::HandlePetDestroyed(AActor* DestroyedActor)
 	// 해당 등록 GUID만 회수하고 마지막 선택이 사라지면 빈 선택 적용
 	const FGuid PetId = Pet->GetPetInstanceId();
 	bool bSlotReleased = false;
+	bool bSelectionChanged = false;
 	for (int32 Index = 0; Index < MaxPetSlots; ++Index)
 	{
 		if (PetId.IsValid() && PetSlots[Index].PetId == PetId)
@@ -320,6 +327,7 @@ void UPetManagerComponent::HandlePetDestroyed(AActor* DestroyedActor)
 			if (SelectedSlot == Index + 1)
 			{
 				SelectedSlot = 0;
+				bSelectionChanged = true;
 			}
 			break;
 		}
@@ -327,6 +335,7 @@ void UPetManagerComponent::HandlePetDestroyed(AActor* DestroyedActor)
 	if (bSelectAll && !Algo::AnyOf(PetSlots, [](const FPetSlot& Slot) { return Slot.PetId.IsValid(); }))
 	{
 		bSelectAll = false;
+		bSelectionChanged = true;
 	}
 
 	const bool bNotify = bSlotReleased && !bEndingPlay && GetWorld() && !GetWorld()->bIsTearingDown;
@@ -334,6 +343,10 @@ void UPetManagerComponent::HandlePetDestroyed(AActor* DestroyedActor)
 		*Pet->GetName(), *Pet->GetPetInstanceId().ToString(), PetList.Num(), bNotify);
 	if (bNotify)
 	{
+		if (bSelectionChanged)
+		{
+			OnPetCommandSelectionChanged.Broadcast(this);
+		}
 		OnPetRemoved.Broadcast(this);
 	}
 }
@@ -347,6 +360,10 @@ void UPetManagerComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 	SelectedSlot = 0;
 	bSelectAll = false;
+	LastRecordedDispatchSequence = 0;
+	LastDispatchResults.Reset();
+	OnPetCommandSelectionChanged.Clear();
+	OnPetCommandDispatched.Clear();
 
 	// 취소 콜백 전에 대기 요청의 소유권 분리
 	TMap<FGuid, FPendingPetSpawn> RequestsToCancel = MoveTemp(PendingPetSpawns);
@@ -398,6 +415,31 @@ int32 UPetManagerComponent::FindPetSlot(const FGuid& PetId) const
 	return 0;
 }
 
+FGuid UPetManagerComponent::GetSlotPetId(int32 SlotNumber) const
+{
+	if (SlotNumber < 1 || SlotNumber > MaxPetSlots)
+	{
+		return FGuid();
+	}
+
+	return PetSlots[SlotNumber - 1].PetId;
+}
+
+APetCompanionCharacter* UPetManagerComponent::GetPetInSlot(int32 SlotNumber) const
+{
+	const FGuid PetId = GetSlotPetId(SlotNumber);
+	if (!PetId.IsValid())
+	{
+		return nullptr;
+	}
+
+	const TObjectPtr<APetCompanionCharacter>* Found = PetList.FindByPredicate([&PetId](const TObjectPtr<APetCompanionCharacter>& Pet)
+	{
+		return IsValid(Pet.Get()) && !Pet->IsActorBeingDestroyed() && Pet->GetPetInstanceId() == PetId;
+	});
+	return Found ? Found->Get() : nullptr;
+}
+
 bool UPetManagerComponent::SelectPetSlot(int32 SlotNumber)
 {
 	if (bEndingPlay || SlotNumber < 1 || SlotNumber > MaxPetSlots)
@@ -405,9 +447,17 @@ bool UPetManagerComponent::SelectPetSlot(int32 SlotNumber)
 		return false;
 	}
 
+	const int32 PrevSelectedSlot = SelectedSlot;
+	const bool bPrevSelectAll = bSelectAll;
 	bSelectAll = false;
 	SelectedSlot = PetSlots[SlotNumber - 1].PetId.IsValid() ? SlotNumber : 0;
 	bInitialSelectionMade |= SelectedSlot != 0;
+
+	if ((PrevSelectedSlot != SelectedSlot || bPrevSelectAll != bSelectAll)
+		&& GetWorld() && !GetWorld()->bIsTearingDown)
+	{
+		OnPetCommandSelectionChanged.Broadcast(this);
+	}
 	return SelectedSlot != 0;
 }
 
@@ -418,9 +468,17 @@ void UPetManagerComponent::SelectAllPetSlots()
 		return;
 	}
 
+	const int32 PrevSelectedSlot = SelectedSlot;
+	const bool bPrevSelectAll = bSelectAll;
 	SelectedSlot = 0;
 	bSelectAll = Algo::AnyOf(PetSlots, [](const FPetSlot& Slot) { return Slot.PetId.IsValid(); });
 	bInitialSelectionMade |= bSelectAll;
+
+	if ((PrevSelectedSlot != SelectedSlot || bPrevSelectAll != bSelectAll)
+		&& GetWorld() && !GetWorld()->bIsTearingDown)
+	{
+		OnPetCommandSelectionChanged.Broadcast(this);
+	}
 }
 
 TArray<FPetCommandDispatchResult> UPetManagerComponent::DispatchSelected(const FPetCommand& CommandTemplate)
@@ -471,6 +529,17 @@ TArray<FPetCommandDispatchResult> UPetManagerComponent::DispatchSelected(const F
 		Command.PetId = PetId;
 		Command.OrderSequence = OrderSequence;
 		Entry.Result = Pet->ReceivePetCommand(Command);
+	}
+
+	// 재진입 발령 시 더 최신 순번의 일괄 결과 스냅샷을 보존
+	if (OrderSequence >= LastRecordedDispatchSequence)
+	{
+		LastRecordedDispatchSequence = OrderSequence;
+		LastDispatchResults = Results;
+	}
+	if (!bEndingPlay && GetWorld() && !GetWorld()->bIsTearingDown)
+	{
+		OnPetCommandDispatched.Broadcast(Results);
 	}
 	return Results;
 }

@@ -1,6 +1,6 @@
 # User Interface (UMG)
 
-> **Provenance:** Source-verified on branch `feat/pet-ai-system` (`HEAD` `80d08a6`). All Widget Blueprint layouts, Designer slot properties, animations, styling, and Blueprint-side bindings inside `Content/UI/**/*.uasset` are **unverified (UE-MCP unavailable during the original inspection)**.
+> **Provenance:** Source-verified on branch `feat/pet-ai-system` (updated for P08 command HUD, Focus/Guard marker snapshots, and UI isolation on 2026-12-07 KST). All Widget Blueprint layouts, Designer slot properties, animations, styling, and Blueprint-side bindings inside `Content/UI/**/*.uasset` remain unverified in Designer (P08 preserves `WBP_PlayerHUDWidget` binary untouched via `BindWidgetOptional` + programmatic fallback).
 
 ## 1. Purpose and Boundaries
 
@@ -58,7 +58,7 @@ flowchart TD
 | **Lobby** | `ULobbyWidget` | `ALobbyPlayerController` (Z=0) | `NativeConstruct`, `NativeDestruct` | `BackgroundImage`, `StartButton`, `StartButtonText`, `PetSelectionWidget` (`BindWidgetOptional`) | — |
 | **Lobby** | `ULobbyPetSelectionWidget` | `ULobbyWidget` | `NativeConstruct`, `NativeDestruct` | `PetListBox` (`UHorizontalBox`) | `PetEntryWidgetClass` |
 | **Lobby** | `ULobbyPetEntryWidget` | `ULobbyPetSelectionWidget` | `NativeOnInitialized` | `PetButton`, `PetIcon`, `PetNameText`, `SelectionBorder` | — |
-| **HUD** | `UPlayerHUDWidget` | `ADefaultPlayerController` (Z=0) | Explicit `InitializeWidget(APlayerCharacter*)` | `RootCanvasPanel`, `HealthBarWidget`, `PlayerExpBarWidget`, `PetSelectionWidget`, `PetDetailWidget`, `GameOverWidget`, `GameStatusWidget` | `LevelUpWidgetClass` |
+| **HUD** | `UPlayerHUDWidget` | `ADefaultPlayerController` (Z=0) | `InitializeWidget(APlayerCharacter*)`, `NativeDestruct`, `NativeTick` | `RootCanvasPanel`, `HealthBarWidget`, `PlayerExpBarWidget`, `PetSelectionWidget`, `PetDetailWidget`, `GameOverWidget`, `GameStatusWidget`; `BindWidgetOptional`: `PetCommandSlotsText`, `PetFocusStatusText`, `PetCommandResultText`, `PetGuardMarkerText` | `LevelUpWidgetClass` |
 | **HUD** | `UPlayerHealthBarWidget` | `UPlayerHUDWidget` | `NativeDestruct` | `HealthBar` (`UProgressBar`) | — |
 | **HUD** | `UPlayerExpBarWidget` | `UPlayerHUDWidget` | `NativeDestruct` | `LevelText`, `ExpBar` | — |
 | **HUD** | `UPetSelectionWidget` | `UPlayerHUDWidget` | `NativeOnInitialized` (Super only) | `PetVerticalBox` (`UVerticalBox`) | `PetStatusWidgetClass` |
@@ -88,8 +88,9 @@ flowchart TD
 2. **Gameplay HUD & Pet Detail (`UPlayerHUDWidget`):**
    - Initialized by `ADefaultPlayerController::SetUpPlayerHUDWidget` / `SetUpDelegates` via `InitializeWidget(PlayerCharacter)` (note: `OnPossess` also invokes `SetUpDelegates()`, which can re-invoke `InitializeWidget` on re-possession).
    - Subscribes `this` to `UPetManagerComponent::OnPetAdded`, `OnPetRemoved`, and `UPetSelectionWidget::OnPetSelected`, and binds `UPetManagerComponent::OnPetItemReceived` directly to `PetDetailWidget` (`&UPetDetailWidget::UpdatePetDetail`).
-   - Tab key (`HandleTabToggleInput`) toggles `PetDetailWidget` visibility and switches `ADefaultPlayerController` between `SetGameAndUIInputMode(HUD, true, false, true)` and `SetGameInputMode()`.
-   - Selecting a Pet in `UPetSelectionWidget` updates `UPetDetailWidget` (`UPetStatWidget` displays 16 `EPetStatType` rows; `UPetItemWidget` displays equipped weapon slot + owned stat item slots and tooltip).
+   - Tab key (`HandleTabToggleInput`) toggles `PetDetailWidget` visibility (`IsPetDetailVisible()`) and switches `ADefaultPlayerController` between `SetGameAndUIInputMode(HUD, true, false, true)` and `SetGameInputMode()`.
+   - Selecting a Pet in `UPetSelectionWidget` updates `UPetDetailWidget` (`UPetStatWidget` displays 16 `EPetStatType` rows; `UPetItemWidget` displays equipped weapon slot + owned stat item slots and tooltip), remaining independent from `UPetManagerComponent::SelectedSlot` so command selection does not change detail, store, or reward targets.
+   - **Read-only Pet Command HUD & Guard Markers (P08):** `RefreshCommandHUDFromSnapshots()` builds `CombatSlotSnapshots`, `GuardMarkerSnapshots`, `LatestCommandResultSnapshots`, and `DisplayedFocusSummary` without mutating simulation state, updating optional `BindWidgetOptional` text blocks or a programmatic `FallbackCommandOverlayBox` inside `RootCanvasPanel` when Designer text blocks are unbound. `NativeTick` draws Guard world markers (`DrawDebugSphere`), cleared with `UnbindCommandDelegates()` in `InitializeWidget` and `NativeDestruct`. `ActiveLevelUpWidget` tracks open reward UI via `IsLevelUpRewardOpen()`.
 3. **Level-Up Reward (`ULevelUpRewardWidget`):**
    - Opened by `UPlayerHUDWidget::ShowLevelUpWidget(FLevelUpDataBundle)` at ZOrder `100`, auto-selecting the first Pet and first item and requesting `SetUIInputMode(this, true)`.
    - Clicking `ExitButton` (confirm/claim button):
@@ -112,7 +113,7 @@ flowchart TD
 - **Missing `Super::NativeOnInitialized()`:** Both `UPetDetailWidget::NativeOnInitialized` and `ULevelUpRewardWidget::NativeOnInitialized` omit `Super::NativeOnInitialized()`.
 - **Async icon load cancellation bug:** In `UPetStatusWidget::SetPetIconImage` and `UItemEntryWidget::SetItemIconImage`, if `TextureLoadingHandle` is already active, the branch cancels the previous handle and returns without starting the new request; `OnIconsLoaded` calls `TextureLoadingHandle->CancelHandle()` unchecked, and neither cancels in `NativeDestruct`. (`UPetItemSlotWidget` and `UPetEntryWidget` do cancel in `NativeDestruct`.)
 - **Lifecycle/cleanup asymmetries:**
-  - `UPlayerHUDWidget` has no `NativeDestruct` and does not unbind `UPetManagerComponent` (`OnPetAdded`, `OnPetRemoved`, `OnPetItemReceived`) or `UPetSelectionWidget::OnPetSelected`; multiple level-ups can stack multiple `ULevelUpRewardWidget` instances.
+  - `UPlayerHUDWidget` implements `NativeDestruct` and `UnbindCommandDelegates()` to unbind P08 command/Focus/Pet delegates (`OnPetCommandSelectionChanged`, `OnPetCommandDispatched`, `OnPetCommandFocusChanged`, `APetCompanionCharacter::OnPetCommandResults`, `APetCompanionCharacter::OnPetLifeStateChanged`), while legacy `UPetManagerComponent` (`OnPetAdded`, `OnPetRemoved`, `OnPetItemReceived`) and `UPetSelectionWidget::OnPetSelected` binds still lack explicit unbinding in `NativeDestruct`. Multiple level-ups can stack multiple `ULevelUpRewardWidget` instances.
   - `UGameOverWidget` binds `ExitButton->OnClicked` in `NativeOnInitialized` (once) but unbinds it in `NativeDestruct` (every removal from viewport).
   - `UPetItemWidget` never clears `PetWeaponSlotWidget` when switching to a weaponless Pet, does not check `bIsHovered` in `HandleItemSlotHovered` (unconditionally calling `UpdateTooltip` on both hover and unhover and never hiding `PetItemTooltipWidget`), and does not unbind dynamically created stat slots before `ClearChildren()`.
   - `UPetStatWidget::AddStatRow` calls `GetFont()`/`SetFont()` on `LabelTextBlock`/`ValueTextBlock` before null-checking them.
@@ -242,10 +243,11 @@ Canonical 9-field contracts for all 10 UI-declared delegates. Reconciled in [Del
 ### Engine & Cross-System Delegate Usages in UI
 - **`UButton::OnClicked` / `OnHovered` / `OnUnhovered`:** Bound on 10 widgets (11 buttons: `ULobbyWidget`, `ULobbyPetEntryWidget`, `UPetStatusWidget`, `UPetItemSlotWidget`, `ULevelUpRewardWidget`, `UPetEntryWidget`, `UItemEntryWidget`, `UItemStoreWidget` [`RerollButton` + `CloseButton`], `UItemStoreEntryWidget`, `UGameOverWidget`). Explicitly unbound in `NativeDestruct` only on `ULobbyWidget` and `UGameOverWidget`.
 - **`FStreamableDelegate::CreateUObject` (`OnIconsLoaded`):** Used for async icon loads in `UPetStatusWidget`, `UPetItemSlotWidget`, `UPetEntryWidget`, and `UItemEntryWidget`.
-- **Cross-system subscriptions:** `UPlayerHUDWidget::InitializeWidget` binds `this` to `UPetManagerComponent` (`OnPetAdded`, `OnPetRemoved`) and binds `PetDetailWidget` to `UPetManagerComponent::OnPetItemReceived`; `UPlayerHealthBarWidget`, `UGameOverWidget`, `UGameStatusWidget` subscribe to `UPlayerHealthComponent`; `UPlayerExpBarWidget` and `UItemStoreWidget` subscribe to `UPlayerExperienceComponent`. See [Delegate Index](../Reference/DelegateIndex.md).
+- **Cross-system subscriptions:** `UPlayerHUDWidget::InitializeWidget` binds `this` to `UPetManagerComponent` (`OnPetAdded`, `OnPetRemoved`, `OnPetCommandSelectionChanged`, `OnPetCommandDispatched`), `ADefaultPlayerController::OnPetCommandFocusChanged`, and owned `APetCompanionCharacter` (`OnPetCommandResults`, `OnPetLifeStateChanged`), plus binds `PetDetailWidget` to `UPetManagerComponent::OnPetItemReceived`; `UPlayerHealthBarWidget`, `UGameOverWidget`, `UGameStatusWidget` subscribe to `UPlayerHealthComponent`; `UPlayerExpBarWidget` and `UItemStoreWidget` subscribe to `UPlayerExperienceComponent`. P08 command/Focus/Pet delegates are explicitly unbound in `UPlayerHUDWidget::InitializeWidget` and `NativeDestruct`. See [Delegate Index](../Reference/DelegateIndex.md).
 
 ---
 
 ## 6. Validation and Limitations
 
-- **Unverified (UE-MCP unavailable during the original inspection):** All `WBP_*.uasset` Widget Blueprint trees, exact `BindWidget` name/type compliance in Designer, Blueprint event graph bindings, Z-order visual layering, focus/navigation ergonomics, and PIE runtime rendering require Editor/PIE inspection.
+- **Automated/PIE verification:** P08 Automation and PIE tests (`BornToEndure.PetAI.P08.T08b.GuardMarkerLifecycle`, `T08c.InputIsolationAndAssets`, `P08.PIE.T08a_SelectionAndSkillKeys`, `PIE.T08b_GuardMarkerLifecycle`, `PIE.T08c_InputIsolationAndHUD`, `PIE.T08g_FocusAttackIndependence`) verify read-only HUD snapshots, Guard marker lifecycle cleanup, and UI focus isolation (`Store`, `PetDetail`, `LevelUpReward`, Slate `SEditableText`) under `-NullRHI` (`Saved/Logs/P08_Tests.log`).
+- **Unverified in Designer / live rendering:** All `WBP_*.uasset` Widget Blueprint trees, Designer styling, Z-order visual layering, and Designer slot compliance remain uninspected in UMG Designer (`WBP_PlayerHUDWidget` binary was kept untouched). Interactive P08 Editor PIE verification (viewport HUD/Guard markers and shop/detail/reward selection regression) was confirmed complete by the user on 2026-12-07 KST (`-NullRHI` does not verify visual layout or interactive input).

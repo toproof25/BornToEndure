@@ -88,6 +88,13 @@ public:
 	/** 명령의 대상은 유지하며 순번과 수신자 GUID를 확정합니다. 캡처한 슬롯별 결과를 반환합니다. */
 	TArray<FPetCommandDispatchResult> DispatchSelected(const FPetCommand& CommandTemplate);
 
+	int32 GetSelectedSlot() const { return SelectedSlot; }
+	bool IsAllSlotsSelected() const { return bSelectAll; }
+	APetCompanionCharacter* GetPetInSlot(int32 SlotNumber) const;
+	FGuid GetSlotPetId(int32 SlotNumber) const;
+	uint64 GetLastOrderSequence() const { return LastOrderSequence; }
+	const TArray<FPetCommandDispatchResult>& GetLastDispatchResults() const { return LastDispatchResults; }
+
     /**
      * @brief 아이템을 선택한 Pet에게 전달하는 함수
      * @param TargetPet 아이템을 주고자 하는 Pet의 포인터
@@ -146,6 +153,14 @@ public:
     DECLARE_MULTICAST_DELEGATE_OneParam(FOnPetItemReceived, APetCompanionCharacter*);
     FOnPetItemReceived OnPetItemReceived;
 
+	// 명령 대상 슬롯 선택이 변경될 때 방송한다
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnPetCommandSelectionChanged, UPetManagerComponent*);
+	FOnPetCommandSelectionChanged OnPetCommandSelectionChanged;
+
+	// 명령 일괄 발령 직후 슬롯별 초기 수신 결과를 방송한다
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnPetCommandDispatched, const TArray<FPetCommandDispatchResult>&);
+	FOnPetCommandDispatched OnPetCommandDispatched;
+
 
 public:
 
@@ -175,6 +190,8 @@ private:
 	bool bSelectAll = false;
 	bool bInitialSelectionMade = false;
 	uint64 LastOrderSequence = 0;
+	uint64 LastRecordedDispatchSequence = 0;
+	TArray<FPetCommandDispatchResult> LastDispatchResults;
 
 	int32 ReservePetSlot(const FGuid& RequestId);
 	void ReleasePetSlot(int32 SlotNumber, const FGuid& RequestId);

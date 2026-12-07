@@ -25,7 +25,9 @@ public class BornToEndure : ModuleRules
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"GameplayStateTreeModule"
+			"GameplayStateTreeModule",
+			"Slate",
+			"SlateCore"
 		});
 
 		// Uncomment if you are using Slate UI

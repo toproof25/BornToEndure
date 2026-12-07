@@ -99,15 +99,17 @@ void ABaseProjectile::BeginPlay()
 		SphereComp->OnComponentHit.AddDynamic(this, &ABaseProjectile::OnProjectileHit);
 	}
 
-	// 사용하는 Asset Preload
-	FPrimaryAssetType SoundAssetType(FName(TEXT("SoundDataAsset")));
-	FPrimaryAssetType NiagaraAssetType(FName(TEXT("NiagaraDataAsset")));
-
-	FPrimaryAssetId SoundAssetId(SoundAssetType, HitSoundId.PrimaryAssetName);
-	FPrimaryAssetId NiagaraAssetId(NiagaraAssetType, HitNiagaraId.PrimaryAssetName);
-
-	EffectSubsystem->PreloadEffectAssets(SoundAssetId);
-	EffectSubsystem->PreloadEffectAssets(NiagaraAssetId);
+	// 선택적 피격 FX 에셋이 지정된 경우에만 사전 로드
+	if (HitSoundId.IsValid())
+	{
+		const FPrimaryAssetType SoundAssetType(FName(TEXT("SoundDataAsset")));
+		EffectSubsystem->PreloadEffectAssets(FPrimaryAssetId(SoundAssetType, HitSoundId.PrimaryAssetName));
+	}
+	if (HitNiagaraId.IsValid())
+	{
+		const FPrimaryAssetType NiagaraAssetType(FName(TEXT("NiagaraDataAsset")));
+		EffectSubsystem->PreloadEffectAssets(FPrimaryAssetId(NiagaraAssetType, HitNiagaraId.PrimaryAssetName));
+	}
 
 	OnProjectileHitSound.BindUObject(EffectSubsystem, &UEffectSubsystem::SpawnSoundAtLocation);
 	OnProjectileHitNiagara.BindUObject(EffectSubsystem, &UEffectSubsystem::SpawnNiagaraAtLocation);;
@@ -128,15 +130,17 @@ void ABaseProjectile::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	UEffectSubsystem* EffectSubsystem = world->GetSubsystem<UEffectSubsystem>();
 	check(EffectSubsystem);
 
-	// 사용하는 Asset Unload
-	FPrimaryAssetType SoundAssetType(FName(TEXT("SoundDataAsset")));
-	FPrimaryAssetType NiagaraAssetType(FName(TEXT("NiagaraDataAsset")));
-
-	FPrimaryAssetId SoundAssetId(SoundAssetType, HitSoundId.PrimaryAssetName);
-	FPrimaryAssetId NiagaraAssetId(NiagaraAssetType, HitNiagaraId.PrimaryAssetName);
-
-	EffectSubsystem->UnloadEffectAssets(SoundAssetId);
-	EffectSubsystem->UnloadEffectAssets(NiagaraAssetId);
+	// 사전 로드한 선택적 피격 FX 에셋만 해제
+	if (HitSoundId.IsValid())
+	{
+		const FPrimaryAssetType SoundAssetType(FName(TEXT("SoundDataAsset")));
+		EffectSubsystem->UnloadEffectAssets(FPrimaryAssetId(SoundAssetType, HitSoundId.PrimaryAssetName));
+	}
+	if (HitNiagaraId.IsValid())
+	{
+		const FPrimaryAssetType NiagaraAssetType(FName(TEXT("NiagaraDataAsset")));
+		EffectSubsystem->UnloadEffectAssets(FPrimaryAssetId(NiagaraAssetType, HitNiagaraId.PrimaryAssetName));
+	}
 
 	Super::EndPlay(EndPlayReason);
 }

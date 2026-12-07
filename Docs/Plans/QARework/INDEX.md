@@ -13,7 +13,7 @@ Read the [task](../BornToEndure_QA_Astra_Optimized_Prompt.md), [architecture and
 | Phase and entry | Required predecessor | Output consumed downstream | Gate |
 |---|---|---|---|
 | [Q00 — Freeze coverage](Q00_Baseline.md) | Approved current baseline | Frozen inventory of matched tests, fixtures and obligations | Complete; R1 closed |
-| [Q01 — Qualify native world selection](Q01_NativeWorld.md) | Q00 | Named actor execution, readiness and lifecycle proof alongside existing routes | R2 |
+| [Q01 — Qualify native world selection](Q01_NativeWorld.md) | Q00 | Named actor execution, readiness and lifecycle proof alongside existing routes | 18/18 native CLI parity green in both RHIs; 26/26 wrappers/guards/regressions green; Stop logs recorded with UI confirm & Run 25 EnsureFailed disposition open; R2 pending |
 | [Q02 — Select and run profiles](Q02_Execution.md) | Q01 | Safe native groups, exact expected leaves, isolated launches and original evidence | R2 |
 | [Q03 — Interpret and compare evidence](Q03_Evidence.md) | Q02 | Validated run summaries, discovery, comparisons and immutable baselines | R2 |
 | [Q04 — Prove parity](Q04_Parity.md) | Q03 | Per-case equivalence, negative paths, manual controls and signed cutover scope | R3 |

@@ -110,13 +110,15 @@ sequenceDiagram
   - **`SetUIInputMode` pause commented out:** Passing `bInPauseGame = true` from `ULevelUpRewardWidget` or `UGameOverWidget` does not pause gameplay.
   - **Re-possess double-bind risk:** `ADefaultPlayerController::SetUpDelegates()` runs in both `OnPossess` and `BeginPlay`; if `PlayerHUDWidgetInstance` already exists, calling `InitializeWidget` again risks duplicate native (`AddUObject`) and dynamic (`AddDynamic`) delegate binds on HUD sub-widgets.
   - **`EndPlay` unbind mismatch:** `ADefaultPlayerController::EndPlay` calls `OnChangeExpDelegate.RemoveAll(PlayerHUDWidgetInstance)` and `OnLevelUpDelegate.RemoveAll(PlayerHUDWidgetInstance)` (actual subscriber is `UPlayerExpBarWidget`), gates `OnLevelUpDelegate.RemoveAll(this)` on `PlayerHUDWidgetInstance != nullptr`, and does not unbind `HealthComp->OnPlayerDeath`.
-  - **Unwired Pet Focus input:** `ADefaultPlayerController::SetFocusTarget` / `ClearFocusTarget` / `CaptureFocusTarget` have unit tests (`PetCommandDispatchTests.cpp`) but no player input action binding yet.
+  - **Gameplay Pet input isolation & Focus handlers (P08):** `ADefaultPlayerController` gates Pet commands via `CanProcessGameplayPetCommands()` (blocking during Pause, ItemStore, `UPlayerHUDWidget::IsPetDetailVisible()`, `IsLevelUpRewardOpen()`, Slate text-input focus, and ImGui keyboard capture), exposes `OnPetCommandFocusChanged`, and routes Enhanced Input and ImGui command actions through separated Focus (`HandlePetSetFocusInput`, `TryIssuePetFocusTarget`, `HandlePetClearFocusInput`), Attack (`HandlePetAttackInput`, `TryIssuePetAttackFromCurrentFocus`, `TryIssuePetCombinedFocusAttack`), Guard (`HandlePetTacticGuardInput`, `TryIssuePetGuardAtLocation`), tactic/skill/Recall/Reset handlers, and `GetPlayerHUDWidget()`. See [Pet AI and Commands](./PetAIAndCommands.md).
 
 ---
 
 ## 5. Delegates and Events
 
-This system declares **no custom project delegates**. It binds to engine and cross-system delegates (reconciled in [Delegate Index](../Reference/DelegateIndex.md)):
+This system participates in engine and cross-system delegates (reconciled in [Delegate Index](../Reference/DelegateIndex.md)):
+
+- **Focus notification (`ADefaultPlayerController::OnPetCommandFocusChanged`):** Canonical 9-field contract documented in [Pet AI and Commands](./PetAIAndCommands.md#5-delegates-and-events).
 
 - **Engine `GEngine->OnTravelFailure()` (`FOnTravelFailure`):** Bound in `UBornToEndureGameInstance::Init` (`AddUObject` → `HandleStarterPetTravelFailure`); unbound in `UBornToEndureGameInstance::Shutdown` (`RemoveAll(this)`). Clears `PendingStarterPetMap` on failed map travel.
 - **Engine `FStreamableDelegate`:** Bound via `CreateUObject(this, &AEnemySpawnDirector::OnEnemyAssetLoaded)` in `AEnemySpawnDirector::SetSpawnEnemies` (fire-and-forget handle; callback is currently a no-op).
