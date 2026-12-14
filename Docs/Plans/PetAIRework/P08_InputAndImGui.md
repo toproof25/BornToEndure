@@ -1,5 +1,11 @@
 # P08 — Game Input, Markers, Observation UI, and Integrated Controls
 
+> **2026-12-11 KST (QA Q05):** Native selection, stop, rerun and original results supersede dashboard execution controls. The approved P08 input, HUD, fixture/cleanup and manual debug obligations and historical results are preserved.
+
+> **Development handoff (2026-12-11 KST):** Use the real `Pet_01` starter to verify input and HUD behavior during StateTree development. Keep native `L_PetCommands` results and attended lobby PIE evidence distinct. The original P08 R1 review remains open. Q05's R2 cutover review covers the native execution replacement.
+
+> **P09 input coverage:** The T08c asset check reconciles the 16 exact keyboard mappings with the Player Blueprint CDO. The named Enhanced Input actor exercises the real PIE LocalPlayer, production Input Mapping Context, and controller key ingress. It passed in Normal RHI retry `20261212T095802360Z-ExplicitTests-f3ac7cf8` and Regression `20261212T100003164Z-Regression-aea7138f`. Its assertions distinguish selection and recipient failures from AI execution failures. Retain the prior attended viewport evidence and review P08 R1 alongside P09 R3.
+
 ## Required Context
 
 This is the entry point for P08. Apply project-root AGENTS.md and applicable routed instructions before planning or execution. This navigation header does not change approved gameplay, scope, tests, or approval authority.
@@ -8,7 +14,7 @@ This is the entry point for P08. Apply project-root AGENTS.md and applicable rou
 - [Architecture.md](Architecture.md): §§3, 6–9, 11–12 (input, data owners, integration and test isolation). Section numbers in the source below refer to that file.
 - [PetAIReworkPlanning.md](../../Guides/PetAIReworkPlanning.md): authoritative approved R/D policy and F extension contracts applicable to this phase.
 - [Validation.md](Validation.md): common verification procedure and path conventions.
-- [TestingAndDebugging.md](../../Reference/TestingAndDebugging.md#shared-gameqa-dashboard-architecture): current shared GameQA renderer, adapter, execution contracts and verification limits.
+- [TestingAndDebugging.md](../../Reference/TestingAndDebugging.md#named-native-pet-functional-tests-q01): current native execution contracts and verification limits.
 - [IntegrationAndTraceability.md](IntegrationAndTraceability.md): relevant R/D/F/H/M rows, phase tests and integration evidence; do not execute unrelated later-phase tests by default.
 
 ### Phase dependencies
@@ -27,6 +33,8 @@ Read the listed prior phase Output Contracts and relevant Progress Record / test
 | [P01_CommandPolicy.md](P01_CommandPolicy.md#output-contracts) | Policy results/sequence; consult only the relevant policy rules. |
 
 ## Output Contracts
+
+**Review schedule (2026-12-12 KST).** The approved P09 rollout schedules the outstanding P08 R1 review with P09 R3 after P09 development and evidence collection. The reviews retain separate outcomes. The dashboard and wrapper history below predates the native QA cutover.
 
 Delivered P08 output on `feat/pet-ai-system` (2026-12-07 KST; R1 review gate pending):
 - **Gameplay Enhanced Input & Controller Isolation:** 16 Digital `UInputAction` assets (`/Game/EnhacedInput/InputAction/IA_Pet*`), key mappings in `/Game/EnhacedInput/IMC_PlayerInputMappingContext`, CDO wiring on `/Game/Bluepinrts/BP_PlayerCharacter`, and `ETriggerEvent::Started` bindings in `APlayerCharacter::SetupPlayerInputComponent` forwarding to `ADefaultPlayerController`. `CanProcessGameplayPetCommands()` gates gameplay inputs against Pause, ItemStore, `PetDetailWidget`, `LevelUpRewardWidget`, Slate text-input focus, and ImGui keyboard capture. `SetFocus`, `ClearFocus`, and `Attack` remain independent, and failed `TryIssuePetCombinedFocusAttack` dispatches 0 orders without reusing stale Focus.

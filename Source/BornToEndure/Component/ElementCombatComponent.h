@@ -35,6 +35,7 @@ public:
 	 * @return 속성 저항력이 적용된 데미지. 비유한·0 이하 입력은 0이며, 빈·미지원 속성은 Normal입니다.
 	 */
 	float CalculateDamageWithElementResistance(float BaseDamage, const FGameplayTag& ElementTag) const;
+	float GetElementResistance(const FGameplayTag& ElementTag) const;
 
 private:
 

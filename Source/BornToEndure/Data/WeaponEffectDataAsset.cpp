@@ -4,7 +4,11 @@
  */
 #include "Data/WeaponEffectDataAsset.h"
 
+#include "Combat/CombatCascadeBudget.h"
+#include "Combat/WeaponEffectExecutor.h"
 #include "Data/CombatStatusEffectDataAsset.h"
+#include "NiagaraSystem.h"
+#include "Sound/SoundBase.h"
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
@@ -21,13 +25,38 @@ bool UWeaponEffectDataAsset::CanCreateHit() const
 	return false;
 }
 
+bool UWeaponEffectDataAsset::SupportsScope(EWeaponProcScope Scope) const
+{
+	return Scope <= EWeaponProcScope::PerWeaponCooldown;
+}
+
 void UWeaponEffectDataAsset::AppendRequiredAssetPaths(TArray<FSoftObjectPath>&) const
 {
 }
 
+void UWeaponEffectDataAsset::AppendOptionalAssetPaths(TArray<FSoftObjectPath>&) const {}
+void UWeaponEffectDataAsset::ValidateParameters(TArray<FString>&, bool) const {}
+float UWeaponEffectDataAsset::ModifyDamage(float) const { return 0.f; }
+bool UWeaponEffectDataAsset::PrepareOnHit(FWeaponEffectExecution&) const { return false; }
+void UWeaponEffectDataAsset::ExecuteOnHit(FWeaponEffectExecution&) const {}
+
 bool UWeaponDamageModifierEffectDataAsset::SupportsTrigger(EWeaponEffectTrigger Trigger) const
 {
 	return Trigger == EWeaponEffectTrigger::BeforeDamage;
+}
+
+void UWeaponDamageModifierEffectDataAsset::ValidateParameters(TArray<FString>& Errors, bool) const
+{
+	if (!FMath::IsFinite(DamageMultiplier) || DamageMultiplier <= 0.f)
+	{
+		Errors.Add(FString::Printf(TEXT("피해 배율은 유한한 양수여야 함: %s"), *GetPathName()));
+	}
+}
+
+float UWeaponDamageModifierEffectDataAsset::ModifyDamage(float Damage) const
+{
+	const double Scaled = static_cast<double>(Damage) * DamageMultiplier;
+	return FMath::IsFinite(Scaled) && Scaled > 0.0 && Scaled <= MAX_flt ? static_cast<float>(Scaled) : 0.f;
 }
 
 bool UStatusWeaponEffectDataAsset::SupportsTrigger(EWeaponEffectTrigger Trigger) const
@@ -40,6 +69,35 @@ void UStatusWeaponEffectDataAsset::AppendRequiredAssetPaths(TArray<FSoftObjectPa
 	OutPaths.Add(StatusDefinition.ToSoftObjectPath());
 }
 
+void UStatusWeaponEffectDataAsset::ValidateParameters(TArray<FString>& Errors, bool bAllowEditorLoad) const
+{
+	const UCombatStatusEffectDataAsset* Status = StatusDefinition.Get();
+#if WITH_EDITOR
+	if (bAllowEditorLoad && !IsValid(Status))
+	{
+		Status = StatusDefinition.LoadSynchronous();
+	}
+#endif
+	if (!IsValid(Status) || !Status->IsEffectSpecValid())
+	{
+		Errors.Add(FString::Printf(TEXT("상태이상 정의 누락 또는 설정 오류: %s"), *GetPathName()));
+	}
+}
+
+bool UStatusWeaponEffectDataAsset::PrepareOnHit(FWeaponEffectExecution& Execution) const
+{
+	const UCombatStatusEffectDataAsset* Status = StatusDefinition.Get();
+	return IsValid(Status) && Status->IsEffectSpecValid() && Execution.CanApplyStatus();
+}
+
+void UStatusWeaponEffectDataAsset::ExecuteOnHit(FWeaponEffectExecution& Execution) const
+{
+	if (const UCombatStatusEffectDataAsset* Status = StatusDefinition.Get(); IsValid(Status))
+	{
+		Execution.ApplyStatus(Status->EffectSpec);
+	}
+}
+
 bool UExplosionWeaponEffectDataAsset::SupportsTrigger(EWeaponEffectTrigger Trigger) const
 {
 	return Trigger == EWeaponEffectTrigger::OnDamageApplied;
@@ -50,7 +108,12 @@ bool UExplosionWeaponEffectDataAsset::CanCreateHit() const
 	return true;
 }
 
-void UExplosionWeaponEffectDataAsset::AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const
+bool UExplosionWeaponEffectDataAsset::SupportsScope(EWeaponProcScope Scope) const
+{
+	return Scope == EWeaponProcScope::PerAttack;
+}
+
+void UExplosionWeaponEffectDataAsset::AppendOptionalAssetPaths(TArray<FSoftObjectPath>& OutPaths) const
 {
 	if (!ExplosionNiagara.IsNull())
 	{
@@ -60,6 +123,25 @@ void UExplosionWeaponEffectDataAsset::AppendRequiredAssetPaths(TArray<FSoftObjec
 	{
 		OutPaths.Add(ExplosionSound.ToSoftObjectPath());
 	}
+}
+
+void UExplosionWeaponEffectDataAsset::ValidateParameters(TArray<FString>& Errors, bool) const
+{
+	if (!HasValidParameters())
+	{
+		Errors.Add(FString::Printf(TEXT("폭발 반경, 피해 배율 또는 넉백 속도 설정 오류: %s"), *GetPathName()));
+	}
+}
+
+bool UExplosionWeaponEffectDataAsset::PrepareOnHit(FWeaponEffectExecution& Execution) const
+{
+	return HasValidParameters() && Execution.CanCreateChild(DamageMultiplier);
+}
+
+void UExplosionWeaponEffectDataAsset::ExecuteOnHit(FWeaponEffectExecution& Execution) const
+{
+	Execution.HitRadialTargets(RadiusCm, DamageMultiplier, bRequireClearPath, KnockbackSpeedCmPerSecond,
+		ExplosionNiagara.Get(), ExplosionSound.Get());
 }
 
 bool UExplosionWeaponEffectDataAsset::HasValidParameters() const
@@ -79,12 +161,35 @@ bool UAreaWeaponEffectDataAsset::CanCreateHit() const
 	return true;
 }
 
-void UAreaWeaponEffectDataAsset::AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const
+bool UAreaWeaponEffectDataAsset::SupportsScope(EWeaponProcScope Scope) const
+{
+	return Scope == EWeaponProcScope::PerAttack;
+}
+
+void UAreaWeaponEffectDataAsset::AppendOptionalAssetPaths(TArray<FSoftObjectPath>& OutPaths) const
 {
 	if (!AreaNiagara.IsNull())
 	{
 		OutPaths.Add(AreaNiagara.ToSoftObjectPath());
 	}
+}
+
+void UAreaWeaponEffectDataAsset::ValidateParameters(TArray<FString>& Errors, bool) const
+{
+	if (!HasValidParameters())
+	{
+		Errors.Add(FString::Printf(TEXT("장판 반경, 피해, 틱 또는 슬롯 설정 오류: %s"), *GetPathName()));
+	}
+}
+
+bool UAreaWeaponEffectDataAsset::PrepareOnHit(FWeaponEffectExecution& Execution) const
+{
+	return Execution.PrepareArea(*this);
+}
+
+void UAreaWeaponEffectDataAsset::ExecuteOnHit(FWeaponEffectExecution& Execution) const
+{
+	Execution.ActivateArea(*this);
 }
 
 bool UAreaWeaponEffectDataAsset::HasValidParameters() const
@@ -97,17 +202,11 @@ bool UAreaWeaponEffectDataAsset::HasValidParameters() const
 	}
 
 	const double TickCount = static_cast<double>(DurationSeconds) / TickIntervalSeconds;
-	return TickCount >= 1.0 && TickCount <= MAX_int32 && FMath::IsNearlyEqual(TickCount, FMath::RoundToDouble(TickCount));
+	return TickCount >= 1.0 && TickCount <= 256.0 && FMath::IsNearlyEqual(TickCount, FMath::RoundToDouble(TickCount));
 }
 
 namespace
 {
-struct FEffectGraphVisit
-{
-	const UWeaponEffectDataAsset* Asset = nullptr;
-	bool bLeave = false;
-};
-
 bool IsTriggerInList(EWeaponEffectTrigger Trigger, bool bEventList)
 {
 	switch (Trigger)
@@ -127,53 +226,10 @@ bool IsTriggerInList(EWeaponEffectTrigger Trigger, bool bEventList)
 	}
 }
 
-void ValidateDefinition(const UWeaponEffectDataAsset& Asset, TArray<FString>& Errors, bool bAllowEditorLoad)
-{
-	if (!Asset.CanCreateHit() && !Asset.OnHitEffects.IsEmpty())
-	{
-		Errors.Add(FString::Printf(TEXT("말단 효과에 하위 적중 목록이 있음: %s"), *Asset.GetPathName()));
-	}
-
-	if (const UWeaponDamageModifierEffectDataAsset* Modifier = Cast<UWeaponDamageModifierEffectDataAsset>(&Asset))
-	{
-		if (!FMath::IsFinite(Modifier->DamageMultiplier) || Modifier->DamageMultiplier <= 0.f)
-		{
-			Errors.Add(FString::Printf(TEXT("피해 배율은 유한한 양수여야 함: %s"), *Asset.GetPathName()));
-		}
-	}
-	else if (const UExplosionWeaponEffectDataAsset* Explosion = Cast<UExplosionWeaponEffectDataAsset>(&Asset))
-	{
-		if (!Explosion->HasValidParameters())
-		{
-			Errors.Add(FString::Printf(TEXT("폭발 반경, 피해 배율 또는 넉백 속도 설정 오류: %s"), *Asset.GetPathName()));
-		}
-	}
-	else if (const UAreaWeaponEffectDataAsset* Area = Cast<UAreaWeaponEffectDataAsset>(&Asset))
-	{
-		if (!Area->HasValidParameters())
-		{
-			Errors.Add(FString::Printf(TEXT("장판 반경, 피해, 틱 또는 슬롯 설정 오류: %s"), *Asset.GetPathName()));
-		}
-	}
-	else if (const UStatusWeaponEffectDataAsset* StatusEffect = Cast<UStatusWeaponEffectDataAsset>(&Asset))
-	{
-		const UCombatStatusEffectDataAsset* Status = StatusEffect->StatusDefinition.Get();
-#if WITH_EDITOR
-		if (bAllowEditorLoad && !IsValid(Status))
-		{
-			Status = StatusEffect->StatusDefinition.LoadSynchronous();
-		}
-#endif
-		if (!IsValid(Status) || !Status->IsEffectSpecValid())
-		{
-			Errors.Add(FString::Printf(TEXT("상태이상 정의 누락 또는 설정 오류: %s"), *Asset.GetPathName()));
-		}
-	}
-}
-
 void ValidateList(
 	const UObject& Owner, TConstArrayView<FWeaponEffectBinding> Bindings, bool bEventList,
-	TArray<FString>& Errors, bool bAllowEditorLoad, TSet<FName>& SeenBindingIds, TArray<FEffectGraphVisit>& Stack,
+	TArray<FString>& Errors, bool bAllowEditorLoad, bool bHasCooldownOwner, TSet<FName>& SeenBindingIds,
+	TArray<const UWeaponEffectDataAsset*>& Children,
 	TMap<FSoftObjectPath, TStrongObjectPtr<UWeaponEffectDataAsset>>& LoadedDefinitions)
 {
 	for (const FWeaponEffectBinding& Binding : Bindings)
@@ -219,71 +275,84 @@ void ValidateList(
 		{
 			Errors.Add(FString::Printf(TEXT("효과 정의가 트리거를 지원하지 않음: %s"), *Label));
 		}
-		if (Definition->IsA<UExplosionWeaponEffectDataAsset>() && Binding.ProcScope != EWeaponProcScope::PerAttack)
+		if (!Definition->SupportsScope(Binding.ProcScope))
 		{
-			Errors.Add(FString::Printf(TEXT("폭발 바인딩은 PerAttack이어야 함: %s"), *Label));
+			Errors.Add(FString::Printf(TEXT("효과 정의가 발동 범위를 지원하지 않음: %s"), *Label));
 		}
-		if (Definition->IsA<UAreaWeaponEffectDataAsset>() && Binding.ProcScope != EWeaponProcScope::PerAttack)
+		if (!bHasCooldownOwner && Binding.ProcScope == EWeaponProcScope::PerWeaponCooldown)
 		{
-			Errors.Add(FString::Printf(TEXT("장판 바인딩은 PerAttack이어야 함: %s"), *Label));
+			Errors.Add(FString::Printf(TEXT("장착 쿨다운 소유자가 없는 바인딩: %s"), *Label));
 		}
-		Stack.Add({ Definition.Get(), false });
+		Children.Add(Definition.Get());
 	}
 }
 
 bool ValidateEffectGraph(const UObject& Owner, TConstArrayView<FWeaponEffectBinding> OnHitEffects,
-	TConstArrayView<FWeaponEffectBinding> EventEffects, TArray<FString>& Errors, bool bAllowEditorLoad)
+	TConstArrayView<FWeaponEffectBinding> EventEffects, TArray<FString>& Errors, bool bAllowEditorLoad, bool bHasCooldownOwner)
 {
 	const int32 InitialErrors = Errors.Num();
 	TSet<const UWeaponEffectDataAsset*> Visiting;
-	TSet<const UWeaponEffectDataAsset*> Visited;
-	TArray<FEffectGraphVisit> Stack;
+	TMap<const UWeaponEffectDataAsset*, int32> DeepestVisit;
 	TMap<FSoftObjectPath, TStrongObjectPtr<UWeaponEffectDataAsset>> LoadedDefinitions;
+	const auto Visit = [&](auto&& Self, const UWeaponEffectDataAsset& Asset, int32 ParentDepth) -> void
+	{
+		if (Visiting.Contains(&Asset))
+		{
+			Errors.Add(FString::Printf(TEXT("효과 정의 순환 참조: %s"), *Asset.GetPathName()));
+			return;
+		}
+		const bool bCreatesHit = Asset.CanCreateHit();
+		const int32 Depth = ParentDepth + (bCreatesHit ? 1 : 0);
+		if (Depth > FCombatCascadeLimits::SupportedDepth)
+		{
+			Errors.Add(FString::Printf(TEXT("효과 정의 파생 깊이 초과: %s"), *Asset.GetPathName()));
+			return;
+		}
+		if (const int32* PreviousDepth = DeepestVisit.Find(&Asset); PreviousDepth && *PreviousDepth >= Depth)
+		{
+			return;
+		}
+		DeepestVisit.Add(&Asset, Depth);
+		Asset.ValidateParameters(Errors, bAllowEditorLoad);
+		if (!bCreatesHit && !Asset.OnHitEffects.IsEmpty())
+		{
+			Errors.Add(FString::Printf(TEXT("말단 효과에 하위 적중 목록이 있음: %s"), *Asset.GetPathName()));
+		}
+		Visiting.Add(&Asset);
+		TSet<FName> BindingIds;
+		TArray<const UWeaponEffectDataAsset*> Children;
+		ValidateList(Asset, Asset.OnHitEffects, false, Errors, bAllowEditorLoad, bHasCooldownOwner, BindingIds, Children, LoadedDefinitions);
+		for (const UWeaponEffectDataAsset* Child : Children)
+		{
+			// 잘못 연결된 말단도 경로 한도 안에서 순환 진단
+			Self(Self, *Child, Depth + (bCreatesHit ? 0 : 1));
+		}
+		Visiting.Remove(&Asset);
+	};
+
 	if (const UWeaponEffectDataAsset* RootEffect = Cast<UWeaponEffectDataAsset>(&Owner))
 	{
-		Visiting.Add(RootEffect);
-		Stack.Add({ RootEffect, true });
-		ValidateDefinition(*RootEffect, Errors, bAllowEditorLoad);
+		Visit(Visit, *RootEffect, 0);
 	}
-
-	TSet<FName> RootBindingIds;
-	ValidateList(Owner, OnHitEffects, false, Errors, bAllowEditorLoad, RootBindingIds, Stack, LoadedDefinitions);
-	ValidateList(Owner, EventEffects, true, Errors, bAllowEditorLoad, RootBindingIds, Stack, LoadedDefinitions);
-
-	// 현재 경로의 재방문과 이미 검증한 공유 참조 구분
-	while (!Stack.IsEmpty())
+	else
 	{
-		const FEffectGraphVisit Visit = Stack.Pop(EAllowShrinking::No);
-		if (Visit.bLeave)
+		TSet<FName> RootBindingIds;
+		TArray<const UWeaponEffectDataAsset*> Children;
+		ValidateList(Owner, OnHitEffects, false, Errors, bAllowEditorLoad, bHasCooldownOwner, RootBindingIds, Children, LoadedDefinitions);
+		ValidateList(Owner, EventEffects, true, Errors, bAllowEditorLoad, bHasCooldownOwner, RootBindingIds, Children, LoadedDefinitions);
+		for (const UWeaponEffectDataAsset* Child : Children)
 		{
-			Visiting.Remove(Visit.Asset);
-			Visited.Add(Visit.Asset);
-			continue;
+			Visit(Visit, *Child, 0);
 		}
-		if (Visiting.Contains(Visit.Asset))
-		{
-			Errors.Add(FString::Printf(TEXT("효과 정의 순환 참조: %s"), *Visit.Asset->GetPathName()));
-			continue;
-		}
-		if (Visited.Contains(Visit.Asset))
-		{
-			continue;
-		}
-
-		Visiting.Add(Visit.Asset);
-		Stack.Add({ Visit.Asset, true });
-		ValidateDefinition(*Visit.Asset, Errors, bAllowEditorLoad);
-		TSet<FName> NestedBindingIds;
-		ValidateList(*Visit.Asset, Visit.Asset->OnHitEffects, false, Errors, bAllowEditorLoad, NestedBindingIds, Stack, LoadedDefinitions);
 	}
 	return Errors.Num() == InitialErrors;
 }
 }
 
 bool UWeaponEffectDataAsset::ValidateLoadedBindings(const UObject& Owner, TConstArrayView<FWeaponEffectBinding> OnHitEffects,
-	TConstArrayView<FWeaponEffectBinding> EventEffects, TArray<FString>& OutErrors)
+	TConstArrayView<FWeaponEffectBinding> EventEffects, TArray<FString>& OutErrors, bool bHasCooldownOwner)
 {
-	return ValidateEffectGraph(Owner, OnHitEffects, EventEffects, OutErrors, false);
+	return ValidateEffectGraph(Owner, OnHitEffects, EventEffects, OutErrors, false, bHasCooldownOwner);
 }
 
 #if WITH_EDITOR
@@ -296,10 +365,10 @@ EDataValidationResult UWeaponEffectDataAsset::IsDataValid(FDataValidationContext
 
 EDataValidationResult UWeaponEffectDataAsset::ValidateBindings(const UObject& Owner,
 	TConstArrayView<FWeaponEffectBinding> OnHitEffects, TConstArrayView<FWeaponEffectBinding> EventEffects,
-	FDataValidationContext& Context)
+	FDataValidationContext& Context, bool bHasCooldownOwner)
 {
 	TArray<FString> Errors;
-	const bool bValid = ValidateEffectGraph(Owner, OnHitEffects, EventEffects, Errors, true);
+	const bool bValid = ValidateEffectGraph(Owner, OnHitEffects, EventEffects, Errors, true, bHasCooldownOwner);
 	for (const FString& Error : Errors)
 	{
 		Context.AddError(FText::FromString(Error));

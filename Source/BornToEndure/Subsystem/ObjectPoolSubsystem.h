@@ -88,6 +88,7 @@ private:
 	UPROPERTY(Transient)
 	TSet<TSubclassOf<AActor>> RetiringPoolClasses;
 	void CleanupReleasedPool(TSubclassOf<AActor> ActorClass);
+	static bool IsAvailableForReuse(const AActor* Actor);
 
 	// World가 절대 nullptr이 아님을 보장 (이렇게 해야 안전하다고 함..?)
 	UWorld* GetWorldChecked();

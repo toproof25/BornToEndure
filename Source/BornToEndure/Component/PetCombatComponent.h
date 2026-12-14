@@ -180,6 +180,7 @@ public:
 	const UPetActiveSkillDataAsset* GetEffectiveActiveSkill() const { return EffectiveActiveSkill.Get(); }
 	uint32 GetEffectiveActiveSkillLoadGeneration() const { return ActiveSkillLoadGeneration; }
 	bool IsActiveSkillLoading() const { return ActiveSkillLoadRequest.IsValid(); }
+	/** 후보 준비가 실패했고 사용할 수 있는 스킬이 없음을 나타냅니다. */
 	bool IsActiveSkillLoadFailed() const { return bActiveSkillLoadFailed; }
 	bool IsCastingActiveSkill() const { return ActiveSkillCast.IsSet(); }
 	uint32 GetActiveSkillCastGeneration() const { return ActiveSkillCastGeneration; }
@@ -189,7 +190,7 @@ public:
 
 	/** 시전 정리 직후 1회 발행되는 세대별 시전 종료 알림입니다. */
 	FOnActiveSkillCastEnded OnActiveSkillCastEnded;
-	/** 유효 액티브 스킬 교체 또는 로드 실패 시 발행되는 알림입니다. */
+	/** 유효 스킬 교체·해제 또는 스킬 준비 불가 확정 시 발행합니다. 유지된 스킬에는 발행하지 않습니다. */
 	FOnEffectiveActiveSkillChanged OnEffectiveActiveSkillChanged;
 
 	void StartAttack();

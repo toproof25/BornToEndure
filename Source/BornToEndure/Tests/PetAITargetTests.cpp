@@ -760,6 +760,9 @@ bool FPetP07TargetLossAndStalePathTest::RunTest(const FString& Parameters)
 
 	TestEqual(TEXT("OnEnemyDeathConfirmed 보상 무관 1회 방송"), DeathConfirmedEvents, 1);
 	TestTrue(TEXT("WasGenerationKilled 확정 처치 세대 기록"), EnemyKill->WasGenerationKilled(KillRef.ActivationGeneration));
+	TestTrue(TEXT("공통 수신자 사망 조회는 보상과 무관"), EnemyKill->WasCombatGenerationKilled(KillRef.ActivationGeneration));
+	TestFalse(TEXT("반환된 현재 세대에는 과거 처치가 귀속되지 않음"),
+		EnemyKill->WasCombatGenerationKilled(EnemyKill->GetCombatGeneration()));
 	const bool bKillCompleted = RecordedResults.ContainsByPredicate([KillSeq](const FPetCommandResult& R)
 	{
 		return R.OrderSequence == KillSeq && R.Outcome == EPetCommandOutcome::Completed;

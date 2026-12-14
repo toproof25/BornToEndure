@@ -45,6 +45,7 @@ using System.Threading;
 
 public static class MockUnrealEditorCmd {
     public static int Main(string[] args) {
+        Console.WriteLine("Child SDK probe output");
         string joined = string.Join(" ", args);
         string absLog = ExtractArgValue(args, "-ABSLOG=");
         string exportPath = ExtractArgValue(args, "-ReportExportPath=");
@@ -75,7 +76,7 @@ public static class MockUnrealEditorCmd {
             }
             lines.Add("LogAutomationCommandLine: Display: ...Automation Test Queue Empty 0 tests performed.");
             WriteLines(absLog, lines.ToArray());
-            return 0;
+            return scenario == "DISCOVERY_NONZERO" ? 7 : 0;
         }
 
         if (scenario == "TIMEOUT_WITH_CHILD") {
@@ -307,7 +308,7 @@ function Invoke-RunTestsCase {
         try { $lastJson = $lines[-1] | ConvertFrom-Json } catch {}
     }
 
-    $ok = ($ExpectedExitCodes -contains $ec)
+    $ok = ($ExpectedExitCodes -contains $ec -and $lines.Count -eq 1)
     if ($null -eq $lastJson -or [string]$lastJson.status -ne $ExpectedStatus) {
         $ok = $false
     }
@@ -330,6 +331,13 @@ function Invoke-RunTestsCase {
 # 1. Spaced project + spaced report root PASS
 $r1 = Invoke-RunTestsCase -Name 'SpacedPaths_Pass' -ArgList @('-Profile', 'Quick', '-RunId', 'Case1-SpacedPass', '-ProjectPath', ('"' + $spacedUproject + '"'), '-RunsRoot', ('"' + $spacedRunsRoot + '"')) -MockScenario 'PASS' -ExpectedExitCodes @(0) -ExpectedStatus 'passed'
 
+if ($r1.buildStatus -ne 'notRun' -or $r1.freshness -ne 'timestampCheck' -or
+    $r1.counts.completed -ne 6 -or $r1.counts.executed -ne 6 -or $r1.counts.failed -ne 0 -or
+    $r1.missing -ne 0 -or $r1.extra -ne 0 -or $r1.assertionsOutcome -ne 'Passed' -or
+    $r1.cleanupOutcome -ne 'NotApplicable') {
+    [void]$failures.Add('Unexpected compact pass envelope')
+}
+
 # 2. Concurrent directory collision
 $null = Invoke-RunTestsCase -Name 'DirectoryCollision' -ArgList @('-Profile', 'Quick', '-RunId', 'Case1-SpacedPass', '-ProjectPath', ('"' + $spacedUproject + '"'), '-RunsRoot', ('"' + $spacedRunsRoot + '"')) -MockScenario 'PASS' -ExpectedExitCodes @(2) -ExpectedStatus 'blocked'
 
@@ -349,7 +357,7 @@ $null = Invoke-RunTestsCase -Name 'DiscoveryZeroBlocked' -ArgList @('-Profile', 
 $r7 = Invoke-RunTestsCase -Name 'IntentionalFail_CleanQuit' -ArgList @('-Profile', 'Quick', '-ProjectPath', ('"' + $spacedUproject + '"'), '-RunsRoot', ('"' + $spacedRunsRoot + '"')) -MockScenario 'INTENTIONAL_FAIL' -ExpectedExitCodes @(1) -ExpectedStatus 'failed'
 if ($null -ne $r7 -and (Test-Path -LiteralPath $r7.summaryPath)) {
     $sum7 = Get-Content -LiteralPath $r7.summaryPath -Raw | ConvertFrom-Json
-    if (-not $sum7.terminalSignals.testCompleteFound -or -not $sum7.terminalSignals.quitClean -or $sum7.counts.failed -ne 1) {
+    if ($r7.counts.failed -ne 1 -or $r7.failureIds.Count -ne 1 -or -not $sum7.terminalSignals.testCompleteFound -or -not $sum7.terminalSignals.quitClean -or $sum7.counts.failed -ne 1) {
         [void]$failures.Add('IntentionalFail_CleanQuit missing testCompleteFound/quitClean/failed=1')
     }
 }
@@ -414,6 +422,81 @@ $abortOk = (Test-Path -LiteralPath $abortLog) -and ($null -ne $abortSum) -and ($
 if (-not $abortOk) {
     [void]$failures.Add('Abort_PreservesLog failed: Execution.log or aborted Summary.json missing after Stop()')
 }
+
+# The unchanged module and receipt can predate a changed implementation file.
+$quickArgs = @('-Profile','Quick','-ProjectPath',('"' + $spacedUproject + '"'),'-RunsRoot',('"' + $spacedRunsRoot + '"'))
+$badDiscovery = Invoke-RunTestsCase -Name 'DiscoveryNonzeroBlocked' -ArgList $quickArgs -MockScenario 'DISCOVERY_NONZERO' -ExpectedExitCodes @(2) -ExpectedStatus 'blocked'
+if ($badDiscovery.reason -notlike '*Discovery*exit=7*' -or (Test-Path -LiteralPath (Join-Path $spacedRunsRoot "$($badDiscovery.runId)\Execution.log"))) {
+    [void]$failures.Add('Invalid discovery exit must stop execution')
+}
+# Reuse the six-leaf mock in two isolated children to verify aggregate accounting.
+$pairManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$second = $pairManifest.profiles.Quick.children[0].PSObject.Copy()
+$second.childId = 'SecondQuick'
+$pairManifest.profiles.Quick.children += $second
+$pairPath = Join-Path $selfTestRoot 'QuickPair.json'
+[IO.File]::WriteAllText($pairPath, ($pairManifest | ConvertTo-Json -Depth 32), $utf8NoBom)
+$pair = Invoke-RunTestsCase -Name 'AggregateEnvelope' -ArgList ($quickArgs + @('-ManifestPath',('"' + $pairPath + '"'))) -ExpectedStatus 'passed'
+if ($null -ne $pair -and ($pair.counts.completed -ne 12 -or $pair.counts.expected -ne 12 -or
+    $pair.missing -ne 0 -or $pair.assertionsOutcome -ne 'Passed' -or $pair.cleanupOutcome -ne 'NotApplicable')) {
+    [void]$failures.Add('Incorrect aggregate counts or outcomes')
+}
+$finalizePair = @('-Mode','Finalize','-RunId',$pair.runId,'-ProjectPath',('"' + $spacedUproject + '"'),'-RunsRoot',('"' + $spacedRunsRoot + '"'))
+$null = Invoke-RunTestsCase -Name 'FinalizeRepeatedIds' -ArgList $finalizePair
+$pairMeta = Get-Content -LiteralPath $pair.metadataPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$originalIds = @($pairMeta.manifest.expectedIds)
+foreach ($case in 'ChangedMultiplicity','Interrupted') {
+    $pairMeta.lifecycleState = 'Aborted'
+    if ($case -eq 'ChangedMultiplicity') {
+        # Preserve both total count and unique IDs while moving one occurrence.
+        $pairMeta.manifest.expectedIds[0] = $originalIds[1]
+    } else {
+        $pairMeta.manifest.expectedIds = $originalIds
+        $pairMeta.childRunIds = @($pairMeta.childRunIds[0])
+    }
+    [IO.File]::WriteAllText($pair.metadataPath, ($pairMeta | ConvertTo-Json -Depth 32), $utf8NoBom)
+    $partial = Invoke-RunTestsCase -Name "Finalize_$case" -ArgList $finalizePair -ExpectedExitCodes @(1) -ExpectedStatus 'incomplete'
+    $partialSummary = Get-Content -LiteralPath $partial.summaryPath -Raw | ConvertFrom-Json
+    if ($partial.reason -notlike '*scope mismatch*' -or $partialSummary.counts.expected -ne 12 -or $partialSummary.reportValid) {
+        [void]$failures.Add("Lost original scope in $case")
+    }
+}
+$receipt = Join-Path $spacedProjectRoot 'Binaries\Win64\BornToEndureEditor.target'
+$now = [datetime]::UtcNow
+[IO.File]::SetLastWriteTimeUtc($receipt, $now.AddDays(-2))
+[IO.File]::SetLastWriteTimeUtc($dummySrc, $now.AddDays(-1))
+[IO.File]::SetLastWriteTimeUtc($spacedUproject, $now.AddDays(-1))
+foreach ($module in 'BornToEndure','BornToEndurePetAITests') {
+    $dir = Join-Path $spacedProjectRoot "Source\$module"
+    [void][IO.Directory]::CreateDirectory($dir)
+    $cpp = Join-Path $dir 'Increment.cpp'
+    [IO.File]::WriteAllText($cpp, '// changed', $utf8NoBom)
+    [IO.File]::SetLastWriteTimeUtc($cpp, $now.AddMinutes(-1))
+    $owner, $other = if ($module -eq 'BornToEndure') { $dll1,$dll2 } else { $dll2,$dll1 }
+    [IO.File]::SetLastWriteTimeUtc($owner, $now)
+    [IO.File]::SetLastWriteTimeUtc($other, $now.AddHours(-1))
+    $null = Invoke-RunTestsCase -Name "Increment_$module" -ArgList $quickArgs -ExpectedStatus 'passed'
+    [IO.File]::SetLastWriteTimeUtc($owner, $now.AddHours(-1))
+    [IO.File]::SetLastWriteTimeUtc($other, $now)
+    $stale = Invoke-RunTestsCase -Name "Stale_$module" -ArgList $quickArgs -ExpectedExitCodes @(2) -ExpectedStatus 'blocked'
+    if ($stale.freshness -ne 'blocked' -or $stale.reason -notlike '*Increment.cpp*') { throw 'Wrong stale module verdict' }
+    [IO.File]::SetLastWriteTimeUtc($cpp, $now.AddDays(-1))
+}
+$header = Join-Path $dir 'Shared.h'
+[IO.File]::WriteAllText($header, '// shared', $utf8NoBom)
+$null = Invoke-RunTestsCase -Name 'SharedHeader_RequiresBuild' -ArgList $quickArgs -ExpectedExitCodes @(2) -ExpectedStatus 'blocked'
+$batchDir = Join-Path $mockBuildDir 'BatchFiles'
+[void][IO.Directory]::CreateDirectory($batchDir)
+$batch = Join-Path $batchDir 'Build.bat'
+[IO.File]::WriteAllText($batch, '@exit /b 1', $utf8NoBom)
+$failedBuild = Invoke-RunTestsCase -Name 'BuildFailure_Blocked' -ArgList ($quickArgs + '-Build') -ExpectedExitCodes @(2) -ExpectedStatus 'blocked'
+[IO.File]::WriteAllText($batch, '@exit /b 0', $utf8NoBom)
+$built = Invoke-RunTestsCase -Name 'BuildSuccess_UnchangedModule' -ArgList ($quickArgs + '-Build') -ExpectedStatus 'passed'
+if ($failedBuild.buildStatus -ne 'failed' -or $built.buildStatus -ne 'succeeded' -or $built.freshness -ne 'UBT') { throw 'Wrong build verdict' }
+[IO.File]::SetLastWriteTimeUtc($header, $now.AddDays(-1))
+[IO.File]::WriteAllText($dll2, '', $utf8NoBom)
+$null = Invoke-RunTestsCase -Name 'EmptyDll_AfterBuild' -ArgList ($quickArgs + '-Build') -ExpectedExitCodes @(2) -ExpectedStatus 'blocked'
+[IO.File]::WriteAllText($dll2, 'MZ-MOCK', $utf8NoBom)
 
 # 12. Source/build mismatch detection
 [System.IO.File]::SetLastWriteTimeUtc($dummySrc, [datetime]::UtcNow.AddMinutes(5))
@@ -573,31 +656,40 @@ function New-MockRunFixture {
 $r13 = Invoke-RunTestsCase -Name 'Q03_NonzeroExit_Incomplete' -ArgList @('-Profile', 'Quick', '-ProjectPath', ('"' + $spacedUproject + '"'), '-RunsRoot', ('"' + $q03RunsRoot + '"')) -MockScenario 'NONZERO_EXIT_CLEAN_TESTS' -ExpectedExitCodes @(1) -ExpectedStatus 'incomplete'
 
 # 14. Import mode with Feature preset group (BTEFeatureCombat) - Q02 R2 fix verification
+$combatIds = @(
+    'BornToEndure.Pet.P03.DamageLifecycle','BornToEndure.Pet.P03.ProjectilePool','BornToEndure.Pet.P07.HitResult',
+    'BornToEndure.Pet.P07.WeaponAreaDamage','BornToEndure.Pet.P07.WeaponAttackLease','BornToEndure.Pet.P07.WeaponEffectDispatch',
+    'BornToEndure.Combat.Receiver','BornToEndure.Combat.Periodic','BornToEndure.Combat.DerivedLimits','BornToEndure.Combat.Extension'
+)
 $combatLog = @(
-    'LogAutomationController: Received FindWorkersResponseMessage from 11111111111111111111111111111111',
-    'LogAutomationController: 9415 tests available on 11111111111111111111111111111111',
-    'LogAutomationController: Display: Test Started. Name={DamageLifecycle} Path={BornToEndure.Pet.P03.DamageLifecycle}',
-    'LogAutomationController: Display: Test Completed. Result={Success} Name={DamageLifecycle} Path={BornToEndure.Pet.P03.DamageLifecycle}',
-    'LogAutomationController: Display: Test Started. Name={ProjectilePool} Path={BornToEndure.Pet.P03.ProjectilePool}',
-    'LogAutomationController: Display: Test Completed. Result={Success} Name={ProjectilePool} Path={BornToEndure.Pet.P03.ProjectilePool}',
-    'LogAutomationController: Display: Test Started. Name={HitResult} Path={BornToEndure.Pet.P07.HitResult}',
-    'LogAutomationController: Display: Test Completed. Result={Success} Name={HitResult} Path={BornToEndure.Pet.P07.HitResult}',
-    'LogAutomationController: Display: Successfully wrote json results file!',
+    'LogAutomationController: Received FindWorkersResponseMessage from 11111111111111111111111111111111'
+    'LogAutomationController: 9415 tests available on 11111111111111111111111111111111'
+    foreach ($id in $combatIds) {
+        $shortName = $id.Split('.')[-1]
+        "LogAutomationController: Display: Test Started. Name={$shortName} Path={$id}"
+        "LogAutomationController: Display: Test Completed. Result={Success} Name={$shortName} Path={$id}"
+    }
+    'LogAutomationController: Display: Successfully wrote json results file!'
     'LogAutomationController: Sending StopTestSession'
 ) -join "`n"
-$combatRep = '{"succeeded":3,"succeededWithWarnings":0,"failed":0,"notRun":0,"inProcess":0,"tests":[{"fullTestPath":"BornToEndure.Pet.P03.DamageLifecycle","state":"Success","warnings":0,"errors":0,"entries":[]},{"fullTestPath":"BornToEndure.Pet.P03.ProjectilePool","state":"Success","warnings":0,"errors":0,"entries":[]},{"fullTestPath":"BornToEndure.Pet.P07.HitResult","state":"Success","warnings":0,"errors":0,"entries":[]}]}'
+$combatRep = @{
+    succeeded = $combatIds.Count; succeededWithWarnings = 0; failed = 0; notRun = 0; inProcess = 0
+    tests = @(foreach ($id in $combatIds) {
+        @{ fullTestPath = $id; state = 'Success'; warnings = 0; errors = 0; entries = @() }
+    })
+} | ConvertTo-Json -Depth 5 -Compress
 $combatLogPath = Join-Path $q03FixturesRoot 'CombatImport.log'
 $combatRepPath = Join-Path $q03FixturesRoot 'CombatImport_index.json'
 [System.IO.File]::WriteAllText($combatLogPath, $combatLog, $utf8NoBom)
 [System.IO.File]::WriteAllText($combatRepPath, $combatRep, $utf8NoBom)
 $r14 = Invoke-PsJsonScript -ScriptPath $runTestsPath -ArgList @('-Mode', 'Import', '-Group', 'BTEFeatureCombat', '-ImportReportPath', ('"' + $combatRepPath + '"'), '-ImportLogPath', ('"' + $combatLogPath + '"'), '-ProjectPath', ('"' + $spacedUproject + '"'), '-RunsRoot', ('"' + $q03RunsRoot + '"'))
 $m14 = if ($null -ne $r14.Json -and (Test-Path -LiteralPath $r14.Json.metadataPath)) { Get-Content -LiteralPath $r14.Json.metadataPath -Raw | ConvertFrom-Json } else { $null }
-$ok14 = ($r14.ExitCode -eq 0) -and ($null -ne $r14.Json) -and ($r14.Json.status -eq 'passed') -and ($null -ne $m14) -and ($m14.manifest.featurePreset -eq 'Combat') -and (@($m14.manifest.expectedIds).Count -eq 3) -and ($m14.environment.rhi -eq 'NullRHI')
+$ok14 = ($r14.ExitCode -eq 0) -and ($null -ne $r14.Json) -and ($r14.Json.status -eq 'passed') -and ($null -ne $m14) -and ($m14.manifest.featurePreset -eq 'Combat') -and (@(Compare-Object $combatIds $m14.manifest.expectedIds).Count -eq 0) -and ($m14.environment.rhi -eq 'NullRHI')
 Add-Q03CheckResult -Name 'Q03_Import_FeaturePresetCombat' -Passed $ok14 -Status $(if ($null -ne $r14.Json) { $r14.Json.status } else { 'NO_JSON' }) -Expected 'passed' -Reason 'Verify Import resolves profiles.Feature.presets.Combat and NullRHI'
 
 $r14b = Invoke-PsJsonScript -ScriptPath $runTestsPath -ArgList @('-Mode', 'Import', '-Profile', 'Feature', '-FeaturePreset', 'Combat', '-ImportReportPath', ('"' + $combatRepPath + '"'), '-ImportLogPath', ('"' + $combatLogPath + '"'), '-ProjectPath', ('"' + $spacedUproject + '"'), '-RunsRoot', ('"' + $q03RunsRoot + '"'))
 $m14b = if ($null -ne $r14b.Json -and (Test-Path -LiteralPath $r14b.Json.metadataPath)) { Get-Content -LiteralPath $r14b.Json.metadataPath -Raw | ConvertFrom-Json } else { $null }
-$ok14b = ($r14b.ExitCode -eq 0) -and ($null -ne $r14b.Json) -and ($r14b.Json.status -eq 'passed') -and ($null -ne $m14b) -and ($m14b.manifest.featurePreset -eq 'Combat') -and (@($m14b.manifest.expectedIds).Count -eq 3)
+$ok14b = ($r14b.ExitCode -eq 0) -and ($null -ne $r14b.Json) -and ($r14b.Json.status -eq 'passed') -and ($null -ne $m14b) -and ($m14b.manifest.featurePreset -eq 'Combat') -and (@(Compare-Object $combatIds $m14b.manifest.expectedIds).Count -eq 0)
 Add-Q03CheckResult -Name 'Q03_Import_ProfileFeaturePresetCombat' -Passed $ok14b -Status $(if ($null -ne $r14b.Json) { $r14b.Json.status } else { 'NO_JSON' }) -Expected 'passed' -Reason 'Verify Import with -Profile Feature -FeaturePreset Combat resolves preset expectedIds'
 
 # 15. Import mode without -ReportExportPath (default Editor session limited UI-only evidence)
@@ -633,8 +725,28 @@ $cleanFailJson = '{"succeeded":1,"succeededWithWarnings":0,"failed":0,"notRun":0
 $d17 = New-MockRunFixture -RunId 'Q03-CleanFail' -ProfileName 'Functional' -GroupName 'BTEFunctional' -RhiName 'NormalRHI' -ExpectedIds @('Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T03b') -World 'single PIE' -Map '/Game/Maps/PetTest' -NetMode 'Standalone' -LogText $cleanFailLog -IndexJsonText $cleanFailJson
 $r17 = Invoke-PsJsonScript -ScriptPath $runTestsPath -ArgList @('-Mode', 'Finalize', '-RunDir', ('"' + $d17 + '"'), '-ProjectPath', ('"' + $spacedUproject + '"'), '-RunsRoot', ('"' + $q03RunsRoot + '"'))
 $s17 = Get-Content -LiteralPath (Join-Path $d17 'Summary.json') -Raw | ConvertFrom-Json
-$ok17 = ($r17.ExitCode -eq 1) -and ($s17.status -eq 'failed') -and ($s17.cleanupOutcome -eq 'Failed') -and ($s17.counts.failed -eq 1)
+$ok17 = ($r17.ExitCode -eq 1) -and ($s17.status -eq 'failed') -and ($s17.cleanupOutcome -eq 'Failed') -and ($s17.counts.failed -eq 1) -and ($s17.assertionsOutcome -eq 'Passed')
 Add-Q03CheckResult -Name 'Q03_CleanupFailure_Failed' -Passed $ok17 -Status $s17.status -Expected 'failed' -Reason 'Cleanup=Failed must fail acceptance'
+
+foreach ($assertion in 'Failed','Unknown') {
+    $name = "Q03-CleanupFailed-Assertions$assertion"
+    $logText = $cleanFailLog.Replace('Assertions=Passed', "Assertions=$assertion")
+    $dir = New-MockRunFixture -RunId $name -ProfileName 'Functional' -GroupName 'BTEFunctional' -RhiName 'NormalRHI' -ExpectedIds @('Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T03b') -LogText $logText -IndexJsonText $cleanFailJson
+    $check = Invoke-PsJsonScript -ScriptPath $runTestsPath -ArgList @('-Mode','Finalize','-RunDir',('"' + $dir + '"'),'-ProjectPath',('"' + $spacedUproject + '"'),'-RunsRoot',('"' + $q03RunsRoot + '"'))
+    $summary = Get-Content -LiteralPath $check.Json.summaryPath -Raw | ConvertFrom-Json
+    $expectedAssertion = if ($assertion -eq 'Failed') { 'Failed' } else { 'Incomplete' }
+    $ok = $check.ExitCode -eq 1 -and $summary.status -eq 'failed' -and $summary.counts.failed -eq 1 -and
+        $summary.cleanupOutcome -eq 'Failed' -and $summary.assertionsOutcome -eq $expectedAssertion
+    Add-Q03CheckResult -Name $name -Passed $ok -Status $summary.status -Expected 'failed' -Reason $summary.assertionsOutcome
+}
+
+foreach ($terminal in 'Assertions=Unknown Cleanup=Passed','Assertions=Passed Cleanup=Unknown') {
+    $name = 'Q03-Missing-' + $terminal.Split('=')[0] + '-' + $terminal.Split('=')[-1]
+    $logText = $cleanFailLog.Replace('Outcome=Failed Assertions=Passed Cleanup=Failed', "Outcome=Passed $terminal")
+    $dir = New-MockRunFixture -RunId $name -ProfileName 'Functional' -GroupName 'BTEFunctional' -RhiName 'NormalRHI' -ExpectedIds @('Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T03b') -World 'single PIE' -Map '/Game/Maps/PetTest' -NetMode 'Standalone' -LogText $logText -IndexJsonText $cleanFailJson
+    $check = Invoke-PsJsonScript -ScriptPath $runTestsPath -ArgList @('-Mode','Finalize','-RunDir',('"' + $dir + '"'),'-ProjectPath',('"' + $spacedUproject + '"'),'-RunsRoot',('"' + $q03RunsRoot + '"'))
+    Add-Q03CheckResult -Name $name -Passed ($check.ExitCode -eq 1 -and $check.Json.status -eq 'incomplete') -Status $check.Json.status -Expected 'incomplete' -Reason $terminal
+}
 
 # 18. Crash before export & Orphan dead PID -> incomplete, null counts, index.json NOT synthesized, raw log untouched
 $crashLog = @(

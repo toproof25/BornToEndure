@@ -36,8 +36,7 @@ public class BornToEndurePetAITests : ModuleRules
 			"UnrealEd",
 			"AssetTools",
 			"AssetRegistry",
-			"Kismet",
-			"ImGui"
+			"Kismet"
 		});
 	}
 }

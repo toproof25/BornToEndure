@@ -326,6 +326,7 @@ private:
 	int32 RecallFailures = 0;
 	int32 LastRoamAttemptsUsed = 0;
 	uint64 LastRecallSequence = 0;
+	uint64 LastResolvedGuardSequence = 0;
 	bool bReturnEnabled = false;
 	bool bOutsideReturnBoundary = false;
 	bool bHasStaggeredDetection = false;

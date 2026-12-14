@@ -269,6 +269,12 @@ For execution procedures, see [TestingAndDebugging.md](TestingAndDebugging.md).
 
 ## 9. Native execution snapshot
 
+### EnemyCombatRework P01 and P02 resume (2026-12-13 KST)
+
+Project-scoped ue-mcp resolved the correct project and port 51051 during discovery. The Editor was disconnected at that status check. P01 used the UE 5.8.4 CLI on Win64. A host sleep during Normal RHI startup caused the original watchdog timeout. Isolated Functional and final Regression retries passed with the original deadlines. P02 relaunched the UE 5.8.4 Win64 CLI from the resumed worktree and built both modules. The default sandbox did not succeed at the batch lock. The approved host process route ran the build and native QA. The current runner gates on the older of the Runtime DLL, Editor test DLL and receipt timestamps, so a later test-only relink can leave its freshness preflight blocked. See the [P01 recovery evidence](../Plans/EnemyCombatRework/ExecutionPlans/P01_ChangePlan.md#recovery-and-final-r2-follow-up--2026-12-13-kst) and [P02 resume evidence](../Plans/EnemyCombatRework/ExecutionPlans/P02_ChangePlan.md#resume-verification-and-first-native-result).
+
+The final P02 focused Normal RHI worker reported D3D11 SM5 on an NVIDIA GeForce RTX 3070. A read-only `project.get_status` during native QA returned the correct project and port in live mode, with 64 advertised methods missing from the connected bridge and 119 parameter specifications differing. The status is an observed compatibility snapshot. No authoring endpoint or P04 mutation was verified. See the [final P02 evidence](../Plans/EnemyCombatRework/ExecutionPlans/P02_ChangePlan.md#final-p02-build-and-focused-evidence).
+
 - **Historical P06 record:** The P06 [Execution Plan](../Plans/PetAIRework/ExecutionPlans/P06_ChangePlan.md#8-execution-and-completion-record-2026-12-07-kst) records `D:\EpicGames\UE_5.8\Engine`, `Build.bat` and `UnrealEditor-Cmd.exe` with `-unattended -nop4 -nosplash -NullRHI` (2026-12-07 KST).
 - **Q02 verified CLI host and worker (2026-12-07–08 KST):**
   - Engine binary: `D:\EpicGames\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe` (`5.8.4-58902052+++UE5+Release-5.8`), resolved via `EngineAssociation` `"5.8"` or `BTE_ENGINE_ROOT`.
@@ -279,4 +285,14 @@ For execution procedures, see [TestingAndDebugging.md](TestingAndDebugging.md).
   - **Environment constraints observed:**
     - `D:\EpicGames\UE_5.8` sits outside the agent workspace sandbox (`Access is denied` inside standard sandbox), so CLI invocations targeting `UnrealEditor-Cmd.exe` require `BypassSandbox: true`.
     - Normal RHI `UnrealEditor-Cmd.exe` requires sufficient host Windows virtual commit memory (`~3.8 GB` virtual + D3D11 resources); when host paging file commit is nearly exhausted (`48.9 GB` total commit observed during a chained `Full` run), `D3D11RHI` / `FAssetDataGatherer` can OOM before test start, which `RunTests.ps1` classifies as `incomplete` (`crashDetected=true`). Running `Functional` in a fresh Normal RHI session succeeded 24/24 once host commit recovered.
-- See [TestingAndDebugging.md](TestingAndDebugging.md#native-groups-profiles-and-cli-runner-q02) and [TestingAndDebugging.md#native-build-and-test-procedure](TestingAndDebugging.md#native-build-and-test-procedure) for invocation details.
+- See [TestingAndDebugging.md](TestingAndDebugging.md#native-groups-profiles-and-cli-runner) and [TestingAndDebugging.md#native-build-and-test-procedure](TestingAndDebugging.md#native-build-and-test-procedure) for invocation details.
+
+### Q05 native cutover environment (2026-12-11 KST)
+
+The installed Windows engine reports UE 5.8.4 CL 58902052. The Editor test module uses native named Functional Tests and no longer links ImGui. The Runtime module still provides manual ImGui. Before the cutover, project-scoped ue-mcp identified the correct project but reported the Editor disconnected. Use the approved CLI for unattended QA and a coordinated Editor UI session for attended verification. See the [Q05 record](../Plans/QARework/Q05_Cutover.md#progress-record) for execution status.
+
+### Q06 execution environment (2026-12-11 KST)
+
+Win64 Development Editor and Game succeeded on UE 5.8.4 CL 58902052 with Visual Studio 2022 and Windows SDK 10.0.22621.0. The initial Editor link failed with `LNK1104` while an Editor session held the DLLs. The retry after normal shutdown passed. The native CLI executed the Combat and Automation Logic groups in NullRHI and the named Pet Functional group in Normal RHI. See the [Q06 record](../Plans/QARework/Q06_Integration.md#progress-record) for exact run IDs, outcomes and Release status.
+
+Win64 Shipping build, cook, and IoStore staging succeeded. The initial cook hit an unexpected `ShaderCompileWorker` exit. A clean output directory and the invocation-only `-AdditionalCookerOptions=-noshaderworker` allowed the retry to finish. The Shipping receipt and packaged inventory verified native QA isolation. This stage predates the Burning and Wind asset corrections. The later R3 candidate used a fresh platform-qualified cook output directory ending in Cooked/Windows. Both corrected chunks were staged, QA isolation passed and the Shipping game window responded. The user confirmed attended lobby, travel, movement, HUD and pet display. Q06 defers the remaining packaged Pet_01 StateTree runtime check until release validation resumes.

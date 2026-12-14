@@ -29,16 +29,39 @@ TSharedPtr<FPetActiveSkillAssetPreloader> FPetActiveSkillAssetPreloader::Request
 	return Request;
 }
 
-void FPetActiveSkillAssetPreloader::LoadBatch(TArray<FSoftObjectPath> Paths)
+void FPetActiveSkillAssetPreloader::LoadBatch(TArray<FSoftObjectPath> Paths, bool bOptional)
 {
 	// 로드 핸들을 보관한 뒤 콜백이 실행되도록 정지 상태에서 요청
 	FStreamableManager& Streamable = UAssetManager::GetStreamableManager();
+	const TWeakPtr<FPetActiveSkillAssetPreloader> WeakRequest = AsShared();
+	TArray<FSoftObjectPath> RequiredPaths = bOptional ? TArray<FSoftObjectPath>{} : Paths;
 	TSharedPtr<FStreamableHandle> Handle = Streamable.RequestAsyncLoad(
-		MoveTemp(Paths), FStreamableDelegate::CreateSP(AsShared(), &FPetActiveSkillAssetPreloader::OnBatchLoaded),
+		MoveTemp(Paths), FStreamableDelegate::CreateLambda([WeakRequest, bOptional, RequiredPaths = MoveTemp(RequiredPaths)]()
+		{
+			if (const TSharedPtr<FPetActiveSkillAssetPreloader> Active = WeakRequest.Pin(); Active && Active->Lease && Active->Completion)
+			{
+				if (bOptional)
+				{
+					Active->Finish({});
+				}
+				else
+				{
+					for (const FSoftObjectPath& Path : RequiredPaths)
+					{
+						if (!IsValid(Path.ResolveObject()))
+						{
+							Active->Finish(FString::Printf(TEXT("스킬 필수 경로 해소 실패: %s"), *Path.ToString()));
+							return;
+						}
+					}
+					Active->OnBatchLoaded();
+				}
+			}
+		}),
 		FStreamableManager::DefaultAsyncLoadPriority, false, true);
 	if (!Handle)
 	{
-		Finish(TEXT("스킬 에셋 로드 요청 실패"));
+		Finish(bOptional ? FString() : FString(TEXT("스킬 에셋 로드 요청 실패")));
 		return;
 	}
 	Lease->LoadHandles.Add(Handle);
@@ -72,8 +95,7 @@ void FPetActiveSkillAssetPreloader::OnBatchLoaded()
 	};
 	const FInstancedStruct& Entry = Skill->Effects[0];
 	const auto* Effect = Entry.GetPtr<FPetActiveSkillEffect>();
-	AddPath(Effect->Niagara.ToSoftObjectPath());
-	AddPath(Effect->Sound.ToSoftObjectPath());
+	TArray<FSoftObjectPath> OptionalPaths{Effect->Niagara.ToSoftObjectPath(), Effect->Sound.ToSoftObjectPath()};
 
 	const auto* Projectile = Entry.GetPtr<FPetSkillProjectileEffect>();
 	const auto* AreaDamage = Entry.GetPtr<FPetSkillAreaDamageEffect>();
@@ -104,8 +126,14 @@ void FPetActiveSkillAssetPreloader::OnBatchLoaded()
 			Visited.Add(Definition);
 			TArray<FSoftObjectPath> Dependencies;
 			Definition->AppendRequiredAssetPaths(Dependencies);
+			Definition->AppendOptionalAssetPaths(OptionalPaths);
 			for (const FSoftObjectPath& Path : Dependencies)
 			{
+				if (Path.IsNull())
+				{
+					Finish(FString::Printf(TEXT("스킬 효과 필수 경로 누락: %s"), *Definition->GetPathName()));
+					return;
+				}
 				AddPath(Path);
 			}
 			Lists.Add(Definition->OnHitEffects);
@@ -113,6 +141,11 @@ void FPetActiveSkillAssetPreloader::OnBatchLoaded()
 	}
 	if (!PendingPaths.IsEmpty())
 	{
+		if (RequestedPaths.Num() > 256)
+		{
+			Finish(TEXT("스킬 준비 경로 수 초과"));
+			return;
+		}
 		LoadBatch(MoveTemp(PendingPaths));
 		return;
 	}
@@ -128,9 +161,26 @@ void FPetActiveSkillAssetPreloader::OnBatchLoaded()
 			return;
 		}
 	}
-	if (!UWeaponEffectDataAsset::ValidateLoadedBindings(*Skill, RootBindings, {}, Errors))
+	if (!UWeaponEffectDataAsset::ValidateLoadedBindings(*Skill, RootBindings, {}, Errors, false))
 	{
 		Finish(FString::Join(Errors, TEXT(", ")));
+		return;
+	}
+	TArray<FSoftObjectPath> OptionalBatch;
+	for (const FSoftObjectPath& Path : OptionalPaths)
+	{
+		if (RequestedPaths.Num() + OptionalBatch.Num() >= 256)
+		{
+			break;
+		}
+		if (!Path.IsNull() && !RequestedPaths.Contains(Path))
+		{
+			OptionalBatch.AddUnique(Path);
+		}
+	}
+	if (!OptionalBatch.IsEmpty())
+	{
+		LoadBatch(MoveTemp(OptionalBatch), true);
 		return;
 	}
 	Finish({});
@@ -142,7 +192,12 @@ void FPetActiveSkillAssetPreloader::Finish(FString Error)
 	TSharedPtr<const FPetActiveSkillAssetLease> Result = MoveTemp(Lease);
 	if (Callback)
 	{
-		Callback(Error.IsEmpty() ? MoveTemp(Result) : nullptr, MoveTemp(Error));
+		// 콜백 인수의 평가 순서와 무관하게 실패한 후보의 리소스 폐기
+		if (!Error.IsEmpty())
+		{
+			Result.Reset();
+		}
+		Callback(MoveTemp(Result), MoveTemp(Error));
 	}
 }
 

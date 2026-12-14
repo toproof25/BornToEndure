@@ -16,6 +16,8 @@
 #include "Component/PetStatComponent.h"
 #include "Component/PlayerExperienceComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/StateTreeAIComponent.h"
+#include "Containers/StringConv.h"
 #include "Core/DefaultPlayerController.h"
 #include "Data/PetActiveSkillDataAsset.h"
 #include "Data/PetSynergyDataAsset.h"
@@ -127,6 +129,74 @@ namespace
 		case EPetTactic::Free: return "Free";
 		default: return "Unknown";
 		}
+	}
+
+	const TCHAR* GetOverlayOrderLabel(EPetCommandKind Kind)
+	{
+		switch (Kind)
+		{
+		case EPetCommandKind::Attack: return TEXT("공격");
+		case EPetCommandKind::EnemySkill: return TEXT("공격 스킬");
+		case EPetCommandKind::SupportSkill: return TEXT("지원 스킬");
+		case EPetCommandKind::Interact: return TEXT("상호작용");
+		case EPetCommandKind::Recall: return TEXT("귀환");
+		case EPetCommandKind::SetTactic: return TEXT("전술 변경");
+		case EPetCommandKind::SetStop: return TEXT("정지 변경");
+		case EPetCommandKind::SetAutoSkill: return TEXT("자동 스킬 변경");
+		case EPetCommandKind::Reset: return TEXT("초기화");
+		default: return TEXT("알 수 없는 지시");
+		}
+	}
+
+	const TCHAR* GetOverlayActionLabel(EPetAIAction Action)
+	{
+		switch (Action)
+		{
+		case EPetAIAction::Idle: return TEXT("대기 중");
+		case EPetAIAction::Returning: return TEXT("복귀 이동 중");
+		case EPetAIAction::Approaching: return TEXT("접근 중");
+		case EPetAIAction::Attacking: return TEXT("공격 중");
+		case EPetAIAction::Roaming: return TEXT("순찰 중");
+		case EPetAIAction::Casting: return TEXT("시전 중");
+		case EPetAIAction::Interacting: return TEXT("상호작용 중");
+		default: return TEXT("실행 확인 불가");
+		}
+	}
+
+	FString GetOverlayOrderTarget(const FPetCommand& Command, bool& bTargetLost)
+	{
+		bTargetLost = false;
+		const AActor* Target = nullptr;
+		switch (Command.Kind)
+		{
+		case EPetCommandKind::Attack:
+		case EPetCommandKind::EnemySkill:
+			Target = Command.Enemy.IsCurrent() ? Command.Enemy.Actor.Get() : nullptr;
+			break;
+		case EPetCommandKind::Interact:
+			Target = Command.InteractionTarget.Get();
+			break;
+		default:
+			return {};
+		}
+		if (!IsValid(Target) || Target->IsActorBeingDestroyed())
+		{
+			bTargetLost = true;
+			return TEXT("대상 상실");
+		}
+
+		constexpr int32 MaxNameLength = 18;
+		const FString Name = Target->GetActorNameOrLabel();
+		if (Name.Len() <= MaxNameLength)
+		{
+			return Name;
+		}
+		constexpr int32 SuffixLength = 6;
+		int32 PrefixLength = MaxNameLength - SuffixLength - 1;
+		int32 SuffixStart = Name.Len() - SuffixLength;
+		PrefixLength -= StringConv::IsHighSurrogate(Name[PrefixLength - 1]) ? 1 : 0;
+		SuffixStart += StringConv::IsLowSurrogate(Name[SuffixStart]) ? 1 : 0;
+		return Name.Left(PrefixLength) + TEXT("…") + Name.Mid(SuffixStart);
 	}
 
 	const char* GetStageLabel(EPetCommandStage Stage)
@@ -300,14 +370,21 @@ namespace
 		return IsValid(Pet) && !Pet->IsActorBeingDestroyed() && Pet->GetPetInstanceId().IsValid();
 	}
 
-	void DrawPetSummary(const APetCompanionCharacter& Pet)
+	void DrawPetSummary(const APetCompanionCharacter& Pet, int32 SlotNumber = 0)
 	{
 		const UPetStatComponent* Stats = Pet.GetStatComponent();
 		const bool bAlive = Pet.GetLifeState() == EPetLifeState::Alive;
 		const ImVec4& StateColor = bAlive ? HealthColor : DownedColor;
 		const FText Name = Pet.GetPetName();
 		const FString DisplayName = Name.IsEmpty() ? Pet.GetName() : Name.ToString();
-		ImGui::TextUnformatted(TCHAR_TO_UTF8(*DisplayName));
+		if (SlotNumber > 0)
+		{
+			ImGui::Text("%d번 · %s", SlotNumber, TCHAR_TO_UTF8(*DisplayName));
+		}
+		else
+		{
+			ImGui::TextUnformatted(TCHAR_TO_UTF8(*DisplayName));
+		}
 		ImGui::SameLine();
 		ImGui::TextColored(StateColor, "%s", bAlive ? "생존" : "다운");
 		if (IsValid(Stats))
@@ -1037,6 +1114,72 @@ void UPetDebugComponent::DrawSelectedPetCommandTelemetry(const APetCompanionChar
 	}
 }
 
+UPetDebugComponent::FCommandOverlayLines UPetDebugComponent::BuildCommandOverlayLines(
+	const FPetCommandState& State, const FPetAIExecutionKey* ActiveKey, bool bReady, bool bAlive)
+{
+	FCommandOverlayLines Lines;
+	Lines.Tactic = FString::Printf(TEXT("전술  %s · 정지 %s · 자동 스킬 %s"),
+		UTF8_TO_TCHAR(GetTacticLabel(State.Tactic)),
+		State.bStop ? TEXT("켜짐") : TEXT("꺼짐"),
+		State.bAutoSkill ? TEXT("켜짐") : TEXT("꺼짐"));
+	if (!bAlive || !bReady)
+	{
+		Lines.Order = bAlive ? TEXT("지시  준비 중") : TEXT("지시  다운");
+		return Lines;
+	}
+
+	// 활성 주문과 실제 AI 실행의 순번·세대가 일치할 때만 행동 표시
+	const bool bCurrentLife = ActiveKey && ActiveKey->IsValid() && ActiveKey->LifeGeneration == State.LifeGeneration;
+	if (const FPetCommandExecution* Active = State.Active.GetPtrOrNull())
+	{
+		const bool bExecutingOrder = bCurrentLife && ActiveKey->OrderSequence == Active->Command.OrderSequence
+			&& ActiveKey->ActionGeneration == Active->ActionGeneration && ActiveKey->Action != EPetAIAction::Idle;
+		const TCHAR* Phase = bExecutingOrder ? GetOverlayActionLabel(ActiveKey->Action)
+			: ActiveKey ? TEXT("전환 중") : TEXT("실행 확인 불가");
+		Lines.Order = FString::Printf(TEXT("지시  %s"), GetOverlayOrderLabel(Active->Command.Kind));
+		bool bTargetLost = false;
+		const FString Target = GetOverlayOrderTarget(Active->Command, bTargetLost);
+		if (!Target.IsEmpty())
+		{
+			Lines.Order += TEXT(" · ") + Target;
+		}
+		if (!bTargetLost)
+		{
+			Lines.Order += FString::Printf(TEXT(" · %s"), Phase);
+		}
+	}
+	else if (!ActiveKey)
+	{
+		Lines.Order = TEXT("지시 없음 · 실행 확인 불가");
+	}
+	else if (!bCurrentLife || ActiveKey->OrderSequence != 0)
+	{
+		Lines.Order = TEXT("지시 없음 · 전환 중");
+	}
+	else if (ActiveKey->Action == EPetAIAction::Idle && State.bStop)
+	{
+		Lines.Order = TEXT("지시 없음 · 정지 대기");
+	}
+	else
+	{
+		Lines.Order = FString::Printf(TEXT("지시 없음 · 자율 %s"), GetOverlayActionLabel(ActiveKey->Action));
+	}
+
+	if (const FPetCommand* Pending = State.Pending.GetPtrOrNull())
+	{
+		Lines.Queue = FString::Printf(TEXT("대기  %s"), GetOverlayOrderLabel(Pending->Kind));
+	}
+	if (const FPetCommand* Resume = State.Resume.GetPtrOrNull())
+	{
+		if (!Lines.Queue.IsEmpty())
+		{
+			Lines.Queue += TEXT(" · ");
+		}
+		Lines.Queue += FString::Printf(TEXT("재개 후보  %s"), GetOverlayOrderLabel(Resume->Kind));
+	}
+	return Lines;
+}
+
 void UPetDebugComponent::DrawPetOverlays(APlayerController* PlayerController)
 {
 	const UPetManagerComponent* Manager = GetLocalPetManager(PlayerController);
@@ -1083,7 +1226,19 @@ void UPetDebugComponent::DrawPetOverlays(APlayerController* PlayerController)
 		{
 			if (Options->bShowOverlay)
 			{
-				DrawPetSummary(*Pet);
+				DrawPetSummary(*Pet, Manager->FindPetSlot(Pet->GetPetInstanceId()));
+				const APetCompanionAIController* AI = Cast<APetCompanionAIController>(Pet->GetController());
+				const UStateTreeAIComponent* StateTree = IsValid(AI) ? AI->GetStateTreeAIComponent() : nullptr;
+				const FPetAIExecutionKey* ActiveKey = IsValid(StateTree) && AI->GetBrainComponent() == StateTree && StateTree->IsRunning()
+					? &AI->GetActiveExecutionKey() : nullptr;
+				const FCommandOverlayLines Lines = BuildCommandOverlayLines(
+					Pet->GetCommandState(), ActiveKey, Pet->IsPetReady(), Pet->IsPetAlive());
+				ImGui::TextUnformatted(TCHAR_TO_UTF8(*Lines.Tactic));
+				ImGui::TextUnformatted(TCHAR_TO_UTF8(*Lines.Order));
+				if (!Lines.Queue.IsEmpty())
+				{
+					ImGui::TextUnformatted(TCHAR_TO_UTF8(*Lines.Queue));
+				}
 				if (const UPetCombatComponent* Combat = Pet->GetCombatComponent(); IsValid(Combat))
 				{
 					DrawActiveSkillInfo(Combat->GetActiveSkillDebugInfo(), true);

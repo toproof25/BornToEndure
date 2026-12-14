@@ -30,8 +30,8 @@ This system manages cross-level session persistence, Lobby-to-Gameplay starter P
 | `ALobbyPlayerController` (`APlayerController`) | Resets starter Pet selection, mounts `ULobbyWidget`, sets UI-only input, and initiates gameplay travel (`BeginPlay`, `TravelToGameplayLevel`) | `Source/BornToEndure/Core/LobbyPlayerController.h`, `Source/BornToEndure/Core/LobbyPlayerController.cpp` |
 | `ADefaultPlayerController` (`APlayerController`) | Gameplay controller coordinating HUD creation, Enhanced Input mapping context, input modes (`SetGameInputMode`, `SetUIInputMode`, `SetGameAndUIInputMode`, `RestoreGameInputMode`), `TravelToLobbyLevel`, `HandleTabToggleInput`, `HandlePlayerDeath`, `LevelUpHandler`, store flow, and Pet command focus (`SetFocusTarget`, `ClearFocusTarget`, `CaptureFocusTarget`) | `Source/BornToEndure/Core/DefaultPlayerController.h`, `Source/BornToEndure/Core/DefaultPlayerController.cpp` |
 | `ACombatPlayerState` (`APlayerState`) | Owns `UPlayerExperienceComponent` and aggregates per-Pet total damage (`PetDamageStats`, `UpdateDamageStats`) | `Source/BornToEndure/PlayerState/CombatPlayerState.h`, `Source/BornToEndure/PlayerState/CombatPlayerState.cpp` |
-| `AEnemySpawnDirector` (`AActor`) | Collects level `AEnemySpawner`s, initializes shared enemy pool (`PoolSize = 32`), resolves `Wave_%02d` rows from `DT_EnemySpawnWave` + `DT_EnemyData`, and starts/stops spawners | `Source/BornToEndure/Actors/EnemySpawnDirector.h`, `Source/BornToEndure/Actors/EnemySpawnDirector.cpp` |
-| `AEnemySpawner` (`AActor`) | Timed pooled enemy spawner on NavMesh (`StartWeaveSpawning`, `StopWeaveSpawning`, `SpawnEnemy`, `GetRandomSpawnLocation`, `GetActiveEnemyCount`) | `Source/BornToEndure/Item/EnemySpawner.h`, `Source/BornToEndure/Item/EnemySpawner.cpp` |
+| `AEnemySpawnDirector` (`AActor`) | Collects level `AEnemySpawner`s, initializes shared enemy pool (`PoolSize = 32`), resolves `Wave_%02d` rows from `DT_EnemySpawnWave` + `DT_EnemyData`, and owns preload, global cadence and active life tracking | `Source/BornToEndure/Actors/EnemySpawnDirector.h`, `Source/BornToEndure/Actors/EnemySpawnDirector.cpp` |
+| `AEnemySpawner` (`AActor`) | Placement and pool checkout for a selected roster entry (`PrepareSpawn`, `FindSpawnLocation`) | `Source/BornToEndure/Item/EnemySpawner.h`, `Source/BornToEndure/Item/EnemySpawner.cpp` |
 
 ---
 
@@ -64,19 +64,10 @@ sequenceDiagram
 
 ### 3.2 Gameplay Wave Loop and Enemy Spawning
 
-1. **Initialization (`ABornToEndureGameModeBase::BeginPlay` & `AEnemySpawnDirector::BeginPlay`):**
-   - `ABornToEndureGameModeBase` locates `AEnemySpawnDirector` via `GetActorOfClass`, subscribes `EndGame` to player 0's `UPlayerHealthComponent::OnPlayerDeath`, and sets `CurrentWave = 1`, `GameState = EGameState::WatingToStart`.
-   - `AEnemySpawnDirector` gathers all `AEnemySpawner`s via `GetAllActorsOfClass` and calls `UObjectPoolSubsystem::InitializePoolForClass(EnemyClass, 32)`.
-2. **Game start & wave cadence:**
-   - `StartGame()` sets `GameState = EGameState::Playing`, records `StartPlayTime = World->GetTimeSeconds()`, evaluates `UpdateWaveDifficulty(1)` (`HealthCurve`, `GoldCurve`, `ExpCurve` → `FWaveDifficultyValues`), calls `SetSpawnEnemies()`, and schedules `WaveTimerHandle` (10s) → `StartWave()`.
-   - `SetSpawnEnemies()` asks `AEnemySpawnDirector::SetSpawnEnemies(CurrentWave, CurrentDifficulty)` to look up row `Wave_%02d` in `SpawnEnemyDataTable`, resolve each `EnemyRowName` in `EnemyDataTable`, cache `{FEnemyDataRow*, Weight}`, and trigger fire-and-forget `UAssetManager::LoadPrimaryAsset(EnemyPrimaryDataAsset, {"Game"}, OnEnemyAssetLoaded)` (note: if `Wave_%02d` is missing, `SetSpawnEnemies` returns early without clearing `CachedEnemyRowDatas`, silently reusing the previous wave's roster; if the unawaited asset load has not finished before `SpawnEnemy` runs—e.g. immediately after `SkipToNextWave()`—`TryInitializeEnemy` rejects and returns the enemy to pool).
-   - `StartWave()` calls `EnemySpawnDirector->StartWeaveSpawning()` (assigns one weighted-random `FEnemyDataRow*` per spawner via `Algo::SelectRandomWeightedBy` for the wave) and schedules `WaveTimerHandle` (60s) → `EndWave()`.
-   - `EndWave()` stops all spawners, increments `CurrentWave`, refreshes difficulty and enemy rows, and schedules 10s → `StartWave()`.
-   - `EndGame()` (triggered by `OnPlayerDeath`) sets `GameState = EGameState::GameOver`, stops spawners (`KillAllEnemies()` is commented out, so already-spawned enemies remain alive), and clears `WaveTimerHandle`.
-3. **Per-spawner spawn cycle (`AEnemySpawner::SpawnEnemy`, every `2.0f` s):**
-   - Checks `GetActiveEnemyCount() < MaxActiveEnemies` (`30` default) via `UObjectPoolSubsystem::GetPoolStats` (note: `AEnemySpawner::EnemyClass` is a separate UPROPERTY from `AEnemySpawnDirector::EnemyClass`, so a mismatch breaks pool lookup).
-   - Queries `UNavigationSystemV1::GetRandomReachablePointInRadius(Location, SpawnRadius)`.
-   - Pops an `ABaseEnemyCharacter` from `UObjectPoolSubsystem`, runs `TryInitializeEnemy(*CachedEnemyDataRow, CurrentDifficulty)`, captures `SpawnGeneration`, sets owning spawner, teleports, calls `UPlayerExperienceComponent::RegisterEnemyPayload(Enemy)`, and calls `Enemy->MarkEnemyCombatReady()`. Any step failure returns the actor to the pool (checking generation on combat-ready failure).
+1. GameMode creates a reward run ID at explicit start, resolves the current row and samples difficulty at clamped curve keys. Legacy content can omit unassigned handles. A sequence with an explicit final marker requires all six. Above the terminal row, the actual wave number continues to advance while the roster repeats.
+2. The director copies and validates the selected rows, then requests their Game bundles under a new preparation generation. Cancellation invalidates the generation and releases the pending handle. A complete bundle publishes the prepared rows and notifies GameMode. GameMode starts the authored duration after both readiness and the 10-second warmup. Skip during warmup satisfies the warmup gate for the current wave.
+3. The director owns one timer at the row's spawn interval and draws from the weighted roster per attempt. It rotates spawn points and reserves capacity against its tracked live generations. The spawner checks navigability and capsule clearance, initializes the checked-out Enemy and binds progression. The director transfers the reservation to the life before enabling collision. Each live Enemy retains the prepared streamable handle through retirement.
+4. Wave advancement releases wave-level preparation while surviving lives retain their assets and capacity slots. EndGame cancels preparation and returns owned lives. Failed placement, stale work and missing rows do not replace active lives or restart an older roster.
 
 ### 3.3 Input Mode Coordination (`ADefaultPlayerController`)
 
@@ -86,10 +77,12 @@ sequenceDiagram
 | `SetUIInputMode(Widget, bInPauseGame)` | `FInputModeUIOnly` | Visible | Both ignored | **Commented out (`//SetPause`)** | `ULevelUpRewardWidget`, `UGameOverWidget` |
 | `SetGameAndUIInputMode(Widget, bIgnoreMove, bIgnoreLook, bInPauseGame)` | `FInputModeGameAndUI` | Visible | Sets `true` only *(does not clear `false`)* | Applied | Pet Detail (`true, false, true`), Item Store (`true, true, false`) |
 
+The UI-only route assigns explicit keyboard focus when the supplied Slate widget supports it. The UI-only mode and cursor are still applied for panels without a focusable widget.
+
 ### 3.4 Game Over and Return to Lobby
 
-1. **Player death fan-out (`UPlayerHealthComponent::OnPlayerDeath`):** When player HP reaches `0` (see [Player and Progression](./PlayerAndProgression.md)), `OnPlayerDeath` notifies 4 subscribers:
-   - `ABornToEndureGameModeBase::EndGame` sets `EGameState::GameOver`, stops spawners (`StopWeaveSpawning()`), and clears `WaveTimerHandle` (existing alive enemies are not destroyed because `KillAllEnemies()` is commented out).
+1. **Player death fan-out (`UPlayerHealthComponent::OnPlayerDeath`):** After the player HP and death generation commit at HP `0` (see [Player and Progression](./PlayerAndProgression.md)), `OnPlayerDeath` notifies 4 subscribers:
+   - `ABornToEndureGameModeBase::EndGame` sets `EGameState::GameOver`, cancels preparation, clears `WaveTimerHandle` and returns the director’s tracked lives.
    - `ADefaultPlayerController::HandlePlayerDeath` closes any open Merchant Store via `CloseItemStore(false)` (leaving input mode untouched so Game Over UI can claim it).
    - `UGameOverWidget::OnGameOver` reveals the Game Over panel and calls `SetUIInputMode(this, true)`.
    - `UGameStatusWidget::UpdateGameStatus` reads `ACombatPlayerState::GetPetDamageStats()` to populate per-Pet damage rows. See [User Interface](./UserInterface.md).
@@ -105,8 +98,6 @@ sequenceDiagram
   - `ADefaultPlayerController` owns `PlayerHUDWidgetInstance` and `ItemStoreWidgetInstance` (`UPROPERTY()`) plus non-owning `PetCommandFocus` (`TOptional<FPetCommandFocus>`) and `SelectedStorePet` (`TWeakObjectPtr`).
 - **Observed implementation caveats (read-only facts):**
   - **Waves do not auto-start in C++:** `ABornToEndureGameModeBase::StartGame()` is not called in `BeginPlay()` and is not `BlueprintCallable`; currently only `AGameDebugActor` calls it (`GameState` otherwise remains `WatingToStart`).
-  - **Wave timer & null-director risks:** `EndWave()` and `SetSpawnEnemies()` dereference `EnemySpawnDirector` without null checks; wave timers pass `bLoop = true`.
-  - **Ignored DataTable tuning fields:** `FSpawnEnemyDataRow`'s `WaveDuration`, `SpawnInterval`, and `MaxAliveEnemies` are not consumed; 60s wave duration and `AEnemySpawner`'s `SpawnInterval = 2.f` / `MaxActiveEnemies = 30` are used instead. `AEnemySpawner::PoolSize` and `EnemyPool` are unused leftovers.
   - **`SetUIInputMode` pause commented out:** Passing `bInPauseGame = true` from `ULevelUpRewardWidget` or `UGameOverWidget` does not pause gameplay.
   - **Re-possess double-bind risk:** `ADefaultPlayerController::SetUpDelegates()` runs in both `OnPossess` and `BeginPlay`; if `PlayerHUDWidgetInstance` already exists, calling `InitializeWidget` again risks duplicate native (`AddUObject`) and dynamic (`AddDynamic`) delegate binds on HUD sub-widgets.
   - **`EndPlay` unbind mismatch:** `ADefaultPlayerController::EndPlay` calls `OnChangeExpDelegate.RemoveAll(PlayerHUDWidgetInstance)` and `OnLevelUpDelegate.RemoveAll(PlayerHUDWidgetInstance)` (actual subscriber is `UPlayerExpBarWidget`), gates `OnLevelUpDelegate.RemoveAll(this)` on `PlayerHUDWidgetInstance != nullptr`, and does not unbind `HealthComp->OnPlayerDeath`.
@@ -121,8 +112,8 @@ This system participates in engine and cross-system delegates (reconciled in [De
 - **Focus notification (`ADefaultPlayerController::OnPetCommandFocusChanged`):** Canonical 9-field contract documented in [Pet AI and Commands](./PetAIAndCommands.md#5-delegates-and-events).
 
 - **Engine `GEngine->OnTravelFailure()` (`FOnTravelFailure`):** Bound in `UBornToEndureGameInstance::Init` (`AddUObject` → `HandleStarterPetTravelFailure`); unbound in `UBornToEndureGameInstance::Shutdown` (`RemoveAll(this)`). Clears `PendingStarterPetMap` on failed map travel.
-- **Engine `FStreamableDelegate`:** Bound via `CreateUObject(this, &AEnemySpawnDirector::OnEnemyAssetLoaded)` in `AEnemySpawnDirector::SetSpawnEnemies` (fire-and-forget handle; callback is currently a no-op).
-- **Cross-system `UPlayerHealthComponent::OnPlayerDeath`:** Bound in `ABornToEndureGameModeBase::BeginPlay` (`EndGame`, **not unbound**) and `ADefaultPlayerController::SetUpDelegates` (`HandlePlayerDeath`, `RemoveAll(this)` before re-bind, **not unbound in `EndPlay`**). See [Player and Progression](./PlayerAndProgression.md#5-delegates-and-events).
+- **Engine `FStreamableDelegate`:** A no-argument completion delegate binds `AEnemySpawnDirector::OnEnemyAssetsLoaded(uint64, int32, bool)` with the captured preparation generation, wave number and walk requirement. It checks the current pending handle and publishes validated assets. `StopWeaveSpawning` invalidates the generation and cancels the pending handle.
+- **Cross-system `UPlayerHealthComponent::OnPlayerDeath`:** Bound in `ABornToEndureGameModeBase::BeginPlay` (`EndGame`, removed in `EndPlay`) and `ADefaultPlayerController::SetUpDelegates` (`HandlePlayerDeath`, `RemoveAll(this)` before re-bind, **not unbound in `EndPlay`**). See [Player and Progression](./PlayerAndProgression.md#5-delegates-and-events).
 - **Cross-system `UPlayerExperienceComponent::OnLevelUpDelegate`:** Bound in `ADefaultPlayerController::SetUpDelegates` (`AddDynamic` → `LevelUpHandler`), unbound via `RemoveAll(this)` in `SetUpDelegates` and `EndPlay` (when `PlayerExpComp && PlayerHUDWidgetInstance`). See [Player and Progression](./PlayerAndProgression.md#5-delegates-and-events).
 
 ---

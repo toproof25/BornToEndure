@@ -1,10 +1,11 @@
-/**
+﻿/**
  * @file PetAIInputAndQATests.cpp
  * @brief P08 게임플레이 입력, UI/ImGui 포커스 격리, Guard 마커 HUD 수명, Focus/Attack 분리 및 PetTest QA 배치 제어를 검증합니다.
  */
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "AI/Pet/PetStateTreeTasks.h"
 #include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Character/Player/PlayerCharacter.h"
@@ -18,6 +19,7 @@
 #include "Data/PetActiveSkillDataAsset.h"
 #include "Data/PetBaseDataAsset.h"
 #include "Data/PetFireWeaponItemDataAsset.h"
+#include "DebugCode/PetDebugComponent.h"
 #include "Engine/Blueprint.h"
 #include "Engine/DataTable.h"
 #include "Engine/DamageEvents.h"
@@ -30,7 +32,6 @@
 #include "InputMappingContext.h"
 #include "NavigationSystem.h"
 #include "PetAIWorldScenario.h"
-#include "PetQABatchController.h"
 #include "Subsystem/ItemPoolSubsystem.h"
 #include "Tests/WeaponEquipTestFixture.h"
 #include "UI/PlayerHUDWidget.h"
@@ -85,6 +86,12 @@ struct FP08IsolatedWorldFixture
 			Test.AddError(TEXT("P08 PetData 메모리 복제 실패"));
 			return false;
 		}
+		// 저장된 StateTree 구성으로 공통 입력 및 HUD 계약 검증
+		if (!PetData->UsesStateTreeExecutor() || PetData->StateTree.IsNull())
+		{
+			Test.AddError(TEXT("P08 시험의 StateTree 구성 누락"));
+			return false;
+		}
 		PetData->DefaultActiveSkill.Reset();
 
 		UDataTable* WeaponTable = DuplicateObject<UDataTable>(Source, Instance);
@@ -117,12 +124,7 @@ struct FP08IsolatedWorldFixture
 
 	APetCompanionCharacter* SpawnPet() const
 	{
-		APetCompanionCharacter* Pet = Manager->SpawnAndAddPet(TEXT("Pet_01"), PetData.Get());
-		if (IsValid(Pet))
-		{
-			FPetP08InputTestAccess::EnablePetCommands(*Pet);
-		}
-		return Pet;
+		return Manager->SpawnAndAddPet(TEXT("Pet_01"), PetData.Get());
 	}
 
 	ABaseEnemyCharacter* SpawnEnemy(const FVector& Location) const
@@ -228,7 +230,7 @@ bool FPetP08SelectionAndSkillDispatchTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	UPetActiveSkillDataAsset* CastSkill = Fixture->DuplicateSkill(TEXT("P08_Skill"), 0.5f, 0.0f, 900.f);
+	UPetActiveSkillDataAsset* CastSkill = Fixture->DuplicateSkill(TEXT("P08_Skill"), 0.5f, 0.1f, 900.f);
 	UPetActiveSkillDataAsset* CooldownSkill = Fixture->DuplicateSkill(TEXT("P08_Skill"), 0.0f, 5.0f, 900.f);
 	if (!TestNotNull(TEXT("테스트 스킬 복제"), CastSkill) || !TestNotNull(TEXT("쿨다운 스킬 복제"), CooldownSkill))
 	{
@@ -330,60 +332,25 @@ bool FPetP08GuardMarkerLifecycleTest::RunTest(const FString& Parameters)
 
 	APetCompanionCharacter* Pet1 = Fixture.SpawnPet();
 	APetCompanionCharacter* Pet2 = Fixture.SpawnPet();
-	if (!TestNotNull(TEXT("2마리 Pet 스폰"), Pet2))
+	if (!TestNotNull(TEXT("Pet 1 스폰"), Pet1) || !TestNotNull(TEXT("Pet 2 스폰"), Pet2))
 	{
 		return false;
 	}
 
-	// bSupportsPetCommandsForTest 경로로 Guard 위치 지정 및 슬롯별 마커 생성 검증
-	const FVector PointA(100.f, 200.f, 0.f);
-	const FVector PointB(350.f, -120.f, 0.f);
-	Fixture.Manager->SelectAllPetSlots();
-	FPetCommand GuardCmdA;
-	GuardCmdA.Kind = EPetCommandKind::SetTactic;
-	GuardCmdA.Tactic = EPetTactic::Guard;
-	GuardCmdA.GuardLocation = PointA;
-	TestEqual(TEXT("2마리 동일 좌표 Guard 수락"), Fixture.Manager->DispatchSelected(GuardCmdA).Num(), 2);
-
-	const TArray<FPetGuardMarkerSnapshot>& MarkersA = Fixture.HUD->GetGuardMarkerSnapshots();
-	TestEqual(TEXT("동일 좌표 Guard 마커 2개 분리 유지"), MarkersA.Num(), 2);
-	if (MarkersA.Num() == 2)
-	{
-		TestEqual(TEXT("마커 1 슬롯"), MarkersA[0].SlotNumber, 1);
-		TestEqual(TEXT("마커 2 슬롯"), MarkersA[1].SlotNumber, 2);
-		TestEqual(TEXT("마커 1 PetId"), MarkersA[0].PetId, Pet1->GetPetInstanceId());
-		TestEqual(TEXT("마커 2 PetId"), MarkersA[1].PetId, Pet2->GetPetInstanceId());
-		TestTrue(TEXT("마커 1 좌표 일치"), MarkersA[0].Location.Equals(PointA, 0.1f));
-	}
-
-	// 좌표 변경 후 HUD 파괴 → 재생성 시 스냅샷 복원 및 잔류 델리게이트 0 검증
-	FPetCommand GuardCmdB = GuardCmdA;
-	GuardCmdB.GuardLocation = PointB;
-	Fixture.Manager->DispatchSelected(GuardCmdB);
-
+	// 실제 Nav와 Guard 마커 복원은 대응 PIE 시나리오가 검증
 	Fixture.HUD->NativeDestruct();
 	TestTrue(TEXT("파괴 후 마커 스냅샷 0"), Fixture.HUD->GetGuardMarkerSnapshots().IsEmpty());
 	TestFalse(TEXT("파괴 후 Selection 델리게이트 잔류 0"), Fixture.Manager->OnPetCommandSelectionChanged.IsBound());
 	TestFalse(TEXT("파괴 후 Dispatch 델리게이트 잔류 0"), Fixture.Manager->OnPetCommandDispatched.IsBound());
 	TestFalse(TEXT("파괴 후 Focus 델리게이트 잔류 0"), Fixture.PC->OnPetCommandFocusChanged.IsBound());
 	TestFalse(TEXT("파괴 후 Pet1 결과 델리게이트 잔류 0"), Pet1->OnPetCommandResults.IsBound());
+	TestFalse(TEXT("파괴 후 Pet2 결과 델리게이트 잔류 0"), Pet2->OnPetCommandResults.IsBound());
 
 	TStrongObjectPtr<UPlayerHUDWidget> RecreatedHUD(NewObject<UPlayerHUDWidget>(Fixture.PC));
 	FPetP08InputTestAccess::SetPlayerHUDWidget(*Fixture.PC, RecreatedHUD.Get());
 	RecreatedHUD->InitializeWidget(Fixture.PlayerChar);
-	TestEqual(TEXT("재생성 HUD Guard 마커 2개 복원"), RecreatedHUD->GetGuardMarkerSnapshots().Num(), 2);
-	if (RecreatedHUD->GetGuardMarkerSnapshots().Num() == 2)
-	{
-		TestTrue(TEXT("재생성 마커 좌표 B 복원"), RecreatedHUD->GetGuardMarkerSnapshots()[0].Location.Equals(PointB, 0.1f));
-	}
-
-	// 무효 지면(NavSystem 없음/실패) 시 기존 마커 보존
-	TestTrue(TEXT("Nav 미지원 지점 Guard 거부"), Fixture.PC->TryIssuePetGuardAtLocation(PointA).IsEmpty());
-	TestEqual(TEXT("거부 후 기존 마커 2개 보존"), RecreatedHUD->GetGuardMarkerSnapshots().Num(), 2);
-
-	// Reset 및 제거 후 잔류 0
-	Fixture.PC->HandlePetResetInput();
-	TestTrue(TEXT("Reset 후 Guard 마커 잔류 0"), RecreatedHUD->GetGuardMarkerSnapshots().IsEmpty());
+	TestTrue(TEXT("재생성 HUD의 Selection 구독 복원"), Fixture.Manager->OnPetCommandSelectionChanged.IsBound());
+	TestTrue(TEXT("재생성 HUD의 Pet 결과 구독 복원"), Pet1->OnPetCommandResults.IsBound());
 
 	RecreatedHUD->NativeDestruct();
 	RecreatedHUD.Reset();
@@ -395,7 +362,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP08InputIsolationAndAssetsTest,
 
 bool FPetP08InputIsolationAndAssetsTest::RunTest(const FString& Parameters)
 {
-	// 1. P08 SetupAssets 산출물 (16개 InputAction, IMC 기존 10 + 신규 16, BP_PlayerCharacter CDO 바인딩) 검증
+	// 1. 저장된 16개 키·액션 대응과 BP_PlayerCharacter CDO 참조 검증
 	const UInputMappingContext* IMC = LoadObject<UInputMappingContext>(
 		nullptr, TEXT("/Game/EnhacedInput/IMC_PlayerInputMappingContext.IMC_PlayerInputMappingContext"));
 	const UBlueprint* PlayerBP = LoadObject<UBlueprint>(
@@ -404,10 +371,11 @@ bool FPetP08InputIsolationAndAssetsTest::RunTest(const FString& Parameters)
 		&& TestNotNull(TEXT("BP_PlayerCharacter 로드"), PlayerBP)
 		&& TestNotNull(TEXT("BP_PlayerCharacter GeneratedClass"), PlayerBP->GeneratedClass.Get()))
 	{
-		TestTrue(TEXT("IMC 매핑 수 >= 26 (기존 10 + P08 16)"), IMC->GetMappings().Num() >= 26);
-		if (const APlayerCharacter* CDO = Cast<APlayerCharacter>(PlayerBP->GeneratedClass->GetDefaultObject()))
+		TestTrue(TEXT("IMC 기존 매핑과 Pet 매핑 수 유지 (최소 26)"), IMC->GetMappings().Num() >= 26);
+		const APlayerCharacter* CDO = Cast<APlayerCharacter>(PlayerBP->GeneratedClass->GetDefaultObject());
+		if (TestNotNull(TEXT("BP_PlayerCharacter CDO"), CDO))
 		{
-			FPetP08InputTestAccess::VerifyPlayerCharacterBindings(*CDO, *this);
+			FPetP08InputTestAccess::VerifyPlayerCharacterBindings(*CDO, *IMC, *this);
 		}
 	}
 
@@ -474,6 +442,21 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP08FocusAttackIndependenceTest,
 
 bool FPetP08FocusAttackIndependenceTest::RunTest(const FString& Parameters)
 {
+	// 직접 지시가 없는 자율 행동과 이전 실행 키 전환 상태 구분
+	FPetCommandState AutonomousState;
+	AutonomousState.LifeGeneration = 1;
+	AutonomousState.Tactic = EPetTactic::Free;
+	FPetAIExecutionKey AutonomousKey;
+	AutonomousKey.LifeGeneration = AutonomousState.LifeGeneration;
+	AutonomousKey.Action = EPetAIAction::Roaming;
+	const auto RoamingOverlay = UPetDebugComponent::BuildCommandOverlayLines(AutonomousState, &AutonomousKey, true, true);
+	TestTrue(TEXT("Free 전술과 지시 없는 자율 순찰 표시"),
+		RoamingOverlay.Tactic.Contains(TEXT("Free")) && RoamingOverlay.Order.Contains(TEXT("지시 없음 · 자율 순찰 중")));
+	AutonomousKey.OrderSequence = 2;
+	const auto PreviousOrder = UPetDebugComponent::BuildCommandOverlayLines(AutonomousState, &AutonomousKey, true, true);
+	TestEqual(TEXT("끝난 직접 지시의 실행을 자율 행동으로 표시하지 않음"),
+		PreviousOrder.Order, FString(TEXT("지시 없음 · 전환 중")));
+
 	const TSharedRef<FP08IsolatedWorldFixture> Fixture = MakeShared<FP08IsolatedWorldFixture>();
 	if (!Fixture->Initialize(*this))
 	{
@@ -533,12 +516,57 @@ bool FPetP08FocusAttackIndependenceTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Pet 2 활성 명령 대상 B 일치"),
 			Pet2->GetCommandState().Active.IsSet() && Pet2->GetCommandState().Active->Command.Enemy.Actor.Get() == EnemyB);
 
+		// 공용 Focus가 바뀌어도 오버레이는 펫별 명령 스냅샷을 표시
+		const FPetCommandState AttackState = Pet1->GetCommandState();
+		FPetCommandState SkillState = Pet2->GetCommandState();
+		if (AttackState.Active.IsSet() && SkillState.Active.IsSet())
+		{
+			FPetAIExecutionKey AttackKey;
+			AttackKey.LifeGeneration = AttackState.LifeGeneration;
+			AttackKey.OrderSequence = AttackState.Active->Command.OrderSequence;
+			AttackKey.ActionGeneration = AttackState.Active->ActionGeneration;
+			AttackKey.Action = EPetAIAction::Approaching;
+			const auto AttackOverlay = UPetDebugComponent::BuildCommandOverlayLines(AttackState, &AttackKey, true, true);
+			TestTrue(TEXT("Pet 1 오버레이는 Enemy A 접근 표시"),
+				AttackOverlay.Order.Contains(EnemyA->GetActorNameOrLabel().Right(6))
+				&& AttackOverlay.Order.Contains(TEXT("접근 중")));
+
+			FPetAIExecutionKey SkillKey;
+			SkillKey.LifeGeneration = SkillState.LifeGeneration;
+			SkillKey.OrderSequence = SkillState.Active->Command.OrderSequence;
+			SkillKey.ActionGeneration = SkillState.Active->ActionGeneration;
+			SkillKey.Action = EPetAIAction::Casting;
+			SkillState.Tactic = EPetTactic::Guard;
+			SkillState.bStop = true;
+			SkillState.bAutoSkill = false;
+			SkillState.Pending.Emplace().Kind = EPetCommandKind::Recall;
+			SkillState.Resume.Emplace().Kind = EPetCommandKind::Attack;
+			const auto SkillOverlay = UPetDebugComponent::BuildCommandOverlayLines(SkillState, &SkillKey, true, true);
+			TestTrue(TEXT("Pet 2 오버레이는 Enemy B 시전 및 Guard·정지 설정 표시"),
+				SkillOverlay.Order.Contains(EnemyB->GetActorNameOrLabel().Right(6))
+				&& SkillOverlay.Order.Contains(TEXT("시전 중"))
+				&& SkillOverlay.Tactic.Contains(TEXT("Guard · 정지 켜짐 · 자동 스킬 꺼짐")));
+			TestEqual(TEXT("대기 지시와 재개 후보의 줄 분리"), SkillOverlay.Queue, FString(TEXT("대기  귀환 · 재개 후보  공격")));
+
+			++SkillKey.ActionGeneration;
+			const auto Switching = UPetDebugComponent::BuildCommandOverlayLines(SkillState, &SkillKey, true, true);
+			TestTrue(TEXT("이전 실행 세대는 시전 대신 전환으로 표시"), Switching.Order.EndsWith(TEXT("전환 중")));
+			const auto Downed = UPetDebugComponent::BuildCommandOverlayLines(SkillState, &SkillKey, true, false);
+			TestEqual(TEXT("다운 표시가 활성 지시보다 우선"), Downed.Order, FString(TEXT("지시  다운")));
+			TestTrue(TEXT("다운 상태에서 대기 줄 숨김"), Downed.Queue.IsEmpty());
+		}
+
 		// 4. 실패한 복합 Focus+Attack 입력 → 기존 Focus B 재사용 금지 및 명령 발령 0건
 		const uint64 SeqBeforeFail = Fixture->Manager->GetLastOrderSequence();
 		TestTrue(TEXT("nullptr 복합 입력 발령 0건"), Fixture->PC->TryIssuePetCombinedFocusAttack(nullptr).IsEmpty());
 		TestEqual(TEXT("실패 복합 입력 시 OrderSequence 불변"), Fixture->Manager->GetLastOrderSequence(), SeqBeforeFail);
 
 		EnemyB->DeactivateActor_Implementation();
+		if (SkillState.Active.IsSet())
+		{
+			const auto LostTarget = UPetDebugComponent::BuildCommandOverlayLines(SkillState, nullptr, true, true);
+			TestTrue(TEXT("비활성 적은 마지막 대상 이름 대신 대상 상실 표시"), LostTarget.Order.EndsWith(TEXT("대상 상실")));
+		}
 		TestTrue(TEXT("비활성 적 복합 입력 발령 0건"), Fixture->PC->TryIssuePetCombinedFocusAttack(EnemyB).IsEmpty());
 		TestEqual(TEXT("비활성 적 복합 입력 시 OrderSequence 불변"), Fixture->Manager->GetLastOrderSequence(), SeqBeforeFail);
 		return true;
@@ -547,134 +575,4 @@ bool FPetP08FocusAttackIndependenceTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetP08PetTestBatchAndEligibilityTests,
-	"BornToEndure.PetAI.P08.T08eh.PetTestBatchController", P08TestFlags)
-
-bool FPetP08PetTestBatchAndEligibilityTests::RunTest(const FString& Parameters)
-{
-	// 1. T08e: 환경 자격 분류 및 PetTest 대시보드 행 구성 검증
-	TestEqual(TEXT("T03b는 PetTest 안전"),
-		FPetQABatchController::GetScenarioEligibility(TEXT("T03b_IdleDowned")),
-		EPetQAEnvironmentEligibility::SafeInPetTestAndIsolated);
-	TestEqual(TEXT("T04cd는 격리 레벨 전용"),
-		FPetQABatchController::GetScenarioEligibility(TEXT("T04cd_DisconnectedAndOffset")),
-		EPetQAEnvironmentEligibility::IsolatedLevelOnly);
-	TestEqual(TEXT("T08a는 PetTest 안전"),
-		FPetQABatchController::GetScenarioEligibility(TEXT("T08a_SelectionAndSkillKeys")),
-		EPetQAEnvironmentEligibility::SafeInPetTestAndIsolated);
-	TestEqual(TEXT("T08d는 격리 레벨 전용"),
-		FPetQABatchController::GetScenarioEligibility(TEXT("T08d_FixtureReuseAndCleanupLatch")),
-		EPetQAEnvironmentEligibility::IsolatedLevelOnly);
-
-	// 2. T08e / T08h: 표시 필터 독립성, 중복 배치 거부, Skipped 라우팅, Cleanup 실패 잠금 및 재초기화 검증
-	FPetQABatchController::FPanelState Panel;
-	Panel.WorldKind = EPetQAWorldKind::PetTest;
-	for (const FPetQAScenarioSpec& Spec : FPetQABatchController::GetRegisteredScenarioSpecs())
-	{
-		FPetQABatchController::FTestEntry Entry;
-		Entry.ActorName = Spec.ActorName;
-		Entry.ScenarioId = Spec.ScenarioId;
-		Entry.Phase = Spec.Phase;
-		Entry.ShortId = Spec.ShortId;
-		Entry.Title = Spec.Title;
-		Entry.Eligibility = Spec.Eligibility;
-		Panel.Entries.Add(MoveTemp(Entry));
-	}
-
-	// 표시/검색 필터를 걸어도 RunAll 대상 수는 전체와 동일해야 함
-	Panel.PhaseFilter = TEXT("P08");
-	Panel.StatusFilter = GameQA::EStatusFilter::Failed;
-	FCStringAnsi::Strcpy(Panel.Search, "NonExistentSearchString");
-
-	GameQA::FGameQADashboardAction RunAllAction;
-	RunAllAction.Command = GameQA::EGameQADashboardCommand::RunAll;
-	TestTrue(TEXT("RunAll 수락"), FPetQABatchController::ApplyDashboardAction(Panel, RunAllAction, false));
-	TestTrue(TEXT("배치 실행 상태 진입"), Panel.bBatchRunning);
-	TestEqual(TEXT("표시 필터와 무관하게 전체 시나리오 큐잉"), Panel.BatchTargets.Num(), Panel.Entries.Num());
-
-	// 실행 중 중복 RunAll / RunSelected / RetryFailed 거부 및 기존 배치 보존
-	const int32 ExpectedTargets = Panel.BatchTargets.Num();
-	TestFalse(TEXT("중복 RunAll 거부"), FPetQABatchController::ApplyDashboardAction(Panel, RunAllAction, false));
-	TestFalse(TEXT("중복 요청 오류 메시지 존재"), Panel.RequestError.IsEmpty());
-
-	GameQA::FGameQADashboardAction RunSelectedAction;
-	RunSelectedAction.Command = GameQA::EGameQADashboardCommand::RunSelected;
-	RunSelectedAction.EntryIndex = 0;
-	TestFalse(TEXT("배치 중 RunSelected 거부"), FPetQABatchController::ApplyDashboardAction(Panel, RunSelectedAction, false));
-	TestEqual(TEXT("중복 거부 후 기존 배치 대상 보존"), Panel.BatchTargets.Num(), ExpectedTargets);
-
-	// T08f: Abort 요청 시 배치 즉시 종료 확인
-	GameQA::FGameQADashboardAction AbortAction;
-	AbortAction.Command = GameQA::EGameQADashboardCommand::Abort;
-	TestTrue(TEXT("Abort 요청 수락"), FPetQABatchController::ApplyDashboardAction(Panel, AbortAction, false));
-	TestTrue(TEXT("Abort 플래그 설정"), Panel.bAbortQueued);
-
-	// T08h: 유효 Game World 컨텍스트에서 PetTest 미지원 시나리오 Skipped 처리 및 Cleanup 실패 잠금 검증
-	UGameInstance* DummyInstance = NewObject<UGameInstance>(GEngine);
-	DummyInstance->AddToRoot();
-	DummyInstance->InitializeStandalone();
-	UWorld* DummyWorld = DummyInstance->GetWorld();
-	Panel.bBatchRunning = false;
-	Panel.bAbortQueued = false;
-	Panel.QueuedStartIndex = INDEX_NONE;
-	Panel.BatchTargets.Reset();
-	Panel.BatchResults.Reset();
-	Panel.BatchIndex = INDEX_NONE;
-
-	// 격리 전용 항목 하나가 RetryFailed 대상(Failed)으로 남아 있고, 다른 안전 항목은 Passed(Cleanup 실패)로 설정
-	const int32 IsolatedIndex = Panel.Entries.IndexOfByPredicate([](const FPetQABatchController::FTestEntry& E)
-	{
-		return E.Eligibility == EPetQAEnvironmentEligibility::IsolatedLevelOnly;
-	});
-	TestTrue(TEXT("격리 전용 항목 존재"), IsolatedIndex != INDEX_NONE);
-	Panel.Entries[IsolatedIndex].Diagnostic.LastStage = GameQA::EGameQATestState::Failed;
-
-	GameQA::FGameQADashboardAction RetryAction;
-	RetryAction.Command = GameQA::EGameQADashboardCommand::RetryFailed;
-	TestTrue(TEXT("RetryFailed 수락"), FPetQABatchController::ApplyDashboardAction(Panel, RetryAction, false));
-	TestEqual(TEXT("RetryFailed 대상에 Failed 항목 포함"), Panel.BatchTargets.Num(), 1);
-
-	FPetQABatchController::TickPanel(DummyWorld, Panel, 0.016f);
-	TestEqual(TEXT("PetTest에서 격리 전용 시나리오 Skipped 기록"),
-		Panel.Entries[IsolatedIndex].Diagnostic.LastStage, GameQA::EGameQATestState::Skipped);
-	TestTrue(TEXT("Skipped 사유에 L_PetCommands 안내 포함"),
-		Panel.Entries[IsolatedIndex].Diagnostic.Summary.Contains(TEXT("/Game/Tests/PetAI/L_PetCommands")));
-	TestFalse(TEXT("Skipped 완료 후 배치 종료"), Panel.bBatchRunning);
-
-	// Cleanup 실패 주입 시 후속 실행 모두 차단 및 Reset 후에도 잠금 유지 확인
-	Panel.bBatchRunning = true;
-	Panel.BatchTargets = { IsolatedIndex, 0 };
-	Panel.BatchResults.Reset();
-	Panel.BatchIndex = 0;
-	Panel.Entries[IsolatedIndex].Diagnostic.LastStage = GameQA::EGameQATestState::Passed;
-	Panel.Entries[IsolatedIndex].Diagnostic.bCleanupSucceeded = false;
-
-	FPetQABatchController::TickPanel(DummyWorld, Panel, 0.016f);
-	TestTrue(TEXT("Cleanup 실패 후 재초기화 잠금 활성화"), Panel.bWorldRequiresReinit);
-	TestFalse(TEXT("Cleanup 실패 후 배치 즉시 중단"), Panel.bBatchRunning);
-	TestEqual(TEXT("Cleanup 실패 후 후속 시나리오 시작 0건"), Panel.BatchResults.Num(), 1);
-	TestFalse(TEXT("잠금 상태에서 RunAll 차단"), FPetQABatchController::ApplyDashboardAction(Panel, RunAllAction, false));
-	TestFalse(TEXT("잠금 상태에서 RunSelected 차단"), FPetQABatchController::ApplyDashboardAction(Panel, RunSelectedAction, false));
-
-	GameQA::FGameQADashboardAction ResetAction;
-	ResetAction.Command = GameQA::EGameQADashboardCommand::Reset;
-	TestTrue(TEXT("Reset 요청 수락"), FPetQABatchController::ApplyDashboardAction(Panel, ResetAction, false));
-	FPetQABatchController::TickPanel(DummyWorld, Panel, 0.016f);
-	TestTrue(TEXT("Reset 후에도 Cleanup 실패 잠금 유지"), Panel.bWorldRequiresReinit);
-	TestFalse(TEXT("Reset 후에도 RunAll 계속 차단"), FPetQABatchController::ApplyDashboardAction(Panel, RunAllAction, false));
-
-	// 새 월드 재초기화 시 잠금 해제 확인
-	FPetQABatchController::FPanelState FreshPanel;
-	FPetQABatchController::InitializePanel(DummyWorld, FreshPanel);
-	TestFalse(TEXT("새 월드 초기화 시 잠금 없음"), FreshPanel.bWorldRequiresReinit);
-
-	DummyInstance->Shutdown();
-	if (GEngine && DummyWorld)
-	{
-		GEngine->DestroyWorldContext(DummyWorld);
-		DummyWorld->DestroyWorld(false);
-	}
-	DummyInstance->RemoveFromRoot();
-	return true;
-}
 #endif

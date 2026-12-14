@@ -1,136 +1,211 @@
-﻿#include "Core/BornToEndureGameModeBase.h"
-#include "BornToEndureGameModeBase.h"
+﻿/**
+ * @file BornToEndureGameModeBase.cpp
+ * @brief 웨이브 준비와 대기 시간이 완료된 후에만 전투 시간을 진행합니다.
+ */
+#include "Core/BornToEndureGameModeBase.h"
+
 #include "Actors/EnemySpawnDirector.h"
-#include "Kismet/GameplayStatics.h"
 #include "Character/Player/PlayerCharacter.h"
 #include "Component/PlayerHealthComponent.h"
+#include "Component/PlayerExperienceComponent.h"
+#include "Data/EnemyPreparedValues.h"
+#include "Kismet/GameplayStatics.h"
+#include "TimerManager.h"
 
 void ABornToEndureGameModeBase::StartGame()
 {
-	UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] 게임 시작!"));
-
+	if (GameState == EGameState::Playing)
+	{
+		return;
+	}
 	CurrentWave = 1;
+	EnemyRewardRunId = FGuid::NewGuid();
+	EnemyRewardRecipient.Reset();
 	GameState = EGameState::Playing;
 	StartPlayTime = GetWorld()->GetTimeSeconds();
-	UpdateWaveDifficulty(CurrentWave);
-	SetSpawnEnemies();
-
-	GetWorldTimerManager().SetTimer(WaveTimerHandle, this, &ABornToEndureGameModeBase::StartWave, 10.0f, true);
-	UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] 10초 뒤 %d 웨이브가 시작된다!"), CurrentWave);
+	PrepareWave(false);
 }
+
+bool ABornToEndureGameModeBase::RegisterEnemyRewardRecipient(UPlayerExperienceComponent& Experience)
+{
+	if (GameState != EGameState::Playing || (EnemyRewardRecipient.IsValid() && EnemyRewardRecipient.Get() != &Experience))
+	{
+		return false;
+	}
+	EnemyRewardRecipient = &Experience;
+	Experience.BeginEnemyRewardRun(EnemyRewardRunId);
+	return true;
+}
+
 void ABornToEndureGameModeBase::EndGame()
 {
 	GameState = EGameState::GameOver;
-	if (EnemySpawnDirector)
+	bWarmupComplete = false;
+	bWaveActive = false;
+	if (UPlayerExperienceComponent* Experience = EnemyRewardRecipient.Get())
+	{
+		Experience->EndEnemyRewardRun(EnemyRewardRunId);
+	}
+	GetWorldTimerManager().ClearTimer(WaveTimerHandle);
+	if (IsValid(EnemySpawnDirector))
 	{
 		EnemySpawnDirector->StopWeaveSpawning();
-		//EnemySpawnDirector->KillAllEnemies();
+		EnemySpawnDirector->KillAllEnemies();
 	}
-	else
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] EnemySpawnDirector가 설정되지 않았습니다."));
-	}
+}
 
+void ABornToEndureGameModeBase::PrepareWave(bool bSkipWarmup)
+{
 	GetWorldTimerManager().ClearTimer(WaveTimerHandle);
-	UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] 게임 종료!"));
+	bWaveActive = false;
+	bWarmupComplete = bSkipWarmup;
+	SetSpawnEnemies();
+	if (!bWarmupComplete)
+	{
+		GetWorldTimerManager().SetTimer(WaveTimerHandle, this, &ABornToEndureGameModeBase::StartWave, 10.f, false);
+	}
+	TryStartPreparedWave();
 }
 
 void ABornToEndureGameModeBase::StartWave()
 {
-	UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] 웨이브 생성!"));
-
-	if (EnemySpawnDirector)
+	if (GameState == EGameState::Playing && !bWaveActive)
 	{
-		EnemySpawnDirector->StartWeaveSpawning();
 		GetWorldTimerManager().ClearTimer(WaveTimerHandle);
-		GetWorldTimerManager().SetTimer(WaveTimerHandle, this, &ABornToEndureGameModeBase::EndWave, 60.0f, true);
-	}
-	else
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] EnemySpawnDirector가 설정되지 않았습니다."));
+		bWarmupComplete = true;
+		TryStartPreparedWave();
 	}
 }
+
+void ABornToEndureGameModeBase::OnEnemyWavePrepared(const AEnemySpawnDirector& Director)
+{
+	if (&Director == EnemySpawnDirector.Get())
+	{
+		TryStartPreparedWave();
+	}
+}
+
+void ABornToEndureGameModeBase::TryStartPreparedWave()
+{
+	if (GameState != EGameState::Playing || bWaveActive || !bWarmupComplete || !IsValid(EnemySpawnDirector))
+	{
+		return;
+	}
+	const float Duration = EnemySpawnDirector->GetPreparedDuration(CurrentWave);
+	if (Duration <= 0.f)
+	{
+		return;
+	}
+
+	// 첫 스폰 시도 전에 웨이브 시계와 진행 상태 확정
+	bWaveActive = true;
+	GetWorldTimerManager().SetTimer(WaveTimerHandle, this, &ABornToEndureGameModeBase::EndWave, Duration, false);
+	EnemySpawnDirector->StartWeaveSpawning();
+}
+
 void ABornToEndureGameModeBase::EndWave()
 {
-	EnemySpawnDirector->StopWeaveSpawning();
+	if (GameState == EGameState::Playing && bWaveActive)
+	{
+		AdvanceWave(false);
+	}
+}
 
-	UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] 웨이브 종료!"));
-	GetWorldTimerManager().ClearTimer(WaveTimerHandle);
+void ABornToEndureGameModeBase::AdvanceWave(bool bSkipWarmup)
+{
+	if (CurrentWave == MAX_int32)
+	{
+		EndGame();
+		return;
+	}
+	++CurrentWave;
+	PrepareWave(bSkipWarmup);
+}
 
-	// 웨이브 증가 및 보상 등의 로직 추가 가능
-	CurrentWave++;
-	UpdateWaveDifficulty(CurrentWave);
-	SetSpawnEnemies();
-	GetWorldTimerManager().SetTimer(WaveTimerHandle, this, &ABornToEndureGameModeBase::StartWave, 10.0f, true);
-	UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] 10초 뒤 %d 웨이브가 다시 시작된다!"), CurrentWave);
+bool ABornToEndureGameModeBase::CanSkipToNextWave() const
+{
+	return GameState == EGameState::Playing && IsValid(EnemySpawnDirector) && (bWaveActive || !bWarmupComplete);
 }
 
 bool ABornToEndureGameModeBase::SkipToNextWave()
 {
-	EndWave();
-	StartWave();
+	if (!CanSkipToNextWave())
+	{
+		return false;
+	}
+	if (bWaveActive)
+	{
+		AdvanceWave(true);
+	}
+	else
+	{
+		StartWave();
+	}
 	return true;
 }
 
 void ABornToEndureGameModeBase::SetSpawnEnemies()
 {
-	EnemySpawnDirector->SetSpawnEnemies(CurrentWave, CurrentDifficulty);
-}
+	if (!IsValid(EnemySpawnDirector))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] 스폰 디렉터 누락"));
+		return;
+	}
 
+	// 잘못된 다음 요청이 이전 웨이브 준비를 이어받지 않도록 취소
+	EnemySpawnDirector->StopWeaveSpawning();
+	bool bHasExplicitFinal = false;
+	const FSpawnEnemyDataRow* Row = EnemySpawnDirector->FindWaveRow(CurrentWave, bHasExplicitFinal);
+	if (!Row || !UpdateWaveDifficulty(bHasExplicitFinal))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] 웨이브 행 또는 난이도 거부 웨이브=%d"), CurrentWave);
+		return;
+	}
+	EnemySpawnDirector->SetSpawnEnemies(CurrentWave, *Row, CurrentDifficulty);
+}
 
 void ABornToEndureGameModeBase::BeginPlay()
 {
 	Super::BeginPlay();
-	EnemySpawnDirector = Cast<AEnemySpawnDirector>(UGameplayStatics::GetActorOfClass(GetWorld(), AEnemySpawnDirector::StaticClass()));
-	if (EnemySpawnDirector)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] EnemySpawnDirector가 설정되었습니다."));
-	}
-	else
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] EnemySpawnDirector가 설정되지 않았습니다."));
-	}
-
-	// 플레이어 사망 시 Delegate 구독
-	APlayerCharacter* Player = Cast<APlayerCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0));
-	UPlayerHealthComponent* PlayerHealthComp = Player ? Player->FindComponentByClass<UPlayerHealthComponent>() : nullptr;
-	if (PlayerHealthComp)
-	{
-		PlayerHealthComp->OnPlayerDeath.AddUObject(this, &ABornToEndureGameModeBase::EndGame);
-	}
-
 	CurrentWave = 1;
-	StartPlayTime = 0.0f;
-	//CurrentPlayTime = 0.0f;
+	StartPlayTime = 0.0;
 	GameState = EGameState::WatingToStart;
-
-
+	EnemySpawnDirector = Cast<AEnemySpawnDirector>(UGameplayStatics::GetActorOfClass(this, AEnemySpawnDirector::StaticClass()));
+	if (APlayerCharacter* Player = Cast<APlayerCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+	{
+		BoundPlayerHealth = Player->GetPlayerHealthComp();
+		if (UPlayerHealthComponent* Health = BoundPlayerHealth.Get())
+		{
+			Health->OnPlayerDeath.AddUObject(this, &ABornToEndureGameModeBase::EndGame);
+		}
+	}
 }
 
-void ABornToEndureGameModeBase::UpdateWaveDifficulty(int32 Wave)
+void ABornToEndureGameModeBase::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	HealthCurve.Eval(
-		static_cast<float>(Wave),
-		&CurrentDifficulty.HealthMultiplier,
-		TEXT("HealthCurve")
-	);
+	if (UPlayerHealthComponent* Health = BoundPlayerHealth.Get())
+	{
+		Health->OnPlayerDeath.RemoveAll(this);
+	}
+	EndGame();
+	Super::EndPlay(EndPlayReason);
+}
 
-	GoldCurve.Eval(
-		static_cast<float>(Wave),
-		&CurrentDifficulty.GoldMultiplier,
-		TEXT("GoldCurve")
-	);
-
-	ExpCurve.Eval(
-		static_cast<float>(Wave),
-		&CurrentDifficulty.ExpMultiplier,
-		TEXT("ExpCurve")
-	);
-
-	UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] 웨이브 %d 난이도 업데이트: 체력 배율 %.2f, 골드 배율 %.2f, 경험치 배율 %.2f"),
-		Wave,
-		CurrentDifficulty.HealthMultiplier,
-		CurrentDifficulty.GoldMultiplier,
-		CurrentDifficulty.ExpMultiplier
-	);
+bool ABornToEndureGameModeBase::UpdateWaveDifficulty(bool bRequireAllCurves)
+{
+	FWaveDifficultyValues Next;
+	const auto Sample = [this, bRequireAllCurves](const FCurveTableRowHandle& Handle, float& Value)
+	{
+		return (!bRequireAllCurves && Handle.IsNull())
+			|| FEnemyPreparedWave::TrySampleDifficulty(Handle, CurrentWave, Value);
+	};
+	if (!Sample(HealthCurve, Next.HealthMultiplier) || Next.HealthMultiplier <= 0.f
+		|| !Sample(AttackCurve, Next.AttackMultiplier) || !Sample(DefenseCurve, Next.DefenseMultiplier)
+		|| !Sample(SpeedCurve, Next.SpeedMultiplier) || !Sample(ExpCurve, Next.ExpMultiplier)
+		|| !Sample(GoldCurve, Next.GoldMultiplier))
+	{
+		return false;
+	}
+	CurrentDifficulty = Next;
+	return true;
 }

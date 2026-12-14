@@ -27,7 +27,7 @@ This system executes Pet basic attacks, Pet active skills, weapon and projectile
 |---|---|---|
 | `UPetCombatComponent` (`UActorComponent`) | Per-Pet combat hub: transactional weapon equip (`PrepareWeapon`, `CommitPreparedWeapon`, `DiscardPreparedWeapon`, `UnequipWeapon`, `ShutdownCombat`), target eligibility separation (`EPetTargetEligibility`, `EvaluateCombatTargetEligibility`, `IsValidAttackTargetRef`), generation-fixed basic attack loop with single firing authority (`GrantNormalAttackAuthority`, `RevokeNormalAttackAuthority`, `HasNormalAttackAuthority`, `SetAttackTarget`, `StartAttack`, `ExecuteAttack`, `BuildAttackInfo`, `OnStatChanged`), and active skills (`InitializeActiveSkill`, `SetActiveSkillOverride`, `CanUseActiveSkill`, `TryUseActiveSkill`, `CompleteActiveSkillCast`, `CancelActiveSkill`, `ClearActiveSkillEffects`) | `Source/BornToEndure/Component/PetCombatComponent.h`, `Source/BornToEndure/Component/PetCombatComponent.cpp` |
 | `FCombatHitResolver` / `FCombatHitRequest` | Synchronous hit dispatcher (`ResolveHit(Request, AttackSpec, State)`) | `Source/BornToEndure/Combat/CombatHitResolver.h`, `Source/BornToEndure/Combat/CombatHitResolver.cpp` |
-| `FWeaponEffectExecutor` / `FAreaTickResult` | Pre-damage modifiers (`ApplyBeforeDamage`), post-hit procs (`HandleResolvedHit`, `MatchesHitTrigger`), explosions (`ExecuteExplosion`), area ticks (`ExecuteAreaTick`, `ExecuteSkillAreaHit`) | `Source/BornToEndure/Combat/WeaponEffectExecutor.h`, `Source/BornToEndure/Combat/WeaponEffectExecutor.cpp` |
+| `FWeaponEffectExecutor` / `FWeaponEffectExecution` | Common damage and proc gates, constrained status and child delivery, and area ticks | `Source/BornToEndure/Combat/WeaponEffectExecutor.h`, `Source/BornToEndure/Combat/WeaponEffectExecutor.cpp` |
 | `FRootAttackRuntimeState` / `FWeaponProcKey` / `FWeaponCooldownState` | Per-root-attack deterministic `FRandomStream`, `PerAttack` proc cache, one-shot execution guard, shared `PerWeaponCooldown` table, owns `FCombatCascadeBudget` | `Source/BornToEndure/Combat/RootAttackRuntimeState.h`, `Source/BornToEndure/Combat/RootAttackRuntimeState.cpp` |
 | `FCombatCascadeBudget` / `FCombatCascadeLimits` | Enforces recursion depth, derived spec count, hit request count, and area query target cap | `Source/BornToEndure/Combat/CombatCascadeBudget.h`, `Source/BornToEndure/Combat/CombatCascadeBudget.cpp` |
 | `UWeaponAreaSubsystem` (`UWorldSubsystem`) | World-wide area slot reservation and pool lifecycle (`CanReserveArea`, `TryActivateArea`, `ReleaseArea`, `GetActiveAreas`) | `Source/BornToEndure/Subsystem/WeaponAreaSubsystem.h`, `Source/BornToEndure/Subsystem/WeaponAreaSubsystem.cpp` |
@@ -53,6 +53,7 @@ This system executes Pet basic attacks, Pet active skills, weapon and projectile
      - Generates `RootAttackId`, `ProcAttackScopeId = RootAttackId`, `CascadeId`.
      - Captures Pet identity (`SourceActor`, `SourceController`, `SourcePetRowName`, `SourcePetInstanceId`), weapon `AttackElement`, `bGuaranteeEligibleHitEffects`, and assigns `DamageContext.Target = CurrentTargetRef` directly (never re-capturing `CurrentTarget` at fire time).
      - Copies `OnHitEffects` and `BeforeDamage`-filtered `EventEffects` from `EffectAssetLease->GetWeapon()`, allocates `FRootAttackRuntimeState` (binding `WeaponCooldownState`) **only when** `EffectAssetLease->GetWeapon()` has non-empty `OnHitEffects` or `BeforeDamageEffects`, and computes `DamageBeforeTargetModifiers = AttackPower * (bIsCritical ? CriticalDamage : 1.f) * (1.0f + ElementBonus)`. (A direct single-shot `OnAttack(TargetLocation)` entry also exists via `APetCompanionCharacter`.)
+     - The `DT_WeaponItem` row `Weapon_Wind_01` points to `/Game/Data/Items/WeaponItems/FireWeaopnItems/DA_Weapon_Wind_01`. Its `OnHitEffects` and `EventEffects` arrays are empty. Its shot carries direct damage with zero hit-effect bindings and no `FRootAttackRuntimeState`.
    - `AFireWeapon::OnAttack` requests a pooled `ABaseProjectile` from `UObjectPoolSubsystem`, sets transform/scale/owner/instigator, invokes `TryFireProjectile` (assigns `AttackInstanceId`, sets velocity, ignores source and source owner, arms `LifeSpanTimerHandle`, enables `QueryAndPhysics` collision, activates Niagara/Audio), and plays weapon attack VFX/SFX.
 2. **Active Skill (`UPetCombatComponent`):**
    - `TryUseActiveSkill(Target)` validates `CanUseActiveSkill`, snapshots `FActiveSkillCast` (`FCombatAttackSpec` + `EffectiveActiveSkillLease`), sets `ActiveSkillReadyAt = Now + CooldownSeconds` (cooldown persists across synergy-driven skill overrides), stops basic attacks (`StopAttack()`), and either arms `ActiveSkillCastTimer` (`CastSeconds > 0`) or calls `CompleteActiveSkillCast` immediately.
@@ -65,44 +66,50 @@ This system executes Pet basic attacks, Pet active skills, weapon and projectile
 
 ### 3.2 Hit Resolution and Weapon Effect Cascade
 
+Pet release captures the owning PlayerState and reward run ID in the damage context. Direct Player ingress can derive credit from the current instigator. Child and periodic damage preserve the source context, and prepared Enemy settlement compares that credit to the registered progression recipient.
+
+The following describes the worktree source at the P02 pause. The initial build passed. Subsequent review corrections await rebuild and native verification. See the [P02 execution record](../Plans/EnemyCombatRework/ExecutionPlans/P02_ChangePlan.md#progress-record-and-resume-point).
+
 ```mermaid
 flowchart TD
     Impact["ABaseProjectile::OnProjectileHit\n(Guard active & !bImpactHandled;\nmove Spec/State/Lease to stack)"] --> Resolve["FCombatHitResolver::ResolveHit"]
     SkillArea["UPetCombatComponent::CompleteActiveSkillCast\n-> FWeaponEffectExecutor::ExecuteSkillAreaHit"] --> Resolve
     AreaTick["AWeaponAreaActor::ProcessAttackTick\n-> FWeaponEffectExecutor::ExecuteAreaTick\n(New independent CascadeId per tick)"] --> Resolve
 
-    Resolve --> PreGuard{"Enemy valid, BaseDamage > 0,\nCanAcceptCombatHit (AttackId dedupe),\nCascadeBudget.TryConsumeHitRequest?"}
+    Resolve --> PreGuard{"Receiver and life valid,\nHP write allowed, request unspent?"}
     PreGuard -- No --> Reject["Return unaccepted FCombatHitResult"]
     PreGuard -- Yes --> ReadyPre{"bRuntimeReady\n(State != nullptr)?"}
     ReadyPre -- Yes --> BeforeDmg["FWeaponEffectExecutor::ApplyBeforeDamage\n(UWeaponDamageModifierEffectDataAsset)"]
     ReadyPre -- No --> TakeDmg
-    BeforeDmg --> TakeDmg["Enemy->TakeDamage(Damage, FCombatDamageEvent)\n(See EnemiesAndStatusEffects.md)"]
+    BeforeDmg --> TakeDmg["Receiver commit via private UE dispatch\nHP and terminal state before notifications"]
     TakeDmg --> PostCheck{"bAcceptedHit && bRuntimeReady &&\nOrigin != DamageOverTime?"}
     PostCheck -- No --> ReturnRes["Return FCombatHitResult"]
     PostCheck -- Yes --> OnHit["FWeaponEffectExecutor::HandleResolvedHit\n(MatchesHitTrigger: OnHitConfirmed /\nOnDamageApplied / OnKill)"]
 
-    OnHit --> StatusEff["UStatusWeaponEffectDataAsset\n(Requires Hit.Target.IsCurrent())\n-> Enemy->TryApplyWeaponStatus"]
-    OnHit --> ExplEff["UExplosionWeaponEffectDataAsset\n(TryBeginDerivedSpec(Depth+1),\nSphere ECC_GameTraceChannel3,\nOptional ECC_WorldStatic LOS)"]
+    OnHit --> StatusEff["Status definition\n-> Current ICombatReceiver with status support"]
+    OnHit --> ExplEff["Derived effect definition\n(Depth + 1, hostile targets, optional static LOS)"]
     ExplEff -->|"Derived EffectChild (Depth + 1)\n-> post-ResolveHit 2D LaunchCharacter\nif AppliedDamage > 0 && !bKilled"| Resolve
     OnHit --> AreaEff["UAreaWeaponEffectDataAsset\n(Floor trace +10..-500cm,\nCanReserveArea -> TryActivateArea)"]
     AreaEff -.->|"Async FTimerManager ticks"| AreaTick
 ```
 
-- **Attack lineage & duplicate-hit prevention (`AttackId`):** Each root shot/cast creates a `RootAttackId`, each projectile/area instance creates an `AttackInstanceId`, and each target hit mints a distinct `FCombatHitRequest::AttackId = FGuid::NewGuid()` (`BaseProjectile.cpp`, `WeaponEffectExecutor.cpp`). `FCombatHitResolver::ResolveHit` checks `Enemy->CanAcceptCombatHit(Target, AttackId)`, and `ABaseEnemyCharacter::TakeDamage` rejects duplicate or reentrant hits (`bDamageInProgress`, `!Target.IsCurrent()`, or `AppliedAttackIds.Contains(AttackId)`) before recording `AttackId` per `ActivationGeneration`.
-- **Target ordering & determinism:** `CollectAreaTargets` (`ECC_GameTraceChannel3` sphere overlap) deduplicates enemies and sorts deterministically by `DistSquared`, then case-sensitive `ActorPath`. Callers (`ExecuteExplosion`, `ExecuteSkillAreaHit`, `ExecuteAreaTick`) stop once *accepted* hits reach `MaxTargetsPerAreaQuery = 64` (rejected or LOS-blocked candidates do not consume the cap).
-- **Explosion recursion & area isolation:** Explosions spawn derived `EffectChild` specs at `EffectDepth + 1` sharing `RootAttackId` and `CascadeId` (bounded by `FCombatCascadeBudget`) and apply 2D horizontal `LaunchCharacter` sequentially after each target's `ResolveHit` returns (`AppliedDamage > 0 && !bKilled && IsCurrent()`). Persistent `AWeaponAreaActor` ticks run asynchronously via `FTimerManager` at `EffectDepth = 1` with `Origin = AreaTick`, clear `BeforeDamageEffects`, and start a **new independent** `CascadeId` and `FRootAttackRuntimeState` per tick (skipping missed ticks without burst replay).
+- **Attack lineage and replay:** Root shots and casts carry `RootAttackId`. Deliveries carry `AttackInstanceId`, and each intended target hit uses `FCombatHitRequest::Issue` to bind a one-use `AttackId` to its receiver generation. Copies share consumption. Legacy C++ IDs use an exact, bounded per-life set and fail closed on saturation. Raw UE calls have no cross-call replay identity. Admission and synchronous handoff validation precede effect budget and rolls.
+- **UE compatibility:** General and Point damage use the input amount. Radial uses UE closest-component falloff before the receiver commit, once. The original Point/Radial data accompanies the existing Pawn notification bundle for positive Enemy/Pet HP loss. Player uses the component health/death notifications. `TakeDamage` returns actual HP loss; `FCombatHitResult` gives acceptance, damage, Downed and confirmed death for effect predicates.
+- **Target ordering and determinism:** Area queries use channel 3 for Enemy-side receivers and channel 4 plus Pawn for Player-side receivers, selected by attack source side. Candidates are deduplicated, screened by current life and sorted by squared distance then case-sensitive actor path. Each query stops at 64 accepted targets. Projectiles preserve the aimed life for the same actor and capture a life for a different interception.
+- **Definition behavior:** `UWeaponEffectDataAsset` declares supported triggers and scopes, validation, assets and native behavior. Pre-damage effects provide value calculations. Hit definitions prepare through `FWeaponEffectExecution`, and mutation helpers authorize gameplay only after the shared executor approves the roll and any once-only emission. `PrepareOtherTarget` preflights the exact scaled child request and `HitSelectedTarget` submits it once behind that gate. PerAttack status shares a roll across eligible hits.
+- **Ancestry and lifetime:** Children use their definition's explicit hit effects and carry source, impact and weapon or skill leases. Each child edge increments depth. Timed areas keep that depth, share the originating 32-emitter budget and equipped cooldown owner, and use fresh immediate cascades per tick. Areas stop after at most 256 ticks. Area retirement and projectile reset invalidate their delivery tokens, so committed damage survives while old descendants and subsequent cues stop. Missed area ticks are skipped.
 
 ### 3.3 Async Asset Preloading and Lease Ownership
 
 - **`FWeaponEffectAssetPreloader` & `FWeaponEffectAssetLease`:**
   - Invoked via `Request(WeaponPath, AdditionalPaths, OnComplete)` (game-thread checked; always completes asynchronously via `AsyncTask(ENamedThreads::GameThread)`).
   - **Caller retention & cancellation:** Both `AsyncTask` and `RequestAsyncLoad` capture only `TWeakPtr<FWeaponEffectAssetPreloader>`. Callers **must retain** the returned `TSharedPtr` (e.g., `UPetItemComponent`, `UPetManagerComponent`), or loading aborts silently without invoking `OnComplete`. `Cancel()` cancels only handles where `IsLoadingInProgress()` is true before resetting `LoadHandles`.
-  - Iteratively discovers and async-loads (`bStartStalled = true` → `StartStalledHandle()`) `WeaponStaticMesh`, recursive `OnHitEffects` / `EventEffects`, `WeaponPrimaryAssetIds`, `ProjectileClass->AppendImpactEffectAssetIds`, `StatusDefinition`, Niagara/Sound assets, and `ActiveSkillOverride`, capped at `MaxPreparationPaths = 256`.
+  - Iteratively async-loads required weapon, mesh, effects, status and caller-supplied paths, capped at 256. Optional weapon, projectile and effect cues run in a best-effort batch after required validation.
   - On validation success, hands all `FStreamableHandle`s to `TSharedPtr<const FWeaponEffectAssetLease>`, which flows from `ABaseWeapon` → `FPetAttackInfo` → stack local in `OnProjectileHit` → `FCombatHitRequest` → `AWeaponAreaActor` so weapon unequip/destruction never unloads assets still used by in-flight projectiles or active zones.
 - **`FPetActiveSkillAssetPreloader` & `FPetActiveSkillAssetLease`:**
   - Discovers `UPetActiveSkillDataAsset` + effect Niagara/Sound + `APetSkillProjectile` subclass + recursive `OnHitEffects`.
-  - **Self-retention & cancellation asymmetry:** Uses `TWeakPtr` on the initial `AsyncTask`, then switches to strong `FStreamableDelegate::CreateSP(AsShared(), ...)` in `LoadBatch` (self-retaining through `Lease->LoadHandles` until batch completion or explicit `Cancel()`, which unconditionally calls `CancelHandle()` on all handles). Unlike `FWeaponEffectAssetPreloader::OnBatchLoaded`, `FPetActiveSkillAssetPreloader::OnBatchLoaded` does not verify that optional Niagara/Sound soft assets resolved.
-  - Stored in `UPetCombatComponent::EffectiveActiveSkillLease` (guarded by `ActiveSkillLoadGeneration`, cancelling prior requests on override change; falls back to `DefaultActiveSkill` if an override fails to load) and propagated through `FActiveSkillCast` → `FCombatAttackSpec` → `APetSkillProjectile`, explosions, and `AWeaponAreaActor` (and directly from `FActiveSkillCast::AssetLease` into `APetSkillHealingAreaActor`).
+  - The caller retains the request through weak async callbacks. Cancel releases handles and suppresses completion. The required graph and projectile class are validated before the optional batch. Skill graphs lack an equipped cooldown owner and reject that scope during validation.
+  - `ActiveSkillLoadGeneration` fences the candidate callback and cancels superseded requests. A failed candidate leaves the ready skill and its lease available without an effective-change notification. If an override fails while no skill is ready, the component can prepare `DefaultActiveSkill` as fallback. A committed `EffectiveActiveSkillLease` flows through `FActiveSkillCast` → `FCombatAttackSpec` → `APetSkillProjectile`, explosions and `AWeaponAreaActor`, and directly into `APetSkillHealingAreaActor`.
 
 ---
 
@@ -133,11 +140,9 @@ flowchart TD
 | `FCombatDamageEvent::ClassID` | `0x42544503` | `Data/CombatDamageEvent.h` |
 
 ### Observed Implementation Caveats (Read-Only Facts)
-- **Nested explosion/area effects silently skip:** `ExecuteExplosion` and `ExecuteAreaTick` do not populate `Request.ImpactPoint` or `Request.AssetLease` on child `FCombatHitRequest`s, so nested explosions/areas inside explosion/area `OnHitEffects` skip at runtime even though asset validation allows them.
-- **Unbound `WeaponCooldownState` on skill/area paths:** `FPetSkillProjectileEffect`, `ExecuteSkillAreaHit`, and `ExecuteAreaTick` construct `FRootAttackRuntimeState` without `BindWeaponCooldownState`, causing `PerWeaponCooldown` bindings on those paths to always return `false`.
-- **`AFireWeapon::OnAttack` ignores `ProjectileData.ProjectileCount`:** Always fires 1 projectile and directly writes `AttackProjectile->Owner = GetOwner()` instead of `SetOwner()`.
+- **`AFireWeapon::OnAttack` fires one projectile per attack:** The pooled projectile receives its owner through `SetOwner`. `ProjectileData.ProjectileCount` has no effect in this delivery.
 - **Legacy/dead weapon members:** `ARifleWeapon` is an incomplete stub (empty `OnAttack`, missing `OnInitalizeWeapon` override); `ABaseWeapon` hardcodes `WeaponType = EWeaponType::Fire`, leaves `SoundDelegate`/`NiagaraDelegate` unused, and in `EndPlay` calls `UnloadEffectAssets` when `!EffectAssetLease` for 4 IDs it did not preload.
-- **Teardown & safety gaps:** `ABaseProjectile::EndPlay` calls `GetWorld()->GetTimerManager()` and `check(world)`/`check(EffectSubsystem)` without null checks; `AWeaponAreaActor::ProcessAttackTick` calls `Pool->ReturnPoolActor(this)` without checking `Pool`; `AWeaponAreaActor` does not increment `ActivationGeneration` on `DeactivateActor`/`EndPlay`; `FPetActiveSkillAssetPreloader` lacks `MaxPreparationPaths`, game-thread `check`, and `ProjectileClass` impact FX preloading; `EPetActiveSkillTarget::OwnerPlayer` is rejected by validation; `UPetWeaponActiveSkillEffectDataAsset` omits `BORNTOENDURE_API`.
+- **Remaining teardown assumptions:** `ABaseProjectile::EndPlay` assumes a valid world and effect subsystem. `AWeaponAreaActor::ProcessAttackTick` assumes its initialized world pool is available. Area retirement invalidates the live delivery token before releasing the slot.
 
 ---
 
@@ -182,8 +187,8 @@ Canonical 9-field contracts for all delegates and callback aliases owned by this
 - **Identity and type:** Native multicast delegate (global scope), type `FOnEffectiveActiveSkillChanged`, member `UPetCombatComponent::OnEffectiveActiveSkillChanged`.
 - **Declaration and owner:** `Source/BornToEndure/Component/PetCombatComponent.h` (`DECLARE_MULTICAST_DELEGATE_TwoParams`), owned by `UPetCombatComponent`.
 - **Exact signature:** `void(const UPetActiveSkillDataAsset*, uint32)`
-- **Purpose:** Notifies subscribers when `EffectiveActiveSkill` is cleared, replaced after async preload completion, or fails to load (paired with `ActiveSkillLoadGeneration`).
-- **Emission/invocation:** `UPetCombatComponent::RefreshActiveSkillLoad` (`PetCombatComponent.cpp`), guarded by `!bShuttingDown` and matching `ActiveSkillLoadGeneration`.
+- **Purpose:** Notifies subscribers when a prepared skill is committed, cleared, or unavailable after preparation, paired with `ActiveSkillLoadGeneration`.
+- **Emission/invocation:** `UPetCombatComponent::RefreshActiveSkillLoad` (`PetCombatComponent.cpp`), guarded by `!bShuttingDown` and matching `ActiveSkillLoadGeneration`. Failed replacement of a ready skill leaves the effective skill and lease in place and emits no event.
 - **Binding and receiver:** `APetCompanionAIController::BindCombatDelegates` binds `APetCompanionAIController::HandleEffectiveActiveSkillChanged` via `AddUObject`.
 - **Unbinding and lifetime:** Explicitly removed in `APetCompanionAIController::UnbindCombatDelegates` from `StopForDowned`, `OnUnPossess`, `EndPlay`, and `StopActiveBrain`.
 - **Downstream effect:** Triggers `APetCompanionAIController::EvaluateAutonomousBehavior` to invalidate stale pre-cast `ActiveSkill` approaches (`SkillUnavailable`) or reevaluate autonomous `AutoSkill`.
@@ -265,5 +270,5 @@ Canonical 9-field contracts for all delegates and callback aliases owned by this
 
 ## 6. Validation and Limitations
 
-- **Automated tests:** `PetDamageTests.cpp`, `WeaponEffectTests.cpp`, `PetActiveSkillTests.cpp`, and `WeaponEquipTestFixture.h` test hit resolution, cascade budgets, explosions, ground areas, active skill casting/cooldowns/overrides, and preloader lease lifetimes. See [Testing and Debugging](../Reference/TestingAndDebugging.md). **Not executed in this documentation pass.**
+- **Automated tests:** `PetDamageTests.cpp`, `WeaponEffectTests.cpp`, `PetActiveSkillTests.cpp`, and `WeaponEquipTestFixture.h` cover hit resolution, cascade budgets, explosions, ground areas, active skill casting/cooldowns/overrides, and preloader lease lifetimes. Q06 Combat Feature run `20261210T173235941Z-Feature-Combat-170089e1` passed all six isolated-world leaves with warnings. This run exercised hit results, damage lifecycle, projectile pooling, effect dispatch, area damage, and attack lease lifetime with the existing fixtures. Detailed attack verification remains assigned to follow-up attack-specific Automation and Functional Tests. See [Testing and Debugging](../Reference/TestingAndDebugging.md) and the [Q06 evidence](../Plans/QARework/Q06_Integration.md#progress-record).
 - **Unverified (UE-MCP unavailable during the original inspection):** Blueprint weapon/projectile collision channels, socket transforms, and DataAsset tuning values (`DA_Weapon_*`, `DA_WeaponEffect_*`, `DA_Skill_*`).

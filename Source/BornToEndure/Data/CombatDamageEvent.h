@@ -11,7 +11,15 @@
 class AActor;
 class ABaseEnemyCharacter;
 class AController;
+class APlayerState;
 struct FCombatHitResolver;
+
+enum class ECombatSide : uint8
+{
+	Unspecified,
+	PlayerSide,
+	Enemy
+};
 
 enum class ECombatAttackOrigin : uint8
 {
@@ -20,7 +28,8 @@ enum class ECombatAttackOrigin : uint8
 	Area,
 	DamageOverTime,
 	EffectChild,
-	AreaTick
+	AreaTick,
+	Contact
 };
 
 /** 풀 재사용 이전에 캡처한 대상은 같은 Actor라도 다시 유효해지지 않습니다. */
@@ -31,6 +40,7 @@ struct BORNTOENDURE_API FCombatTargetRef
 
 	static FCombatTargetRef Capture(AActor* InActor);
 	bool IsCurrent() const;
+	bool WasKilled() const;
 };
 
 /** 발사 시 생성한 Pet 식별자는 원본 Actor가 사라진 뒤에도 피해 귀속에 사용합니다. */
@@ -39,11 +49,22 @@ struct BORNTOENDURE_API FCombatDamageContext
 	FGuid AttackId;
 	TWeakObjectPtr<AActor> SourceActor;
 	TWeakObjectPtr<AController> SourceController;
+	/** 발사 시 캡처하며, 원본 Pet이 사라져도 같은 런의 수신자와 대조합니다. */
+	TWeakObjectPtr<APlayerState> CreditPlayerState;
+	FGuid CreditRunId;
+
+	void CapturePlayerCredit(const AActor* Source);
 	FName SourcePetRowName = NAME_None;
 	FGuid SourcePetInstanceId;
+	/** 발사 시 고정한 진영과 Pet 이외의 출처 인스턴스입니다. */
+	ECombatSide SourceSide = ECombatSide::Unspecified;
+	FGuid SourceInstanceId;
 	FGameplayTag Element;
 	ECombatAttackOrigin Origin = ECombatAttackOrigin::BasicAttack;
 	FCombatTargetRef Target;
+
+	ECombatSide GetSourceSide() const;
+	FGuid GetSourceInstanceId() const { return SourcePetInstanceId.IsValid() ? SourcePetInstanceId : SourceInstanceId; }
 };
 
 /** 대상의 활성화 세대와 수신자가 확정한 피해·처치 결과입니다. */
@@ -56,6 +77,7 @@ struct BORNTOENDURE_API FCombatHitResult
 	/** 실피해가 0이어도 수신자가 유효한 타격을 처리하면 true입니다. */
 	bool bAcceptedHit = false;
 	bool bKilled = false;
+	bool bDowned = false;
 };
 
 /** TakeDamage 호출 동안 소유하는 불변 문맥이며 UObject 수명을 연장하지 않습니다. */
@@ -69,11 +91,9 @@ struct BORNTOENDURE_API FCombatDamageEvent : public FDamageEvent
 	virtual bool IsOfType(int32 InID) const override;
 
 private:
-	friend class ABaseEnemyCharacter;
 	friend struct FCombatHitResolver;
 
-	/** OutResult는 이 이벤트를 사용하는 동기 TakeDamage 호출이 끝날 때까지 유효해야 합니다. */
-	FCombatDamageEvent(FCombatDamageContext&& InContext, FCombatHitResult& OutResult);
-
-	FCombatHitResult* const CapturedResult = nullptr;
+	/** 내부 이벤트 사본도 외부 타격으로 정규화할 수 없습니다. */
+	FCombatDamageEvent(FCombatDamageContext&& InContext, bool bInInternalDispatch);
+	const bool bInternalDispatch = false;
 };

@@ -152,7 +152,7 @@ bool FPetHealthTest::RunTest(const FString& Parameters)
 
 	// Downed 이전에 발사한 탄 확보
 	UPetCombatComponent* Combat = Pet->GetCombatComponent();
-	Combat->SetAttackTarget(Enemy);
+	TestTrue(TEXT("Downed 이전 발사 권한"), Combat->GrantNormalAttackAuthority(FCombatTargetRef::Capture(Enemy), 1));
 	Combat->StopAttack();
 	Combat->OnAttack(Enemy->GetActorLocation());
 	UObjectPoolSubsystem* Pool = Fixture.World->GetSubsystem<UObjectPoolSubsystem>();
@@ -195,10 +195,10 @@ bool FPetHealthTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("생명 상태"), Pet->IsPetAlive());
 	TestTrue(TEXT("이동 중단"), Pet->GetCharacterMovement()->MovementMode == MOVE_None);
 	auto* AI = Cast<APetCompanionAIController>(Pet->GetController());
-	TestTrue(TEXT("BT 중단"), AI && (!AI->GetBrainComponent() || !AI->GetBrainComponent()->IsRunning()));
+	TestTrue(TEXT("AI Brain 중단"), AI && (!AI->GetBrainComponent() || !AI->GetBrainComponent()->IsRunning()));
 	TestTrue(TEXT("장착·목록 보존"), Combat->DefaultWeaponClassTest == Weapon && Fixture.Manager->GetPetList().Contains(Pet));
 	TestEqual(TEXT("아이템 목록 보존"), Pet->GetItemComponent()->GetOwnedItems().Num(), OwnedCount);
-	Combat->SetAttackTarget(Enemy);
+	TestFalse(TEXT("Downed 이후 발사 권한 거부"), Combat->GrantNormalAttackAuthority(FCombatTargetRef::Capture(Enemy), 2));
 	Combat->StartAttack();
 	Combat->OnAttack(Enemy->GetActorLocation());
 	TestNull(TEXT("새 공격 대상 차단"), Combat->GetCurrentTarget());

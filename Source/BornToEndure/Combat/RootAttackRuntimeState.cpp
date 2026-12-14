@@ -17,6 +17,40 @@ void FRootAttackRuntimeState::BindWeaponCooldownState(TSharedPtr<FWeaponCooldown
 	ProcWorld = World;
 }
 
+bool FRootAttackRuntimeState::CanReserveDelayedEmitter(const UWorld& World) const
+{
+	return !World.bIsTearingDown && (!Continuation
+		|| (Continuation->World.Get() == &World && Continuation->RemainingEmitters > 0));
+}
+
+TSharedPtr<FCombatAttackContinuation> FRootAttackRuntimeState::ReserveDelayedEmitter(UWorld& World)
+{
+	if (!CanReserveDelayedEmitter(World))
+	{
+		return nullptr;
+	}
+	if (!Continuation)
+	{
+		Continuation = MakeShared<FCombatAttackContinuation>();
+		Continuation->World = &World;
+		Continuation->Cooldowns = ProcWorld.Get() == &World ? WeaponCooldowns : nullptr;
+	}
+	--Continuation->RemainingEmitters;
+	return Continuation;
+}
+
+bool FRootAttackRuntimeState::RestoreContinuation(
+	const TSharedPtr<FCombatAttackContinuation>& InContinuation, UWorld& World)
+{
+	if (!InContinuation || InContinuation->World.Get() != &World || World.bIsTearingDown)
+	{
+		return false;
+	}
+	Continuation = InContinuation;
+	BindWeaponCooldownState(Continuation->Cooldowns, &World);
+	return true;
+}
+
 bool FRootAttackRuntimeState::TryMarkEffectExecuted(const FWeaponProcKey& Key)
 {
 	if (!Key.ProcAttackScopeId.IsValid() || Key.EffectOwnerId.IsNull() || Key.BindingId.IsNone())

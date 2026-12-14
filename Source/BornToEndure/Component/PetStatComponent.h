@@ -123,13 +123,18 @@ public:
 
 	/** 초기 HP를 설정합니다. 같은 인스턴스의 재호출은 HP를 복구하지 않습니다. */
 	void InitializeHealthFromBase();
-	/** 검증된 피해를 적용하고 실제 감소량을 반환합니다. 생명 상태 통지는 Pet이 담당합니다. */
-	float ApplyHealthDamage(float ResolvedDamage);
+	/** 스탯 변경 통지 중에는 HP 쓰기를 차단합니다. */
+	bool CanWriteHealth() const { return bHealthInitialized && !bStatMutationInProgress; }
+
 	/** 최대 HP까지 회복하고 실제 증가량을 반환합니다. */
 	float ApplyHealthHealing(float Amount);
 	float GetCurrentHealth() const { return CurrentHealth; }
 
 private:
+	friend class APetCompanionCharacter;
+
+	/** 검증된 피해를 적용하고 실제 감소량을 반환합니다. 생명 상태 통지는 Pet이 담당합니다. */
+	float ApplyHealthDamage(float ResolvedDamage);
 	float CurrentHealth = 0.f;
 	bool bHealthInitialized = false;
 

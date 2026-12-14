@@ -3,6 +3,8 @@
  * @brief 적의 활성화별 준비와 공통 피해 및 사망 보상 처리를 관리합니다.
  */
 #include "Character/Enemy/BaseEnemyCharacter.h"
+#include "Combat/CombatDamageMath.h"
+#include "Combat/CombatHitResolver.h"
 #include "Component/CombatStatusEffectComponent.h"
 #include "Subsystem/ObjectPoolSubsystem.h"
 #include "Subsystem/EffectSubsystem.h"
@@ -16,16 +18,26 @@
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Character/Player/PlayerCharacter.h"
 #include "Component/PlayerHealthComponent.h"
+#include "Component/PlayerExperienceComponent.h"
+#include "GameFramework/PlayerState.h"
 #include "Components/CapsuleComponent.h"
 #include "TimerManager.h"
 #include "Components/BoxComponent.h"
 #include "Data/DataTableRow/EnemyDataRow.h"
 #include "Data/EnemyDataAsset.h"
+#include "Data/EnemyPreparedValues.h"
+#include "Animation/AnimSequence.h"
 #include "Component/ElementCombatComponent.h"
 #include "Data/CombatDamageEvent.h"
 #include "Engine/AssetManager.h"
-#include "Data/EnemyDataAsset.h"
+#include "Engine/StaticMesh.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "Core/BornToEndureGameModeBase.h"
+#if WITH_EDITOR
+#include "Engine/World.h"
+#endif
 
 DEFINE_LOG_CATEGORY(LogBaseEnemyCharacter);
 
@@ -51,6 +63,80 @@ ABaseEnemyCharacter::ABaseEnemyCharacter()
 	AttackRangeCollision->SetGenerateOverlapEvents(true);
 }
 
+#if WITH_EDITOR
+ABaseEnemyCharacter* ABaseEnemyCharacter::SpawnManualDebugTarget(UWorld& World, const FVector& GroundLocation)
+{
+	if (World.bIsTearingDown || !World.HasBegunPlay() || GroundLocation.ContainsNaN())
+	{
+		return nullptr;
+	}
+
+	// 기존 표시용 Enemy Blueprint와 몸체 충돌 사용
+	UClass* TargetClass = LoadClass<ABaseEnemyCharacter>(nullptr,
+		TEXT("/Game/Bluepinrts/BP_TestBaseEnemyCharacter.BP_TestBaseEnemyCharacter_C"));
+	const ABaseEnemyCharacter* Defaults = TargetClass ? TargetClass->GetDefaultObject<ABaseEnemyCharacter>() : nullptr;
+	const UCapsuleComponent* DefaultCapsule = Defaults ? Defaults->GetCapsuleComponent() : nullptr;
+	if (!DefaultCapsule)
+	{
+		return nullptr;
+	}
+	const FVector Location = GroundLocation + FVector(0., 0., DefaultCapsule->GetScaledCapsuleHalfHeight() + 2.);
+	const FTransform Transform(FRotator::ZeroRotator, Location);
+	ABaseEnemyCharacter* Target = World.SpawnActorDeferred<ABaseEnemyCharacter>(
+		TargetClass, Transform, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding);
+	if (!IsValid(Target))
+	{
+		return nullptr;
+	}
+
+	// BeginPlay 전에 자동 소유와 공격 Overlap 차단 및 피격 FX 준비
+	Target->SetFlags(RF_Transient);
+	Target->AutoPossessAI = EAutoPossessAI::Disabled;
+	Target->AttackRangeCollision->SetGenerateOverlapEvents(false);
+	Target->HitEnemySoundId = FPrimaryAssetId(FPrimaryAssetType(TEXT("SoundDataAsset")), TEXT("DA_TestEnemyHitSound"));
+	Target->HitEnemyNiagaraId = FPrimaryAssetId(FPrimaryAssetType(TEXT("NiagaraDataAsset")), TEXT("DA_TestEnemyHitNiagara"));
+	Target->bManualDebugTarget = true;
+	Target->FinishSpawning(Transform);
+	if (!IsValid(Target) || Target->IsActorBeingDestroyed())
+	{
+		return nullptr;
+	}
+	if (Target->GetController())
+	{
+		Target->Destroy();
+		return nullptr;
+	}
+
+	// 일반 적 탐지 채널과 조준·발사체 피격 응답 유지
+	Target->AttackRangeCollision->SetGenerateOverlapEvents(false);
+	UCapsuleComponent* Capsule = Target->GetCapsuleComponent();
+	Capsule->SetCollisionObjectType(ECC_GameTraceChannel3);
+	Capsule->SetCollisionResponseToChannel(ECC_GameTraceChannel2, ECR_Block);
+	Capsule->SetCollisionResponseToChannel(ECC_GameTraceChannel3, ECR_Block);
+	Target->SetCanBeDamaged(true);
+
+	FEnemyDataRow Row{};
+	Row.Health = 99999.f;
+	Row.MovementSpeed = 0.f;
+	Row.RewardExp = 0.f;
+	Row.RewardGold = 0;
+	if (!Target->TryInitializeEnemy(Row, FWaveDifficultyValues()) || !Target->MarkEnemyCombatReady())
+	{
+		Target->Destroy();
+		return nullptr;
+	}
+
+	// 전투 준비가 켜는 액터 충돌과 별도로 공격 컴포넌트만 차단
+	Target->AttackRangeCollision->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	UCharacterMovementComponent* Movement = Target->GetCharacterMovement();
+	Movement->GravityScale = 0.f;
+	Movement->StopMovementImmediately();
+	Movement->DisableMovement();
+	Target->SetActorLabel(TEXT("BTE_ManualEnemyTarget"), false);
+	return Target;
+}
+#endif
+
 void ABaseEnemyCharacter::InitializeEnemy(const FEnemyDataRow& EnemyData, const FWaveDifficultyValues& DifficultyValues)
 {
 	TryInitializeEnemy(EnemyData, DifficultyValues);
@@ -58,7 +144,7 @@ void ABaseEnemyCharacter::InitializeEnemy(const FEnemyDataRow& EnemyData, const 
 
 bool ABaseEnemyCharacter::TryInitializeEnemy(const FEnemyDataRow& EnemyData, const FWaveDifficultyValues& DifficultyValues)
 {
-	if (bDamageInProgress)
+	if (IsPoolTransitionBlocked())
 	{
 		return false;
 	}
@@ -80,7 +166,7 @@ bool ABaseEnemyCharacter::TryInitializeEnemy(const FEnemyDataRow& EnemyData, con
 	MaxHealth = EnemyData.Health * DifficultyValues.HealthMultiplier;
 	CurrentHealth = MaxHealth;
 
-	BaseDefenseForStatusLog = FMath::IsFinite(EnemyData.DefensePower) ? FMath::Max(0.f, EnemyData.DefensePower) : 0.f;
+	BaseDefense = FMath::IsFinite(EnemyData.DefensePower) ? FMath::Max(0.f, EnemyData.DefensePower) : 0.f;
 	MoveSpeed = EnemyData.MovementSpeed;
 	GetCharacterMovement()->MaxWalkSpeed = MoveSpeed;
 
@@ -138,6 +224,128 @@ bool ABaseEnemyCharacter::TryInitializeEnemy(const FEnemyDataRow& EnemyData, con
 	return true;
 }
 
+bool ABaseEnemyCharacter::TryInitializePreparedEnemy(const FPrimaryAssetId& DefinitionId,
+	const FEnemyPreparedValues& Values, const TSharedPtr<FStreamableHandle>& AssetLease, int32 BonusSeed)
+{
+	const uint32 Life = ActivationGeneration;
+	UEnemyDataAsset* Definition = Cast<UEnemyDataAsset>(UAssetManager::Get().GetPrimaryAssetPath(DefinitionId).ResolveObject());
+	if (!AssetLease || !Definition || !IsActiveEnemyGeneration(Life) || IsPoolTransitionBlocked()
+		|| bDeathHandled || bCombatDataReady || bEnemyDataInitialized)
+	{
+		return false;
+	}
+
+	// 외형 의존성을 활성 수명과 묶고 매번 새 스탯과 외형을 적용
+	PreparedAssetLease = AssetLease;
+	CurrentEnemyDataAsset = Definition;
+	MaxHealth = Values.Health;
+	CurrentHealth = MaxHealth;
+	BaseDefense = Values.Defense;
+	MoveSpeed = Values.Speed;
+	GetCharacterMovement()->MaxWalkSpeed = MoveSpeed;
+	AttackCooldown = Values.ContactInterval;
+	PreparedContactDamage = Values.Attack;
+	PreparedContactReach = Values.ContactReach;
+	EffectiveContactInterval = AttackCooldown;
+	ContactDeadline = 0.0;
+	SuspendedContactFraction = 0.0;
+	const UCapsuleComponent* Body = GetCapsuleComponent();
+	const float Reach = PreparedContactReach;
+	AttackRangeCollision->SetBoxExtent(FVector(Body->GetUnscaledCapsuleRadius() + Reach,
+		Body->GetUnscaledCapsuleRadius() + Reach, Body->GetUnscaledCapsuleHalfHeight() + Reach), false);
+	PreparedContactElement = Values.ContactElement;
+	EnemyRewardPayload.ExpReward = Values.RewardExp;
+	EnemyRewardPayload.GoldReward = Values.RewardGold;
+	PreparedBonusGoldChance = Values.BonusGoldChance;
+	PreparedBonusGoldAmount = Values.BonusGoldAmount;
+	PreparedBonusSeed = BonusSeed;
+	bPreparedSwift = Values.bSwift;
+	ElementCombatComp->InitializeElementResistance(Values.Resistances);
+
+	USkeletalMeshComponent* Presentation = GetMesh();
+	Presentation->EmptyOverrideMaterials();
+	Presentation->SetSkeletalMesh(Definition->EnemyMesh.Get(), true);
+	if (Definition->EnemyMaterial.IsValid())
+	{
+		Presentation->SetMaterial(0, Definition->EnemyMaterial.Get());
+	}
+	FTransform Offset = Definition->MeshOffset;
+	if (Values.bSwift)
+	{
+		Offset.SetScale3D(Offset.GetScale3D() * Definition->SwiftMeshScale);
+	}
+	Presentation->SetRelativeTransform(Offset);
+	if (UAnimSequence* Walk = Definition->WalkAnimation.Get())
+	{
+		Presentation->PlayAnimation(Walk, true);
+		PreparedWalkReferenceSpeed = Definition->WalkReferenceSpeed;
+		Presentation->SetPlayRate(0.f);
+		Presentation->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+	}
+
+	bEnemyDataInitialized = IsActiveEnemyGeneration(Life) && !IsActorBeingDestroyed();
+	return bEnemyDataInitialized;
+}
+
+bool ABaseEnemyCharacter::RegisterPreparedReward(UPlayerExperienceComponent& Experience, const FGuid& RunId)
+{
+	if (!PreparedAssetLease || !bEnemyDataInitialized || bCombatDataReady || EnemyRewardPayload.SpawnSequence != 0)
+	{
+		return false;
+	}
+	const uint64 Sequence = Experience.OpenEnemyReward(RunId);
+	if (Sequence == 0)
+	{
+		return false;
+	}
+	PreparedRewardRecipient = &Experience;
+	EnemyRewardPayload.RunId = RunId;
+	EnemyRewardPayload.SpawnSequence = Sequence;
+	Experience.RegisterEnemyPayload(this);
+	return true;
+}
+
+void ABaseEnemyCharacter::DiscardPreparedReward()
+{
+	if (UPlayerExperienceComponent* Experience = PreparedRewardRecipient.Get())
+	{
+		Experience->DiscardEnemyReward(EnemyRewardPayload.RunId, EnemyRewardPayload.SpawnSequence);
+		OnEnemyKilled.RemoveDynamic(Experience, &UPlayerExperienceComponent::OnEnemyKilledHandler);
+	}
+	PreparedRewardRecipient.Reset();
+}
+
+void ABaseEnemyCharacter::ReleasePreparedPresentation()
+{
+	if (!PreparedAssetLease)
+	{
+		return;
+	}
+	USkeletalMeshComponent* Presentation = GetMesh();
+	Presentation->Stop();
+	Presentation->SetAnimation(nullptr);
+	Presentation->EmptyOverrideMaterials();
+	USkeletalMeshComponent* Defaults = GetClass()->GetDefaultObject<ABaseEnemyCharacter>()->GetMesh();
+	Presentation->SetSkeletalMesh(Defaults->GetSkeletalMeshAsset());
+	Presentation->SetRelativeTransform(Defaults->GetRelativeTransform());
+	Presentation->SetAnimationMode(Defaults->GetAnimationMode());
+	Presentation->SetAnimInstanceClass(Defaults->GetAnimClass());
+	Presentation->VisibilityBasedAnimTickOption = Defaults->VisibilityBasedAnimTickOption;
+	AttackRangeCollision->SetBoxExtent(GetClass()->GetDefaultObject<ABaseEnemyCharacter>()->AttackRangeCollision->GetUnscaledBoxExtent(), false);
+	PreparedWalkReferenceSpeed = 0.f;
+	if (UNiagaraComponent* Aura = PreparedSwiftAura.Get())
+	{
+		Aura->DestroyComponent();
+	}
+	PreparedSwiftAura.Reset();
+	bPreparedSwift = false;
+	CurrentEnemyDataAsset = nullptr;
+	PreparedContactDamage = 10.f;
+	PreparedContactElement = FGameplayTag();
+	AttackCooldown = 3.f;
+	PreparedAssetLease.Reset();
+}
+
 void ABaseEnemyCharacter::BeginPlay()
 {
     Super::BeginPlay();
@@ -167,6 +375,10 @@ void ABaseEnemyCharacter::BeginPlay()
 
 void ABaseEnemyCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	bCombatDataReady = false;
+	StopPreparedPursuit();
+	DiscardPreparedReward();
+	ReleasePreparedPresentation();
 	bEnemyActive = false;
 	bStunned = false;
 	bCombatDataReady = false;
@@ -182,6 +394,7 @@ void ABaseEnemyCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
         }
     }
 	GetWorldTimerManager().ClearTimer(AttackTimerHandle);
+	DelegateUnbinding();
 
 	UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P05][EndPlay] 종료 상태 정리 대상=%s"), *GetName());
 	StatusEffectComp->ClearAllEffects();
@@ -193,6 +406,12 @@ void ABaseEnemyCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 // 스폰(활성화)될 때 ObjectPoolSubsystem에서 호출되는 함수로, 초기화 및 활성화 로직 구현
 void ABaseEnemyCharacter::ActivateActor_Implementation()
 {
+	if (IsPoolTransitionBlocked() || IsActorBeingDestroyed())
+	{
+		return;
+	}
+	TGuardValue<bool> PoolGuard(bPoolTransitionInProgress, true);
+
 	if (++ActivationGeneration == 0)
 	{
 		++ActivationGeneration;
@@ -206,12 +425,14 @@ void ABaseEnemyCharacter::ActivateActor_Implementation()
 	bCombatDataReady = false;
 	bEnemyDataInitialized = false;
 	bDeathHandled = false;
-	AppliedAttackIds.Reset();
+	ResetLegacyCombatHits();
 	GetWorldTimerManager().ClearTimer(AttackTimerHandle);
 	SetActorEnableCollision(false);
 	SetActorHiddenInGame(false);
+	GetMesh()->SetComponentTickEnabled(true);
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
+		MoveComp->SetComponentTickEnabled(true);
 		MoveComp->StopMovementImmediately();
 		MoveComp->SetMovementMode(MOVE_Walking);
 		MoveComp->MaxWalkSpeed = MoveSpeed;
@@ -249,7 +470,18 @@ bool ABaseEnemyCharacter::MarkEnemyCombatReady()
 	{
 		return false;
 	}
-	if (ABaseEnemyAIController* AI = Cast<ABaseEnemyAIController>(GetController()))
+	if (PreparedAssetLease)
+	{
+		SchedulePreparedPursuit();
+		SchedulePreparedContact(0.f);
+		if (bPreparedSwift && CurrentEnemyDataAsset && CurrentEnemyDataAsset->SwiftAura.IsValid()
+			&& UEffectSubsystem::AreCombatCuesEnabled(GetWorld()))
+		{
+			PreparedSwiftAura = UNiagaraFunctionLibrary::SpawnSystemAttached(CurrentEnemyDataAsset->SwiftAura.Get(),
+				GetMesh(), NAME_None, FVector::ZeroVector, FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, false);
+		}
+	}
+	else if (ABaseEnemyAIController* AI = Cast<ABaseEnemyAIController>(GetController()))
 	{
 		if (BehaviorTreeAsset)
 		{
@@ -263,6 +495,13 @@ bool ABaseEnemyCharacter::MarkEnemyCombatReady()
 
 void ABaseEnemyCharacter::DeactivateActor_Implementation()
 {
+	if (DeferPoolReturn() || bPoolTransitionInProgress || IsActorBeingDestroyed())
+	{
+		return;
+	}
+	TGuardValue<bool> PoolGuard(bPoolTransitionInProgress, true);
+	DeferredPoolReturnGeneration = 0;
+
 	bEnemyActive = false;
 	bStunned = false;
 	bCombatDataReady = false;
@@ -272,15 +511,26 @@ void ABaseEnemyCharacter::DeactivateActor_Implementation()
 	{
 		++ActivationGeneration;
 	}
-	AppliedAttackIds.Reset();
+	ResetLegacyCombatHits();
 	UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P05][DeactivateActor] 풀 반환 상태 정리 대상=%s 현재세대=%u"), *GetName(), ActivationGeneration);
+	StopPreparedPursuit();
+	DiscardPreparedReward();
+	ReleasePreparedPresentation();
 	StatusEffectComp->ClearAllEffects();
+	if (IsActorBeingDestroyed())
+	{
+		return;
+	}
 	// 제거(비활성화)될 때 ObjectPoolSubsystem에서 호출되는 함수
 
 	GetWorldTimerManager().ClearTimer(AttackTimerHandle);
 
     SetActorHiddenInGame(true);
     SetActorEnableCollision(false);
+	if (IsActorBeingDestroyed())
+	{
+		return;
+	}
 
     // BT 중지
     if (AAIController* AICon = Cast<AAIController>(GetController()))
@@ -304,7 +554,9 @@ void ABaseEnemyCharacter::DeactivateActor_Implementation()
     if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
     {
         MoveComp->StopMovementImmediately();
+		MoveComp->SetComponentTickEnabled(false);
     }
+	GetMesh()->SetComponentTickEnabled(false);
 
 	DelegateUnbinding();
 
@@ -313,8 +565,8 @@ void ABaseEnemyCharacter::DeactivateActor_Implementation()
 
 bool ABaseEnemyCharacter::CanAcceptCombatHit(const FCombatTargetRef& Target, const FGuid& AttackId) const
 {
-	return !bDamageInProgress && AttackId.IsValid() && Target.Actor.Get() == this && Target.IsCurrent()
-		&& !AppliedAttackIds.Contains(AttackId);
+	return !IsCombatHitInProgress() && Target.Actor.Get() == this && Target.IsCurrent()
+		&& CanAcceptLegacyCombatId(AttackId);
 }
 
 bool ABaseEnemyCharacter::TryApplyWeaponStatus(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context)
@@ -333,100 +585,196 @@ bool ABaseEnemyCharacter::TryApplyStatusEffects(const FCombatStatusEffectSpec& E
 	return StatusEffectComp->TryApplyStatus(EffectSpec, Context, MaxHealth);
 }
 
-float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
+bool ABaseEnemyCharacter::TryApplyCombatStatus(const FCombatStatusEffectSpec& Spec, const FCombatDamageContext& Context)
 {
-	if (!IsCombatReady() || !CanBeDamaged() || bDamageInProgress || !FMath::IsFinite(DamageAmount) || DamageAmount <= 0.f)
+	return TryApplyStatusEffects(Spec, Context);
+}
+
+float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& DamageEvent,
+	AController* EventInstigator, AActor* DamageCauser)
+{
+	return FCombatHitResolver::ReceiveDamage(*this, *this, DamageAmount, DamageEvent, EventInstigator, DamageCauser);
+}
+
+bool ABaseEnemyCharacter::CanWriteCombatHealth(const FCombatDamageContext&, AController*, AActor*) const
+{
+	return IsCombatReady() && !bPoolTransitionInProgress && IsValid(ElementCombatComp);
+}
+
+FCombatHitResult ABaseEnemyCharacter::CommitCombatHit(float Amount, const FCombatDamageContext& Context,
+	const FDamageEvent& Event, AController* EventInstigator, AActor* DamageCauser)
+{
+	// HP, 보상 자격과 활성 세대의 치명 상태를 모든 외부 콜백 전에 확정
+	FCombatHitResult Result;
+	Result.Target = Context.Target;
+	Result.AttackId = Context.AttackId;
+	Result.bAcceptedHit = true;
+	const float Previous = CurrentHealth;
+	const float Resistance = ElementCombatComp->GetElementResistance(Context.Element);
+	CurrentHealth = Previous - BTECombatDamage::Calculate(Amount, Resistance, GetCombatDefense(), Previous);
+	Result.AppliedDamage = Previous - CurrentHealth;
+	if (Result.AppliedDamage <= 0.f)
 	{
-		return 0.f;
+		return Result;
 	}
-	const FCombatDamageEvent* CombatEvent = DamageEvent.IsOfType(FCombatDamageEvent::ClassID)
-		? &static_cast<const FCombatDamageEvent&>(DamageEvent) : nullptr;
-	const FCombatDamageContext* Context = CombatEvent ? &CombatEvent->Context : nullptr;
-	if (Context)
+#if WITH_EDITOR
+	if (bManualDebugTarget)
 	{
-		if (!CanAcceptCombatHit(Context->Target, Context->AttackId))
-		{
-			UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P03][TakeDamage] 문맥 거부 적=%s 세대=%u 공격=%s"), *GetName(), ActivationGeneration, *Context->AttackId.ToString());
-			return 0.f;
-		}
+		++ManualDebugTargetHitCount;
 	}
-	TGuardValue<bool> DamageGuard(bDamageInProgress, true);
-	if (Context)
+#endif
+	const uint32 Generation = ActivationGeneration;
+	const bool bPetSource = Context.SourcePetInstanceId.IsValid() && !Context.SourcePetRowName.IsNone();
+	UPlayerExperienceComponent* Progress = PreparedRewardRecipient.Get();
+	const bool bPrepared = PreparedAssetLease.IsValid();
+	const bool bOwned = Progress && Context.CreditPlayerState.IsValid() && Context.CreditPlayerState.Get() == Progress->GetOwner()
+		&& Context.CreditRunId == EnemyRewardPayload.RunId;
+	if (bPetSource && (!bPrepared || bOwned))
 	{
-		AppliedAttackIds.Add(Context->AttackId);
+		EnemyRewardPayload.RegisterDamage(Context.SourcePetRowName, Result.AppliedDamage);
 	}
 
-	// 유효 명중 기록 및 수신자 저항 반영
-	FCombatHitResult* const CapturedResult = CombatEvent ? CombatEvent->CapturedResult : nullptr;
-	if (CapturedResult)
-	{
-		CapturedResult->bAcceptedHit = true;
-	}
-	const FGameplayTag Element = Context ? Context->Element : FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Normal"));
-	const float Resolved = ResolveDamage(DamageAmount, Element);
-	const float Applied = FMath::Min(CurrentHealth, Resolved);
-	if (Applied <= 0.f)
-	{
-		if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
-		{
-			UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P05][TakeDamage] 적용 피해 없음 대상=%s 세대=%u 공격=%s 요청=%.2f 적용=0 HP=%.2f"),
-				*GetName(), ActivationGeneration, *Context->AttackId.ToString(), DamageAmount, CurrentHealth);
-		}
-		return 0.f;
-	}
-	const uint32 DamageGeneration = ActivationGeneration;
-	CurrentHealth = FMath::Max(0.f, CurrentHealth - Applied);
-
-	// 외부 피해 콜백 전에 해당 세대의 실제 피해 보존
-	if (CapturedResult)
-	{
-		CapturedResult->AppliedDamage = Applied;
-		UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P07][M01] HP 감소 기록 공격=%s 적=%s 세대=%u 적용=%.2f"),
-			*CapturedResult->AttackId.ToString(), *GetName(), DamageGeneration, Applied);
-	}
-
-	const bool bPetSource = Context && Context->SourcePetInstanceId.IsValid() && !Context->SourcePetRowName.IsNone();
-	if (bPetSource)
-	{
-		EnemyRewardPayload.RegisterDamage(Context->SourcePetRowName, Applied);
-	}
 	const bool bLethal = CurrentHealth <= 0.f;
+	Result.bKilled = bLethal;
+	FEnemyRewardPayload RewardSnapshot;
+	FOnEnemyDeathConfirmed DeathListeners;
+	FOnEnemyKilled RewardListeners;
+	TWeakObjectPtr<UPlayerExperienceComponent> RewardFallback;
+	bool bNotifyReward = false;
+	const FVector LethalLocation = GetActorLocation();
+	const FPrimaryAssetId HitSound = bPrepared && CurrentEnemyDataAsset
+		? (bLethal ? CurrentEnemyDataAsset->DeathEnemySoundId : CurrentEnemyDataAsset->HitEnemySoundId) : HitEnemySoundId;
+	const FPrimaryAssetId HitNiagara = bPrepared && CurrentEnemyDataAsset
+		? (bLethal ? CurrentEnemyDataAsset->DeathEnemyNiagaraId : CurrentEnemyDataAsset->HitEnemyNiagaraId) : HitEnemyNiagaraId;
+	TWeakObjectPtr<UEffectSubsystem> DetachedEffects = bLethal && bPrepared ? GetWorld()->GetSubsystem<UEffectSubsystem>() : nullptr;
 	if (bLethal)
 	{
+		bDeathHandled = true;
 		bCombatDataReady = false;
-		EnemyRewardPayload.KillerPetId = bPetSource ? Context->SourcePetRowName : NAME_None;
-	}
-	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P03][TakeDamage] 피해 반영 적=%s 세대=%u 공격=%s 속성=%s 원본=%.2f 저항후=%.2f 적용=%.2f HP=%.2f Pet=%s"),
-		*GetName(), DamageGeneration, Context ? *Context->AttackId.ToString() : TEXT("일반"), *Element.ToString(), DamageAmount, Resolved, Applied, CurrentHealth,
-		Context ? *Context->SourcePetInstanceId.ToString() : TEXT("없음"));
-	if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
-	{
-		UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P05][TakeDamage] 주기 피해 반영 대상=%s 세대=%u 공격=%s 요청=%.2f 적용=%.2f HP=%.2f"),
-			*GetName(), ActivationGeneration, *Context->AttackId.ToString(), DamageAmount, Applied, CurrentHealth);
-	}
-	Super::TakeDamage(Applied, DamageEvent, EventInstigator, DamageCauser);
-	if (ActivationGeneration != DamageGeneration || IsActorBeingDestroyed())
-	{
-		if (CapturedResult)
+		bCanAttack = false;
+		LastKilledGeneration = Generation;
+		EnemyRewardPayload.KillerPetId = bPetSource ? Context.SourcePetRowName : NAME_None;
+		GetWorldTimerManager().ClearTimer(AttackTimerHandle);
+		DeathListeners = OnEnemyDeathConfirmed;
+		if (bPrepared && bOwned)
 		{
-			UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P07][M01] 피해 콜백 후 대상 무효 공격=%s 이전세대=%u 현재세대=%u 파괴중=%d"),
-				*CapturedResult->AttackId.ToString(), DamageGeneration, ActivationGeneration, IsActorBeingDestroyed());
+			EnemyRewardPayload.DeathLocation = GetActorLocation();
+			const FRandomStream BonusRandom(PreparedBonusSeed);
+			if (BonusRandom.GetFraction() < PreparedBonusGoldChance)
+			{
+				EnemyRewardPayload.BonusGold = PreparedBonusGoldAmount;
+				if (CurrentEnemyDataAsset)
+				{
+					EnemyRewardPayload.BonusGoldMesh = CurrentEnemyDataAsset->BonusGoldMesh.Get();
+				}
+			}
+			bNotifyReward = Progress->StageEnemyReward(EnemyRewardPayload);
+			if (bNotifyReward)
+			{
+				RewardFallback = Progress;
+			}
 		}
-		return Applied;
+		else if (!bPrepared && bPetSource)
+		{
+#if WITH_EDITOR
+			bNotifyReward = !bManualDebugTarget;
+#else
+			bNotifyReward = true;
+#endif
+		}
+		if (bNotifyReward)
+		{
+			RewardSnapshot = EnemyRewardPayload;
+			RewardListeners = OnEnemyKilled;
+		}
 	}
-	if (HitEnemySoundId.IsValid())
+
+	if (bLethal && PreparedAssetLease)
 	{
-		OnEnemyHitSound.ExecuteIfBound(HitEnemySoundId.PrimaryAssetName, GetActorLocation());
+		StopPreparedPursuit();
+		if (!IsActorBeingDestroyed() && ActivationGeneration == Generation)
+		{
+			SetActorEnableCollision(false);
+		}
 	}
-	if (HitEnemyNiagaraId.IsValid())
+
+	// UE 알림은 이미 확정한 피해를 사용하고, Actor 부작용은 같은 세대에만 실행
+	const auto IsSameLife = [this, Generation]()
 	{
-		OnEnemyHitNiagara.ExecuteIfBound(HitEnemyNiagaraId.PrimaryAssetName, GetActorLocation());
-	}
-	if (ActivationGeneration == DamageGeneration && bLethal)
+		return !IsActorBeingDestroyed() && Generation == ActivationGeneration;
+	};
+	if (IsSameLife())
 	{
-		HandleDeath(bPetSource, CapturedResult);
+		TGuardValue<const FDamageEvent*> NotificationGuard(NotifyingDamageEvent, &Event);
+		Super::TakeDamage(Result.AppliedDamage, Event, EventInstigator, DamageCauser);
 	}
-	return Applied;
+	if (!(bPrepared && bLethal) && IsSameLife() && HitSound.IsValid())
+	{
+		OnEnemyHitSound.ExecuteIfBound(HitSound.PrimaryAssetName, GetActorLocation());
+	}
+	if (!(bPrepared && bLethal) && IsSameLife() && HitNiagara.IsValid())
+	{
+		OnEnemyHitNiagara.ExecuteIfBound(HitNiagara.PrimaryAssetName, GetActorLocation());
+	}
+	if (bLethal)
+	{
+		if (IsSameLife())
+		{
+			SetActorEnableCollision(false);
+		}
+		// EndPlay가 원래 바인딩을 지워도 이미 확정한 두 통지는 현재 커밋이 책임집니다.
+		DeathListeners.Broadcast(this, Generation);
+		if (bNotifyReward)
+		{
+			RewardListeners.Broadcast(RewardSnapshot);
+			if (UPlayerExperienceComponent* Experience = RewardFallback.Get())
+			{
+				Experience->TrySettleEnemyReward(RewardSnapshot);
+			}
+		}
+		if (UEffectSubsystem* Effects = DetachedEffects.Get(); Effects && !Effects->GetWorld()->bIsTearingDown)
+		{
+			if (HitSound.IsValid())
+			{
+				Effects->SpawnSoundAtLocation(HitSound.PrimaryAssetName, LethalLocation);
+			}
+			if (HitNiagara.IsValid())
+			{
+				Effects->SpawnNiagaraAtLocation(HitNiagara.PrimaryAssetName, LethalLocation);
+			}
+		}
+	}
+	return Result;
+}
+
+float ABaseEnemyCharacter::InternalTakeRadialDamage(float Damage, const FRadialDamageEvent& Event,
+	AController* EventInstigator, AActor* DamageCauser)
+{
+	return NotifyingDamageEvent == &Event ? Damage : Super::InternalTakeRadialDamage(Damage, Event, EventInstigator, DamageCauser);
+}
+
+bool ABaseEnemyCharacter::DeferPoolReturn()
+{
+	if (!IsCombatHitInProgress())
+	{
+		return false;
+	}
+	DeferredPoolReturnGeneration = ActivationGeneration;
+	return true;
+}
+
+void ABaseEnemyCharacter::FinishCombatHit(const FCombatHitResult& Hit)
+{
+	const uint32 DeferredGeneration = DeferredPoolReturnGeneration;
+	DeferredPoolReturnGeneration = 0;
+	if (Hit.Target.ActivationGeneration != ActivationGeneration || (!Hit.bKilled && DeferredGeneration != ActivationGeneration))
+	{
+		return;
+	}
+	if (UObjectPoolSubsystem* Pool = GetWorld()->GetSubsystem<UObjectPoolSubsystem>())
+	{
+		Pool->ReturnPoolActor(this);
+	}
 }
 
 void ABaseEnemyCharacter::UpdateStunState()
@@ -440,6 +788,19 @@ void ABaseEnemyCharacter::UpdateStunState()
 	bStunned = bShouldStun;
 	if (!IsCombatReady())
 	{
+		return;
+	}
+
+	if (PreparedAssetLease)
+	{
+		if (bStunned)
+		{
+			StopPreparedPursuit();
+		}
+		else
+		{
+			SchedulePreparedPursuit();
+		}
 		return;
 	}
 
@@ -484,6 +845,10 @@ void ABaseEnemyCharacter::UpdateStunState()
 void ABaseEnemyCharacter::HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount)
 {
 	UpdateStunState();
+	if (PreparedAssetLease && IsCombatReady())
+	{
+		RefreshPreparedContactRate();
+	}
 	const auto CalculateStat = [](float BaseValue, float FlatDelta, float Multiplier)
 	{
 		const double Adjusted = FMath::Max(0.0, static_cast<double>(BaseValue) + FlatDelta) * Multiplier;
@@ -513,8 +878,8 @@ void ABaseEnemyCharacter::HandleStatusChanged(FGameplayTag StatusTag, int32 Stac
 	};
 	const float AttackSpeed = FMath::IsFinite(AttackCooldown) && AttackCooldown > 0.f
 		? static_cast<float>(FMath::Min(1.0 / AttackCooldown, static_cast<double>(MAX_flt))) : 0.f;
-	LogAdjustedStat(ECombatStatusStat::AttackPower, TEXT("공격력"), 10.f);
-	LogAdjustedStat(ECombatStatusStat::Defense, TEXT("방어력"), BaseDefenseForStatusLog);
+	LogAdjustedStat(ECombatStatusStat::AttackPower, TEXT("공격력"), PreparedContactDamage);
+	LogAdjustedStat(ECombatStatusStat::Defense, TEXT("방어력"), BaseDefense);
 	LogAdjustedStat(ECombatStatusStat::AttackSpeed, TEXT("공격속도(회/초)"), AttackSpeed);
 }
 
@@ -526,6 +891,11 @@ void ABaseEnemyCharacter::OnAttackBeginOverlap(
 	bool bFromSweep, 
 	const FHitResult& SweepResult)
 {
+	if (PreparedAssetLease)
+	{
+		SchedulePreparedContact(0.f);
+		return;
+	}
 	if (HasAuthority() && IsCombatReady() && !bStunned && bCanAttack && !GetWorldTimerManager().TimerExists(AttackTimerHandle))
 	{
 		// 같은 틱의 겹침 목록 갱신 후 첫 대상 선택
@@ -533,73 +903,24 @@ void ABaseEnemyCharacter::OnAttackBeginOverlap(
 	}
 }
 
-float ABaseEnemyCharacter::ResolveDamage(float DamageAmount, const FGameplayTag& ElementTag)
+double ABaseEnemyCharacter::GetCombatDefense() const
 {
-	return ElementCombatComp->CalculateDamageWithElementResistance(DamageAmount, ElementTag);
+	float Flat = 0.f;
+	float Multiplier = 1.f;
+	StatusEffectComp->GetStatAdjustment(ECombatStatusStat::Defense, Flat, Multiplier);
+	return FMath::Max(0.0, static_cast<double>(BaseDefense) + Flat) * Multiplier;
 }
 
 void ABaseEnemyCharacter::DelegateBindng()
 {
 	AttackRangeCollision->OnComponentBeginOverlap.AddUniqueDynamic(this, &ABaseEnemyCharacter::OnAttackBeginOverlap);
+	AttackRangeCollision->OnComponentEndOverlap.AddUniqueDynamic(this, &ABaseEnemyCharacter::OnAttackEndOverlap);
 }
 
 void ABaseEnemyCharacter::DelegateUnbinding()
 {
 	AttackRangeCollision->OnComponentBeginOverlap.RemoveDynamic(this, &ABaseEnemyCharacter::OnAttackBeginOverlap);
-}
-
-void ABaseEnemyCharacter::HandleDeath(bool bGrantPetReward, FCombatHitResult* CapturedResult)
-{
-	if (bDeathHandled || !bEnemyActive)
-	{
-		return;
-	}
-	const uint32 DeathGeneration = ActivationGeneration;
-	const FEnemyRewardPayload RewardSnapshot = EnemyRewardPayload;
-	bDeathHandled = true;
-	bCombatDataReady = false;
-	bCanAttack = false;
-	GetWorldTimerManager().ClearTimer(AttackTimerHandle);
-	SetActorEnableCollision(false);
-	// 충돌 해제 콜백에서도 반환·재사용될 수 있으므로 이전 사망 처리를 이어가지 않습니다.
-	if (IsActorBeingDestroyed() || ActivationGeneration != DeathGeneration)
-	{
-		if (CapturedResult)
-		{
-			UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P07][M01] 사망 확정 전 대상 무효 공격=%s 이전세대=%u 현재세대=%u 파괴중=%d"),
-				*CapturedResult->AttackId.ToString(), DeathGeneration, ActivationGeneration, IsActorBeingDestroyed());
-		}
-		return;
-	}
-
-	// 보상 방송 전에 해당 활성화 세대의 처치 확정
-	LastKilledGeneration = DeathGeneration;
-	if (CapturedResult)
-	{
-		CapturedResult->bKilled = true;
-		UE_LOG(LogBaseEnemyCharacter, Verbose, TEXT("[ABaseEnemyCharacter] [P07][M01] 처치 결과 확정 공격=%s 적=%s 세대=%u"),
-			*CapturedResult->AttackId.ToString(), *GetName(), DeathGeneration);
-	}
-	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P03][HandleDeath] 사망 확정 적=%s 세대=%u Pet보상=%d"), *GetName(), DeathGeneration, bGrantPetReward);
-
-	// 보상 조건과 무관하게 네이티브 확정 사망 알림 먼저 방송
-	OnEnemyDeathConfirmed.Broadcast(this, DeathGeneration);
-	if (IsActorBeingDestroyed() || ActivationGeneration != DeathGeneration)
-	{
-		return;
-	}
-	if (bGrantPetReward)
-	{
-		OnEnemyKilled.Broadcast(RewardSnapshot);
-	}
-	if (IsActorBeingDestroyed() || ActivationGeneration != DeathGeneration)
-	{
-		return;
-	}
-	if (UObjectPoolSubsystem* Pool = GetWorld()->GetSubsystem<UObjectPoolSubsystem>())
-	{
-		Pool->ReturnPoolActor(this);
-	}
+	AttackRangeCollision->OnComponentEndOverlap.RemoveDynamic(this, &ABaseEnemyCharacter::OnAttackEndOverlap);
 }
 
 AActor* ABaseEnemyCharacter::FindNearestAttackTarget() const
@@ -625,6 +946,10 @@ AActor* ABaseEnemyCharacter::FindNearestAttackTarget() const
 			continue;
 		}
 
+		if (PreparedAssetLease && !IsWithinPreparedContact(*CastChecked<ACharacter>(Candidate)))
+		{
+			continue;
+		}
 		const double DistanceSquared = FVector::DistSquared(GetActorLocation(), Candidate->GetActorLocation());
 		if (DistanceSquared < NearestDistanceSquared || (Nearest && DistanceSquared == NearestDistanceSquared
 			&& Candidate->GetFName().LexicalLess(Nearest->GetFName())))
@@ -648,13 +973,41 @@ void ABaseEnemyCharacter::TryAttackNearestTarget()
 		return;
 	}
 
-	// 쿨다운을 먼저 예약해 피격 콜백 재진입 차단
+	// 쓰기 불가 상태에서는 쿨다운을 쓰지 않고 겹침을 다시 평가합니다.
+	FCombatAttackSpec Spec;
+	Spec.AttackInstanceId = FGuid::NewGuid();
+	Spec.DamageBeforeTargetModifiers = PreparedContactDamage;
+	Spec.DamageContext.Element = PreparedContactElement;
+	Spec.DamageContext.Origin = ECombatAttackOrigin::Contact;
+	Spec.DamageContext.SourceActor = this;
+	Spec.DamageContext.SourceController = GetInstigatorController();
+	FCombatHitRequest Request = FCombatHitRequest::Issue(FCombatTargetRef::Capture(Target), Spec.AttackInstanceId);
+	Request.DamageCauser = this;
+	if (!FCombatHitResolver::CanReceiveHit(Request, Spec))
+	{
+		AttackTimerHandle = GetWorldTimerManager().SetTimerForNextTick(this, &ABaseEnemyCharacter::ResetAttack);
+		return;
+	}
+
+	// 피해 전달 중 재진입을 막기 위해 먼저 쿨다운 예약
+	const uint32 AttackGeneration = ActivationGeneration;
 	bCanAttack = false;
 	GetWorldTimerManager().SetTimer(AttackTimerHandle, this, &ABaseEnemyCharacter::ResetAttack, AttackCooldown, false);
 	const FString TargetName = Target->GetName();
-	const float Applied = UGameplayStatics::ApplyDamage(Target, 10.f, GetInstigatorController(), this, UDamageType::StaticClass());
-	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] [P04][TryAttackNearestTarget] 최근접 대상 공격 적=%s 대상=%s 적용=%.2f"),
-		*GetName(), *TargetName, Applied);
+	const FString SourceName = GetName();
+	const FCombatHitResult Hit = FCombatHitResolver::ResolveHit(Request, Spec);
+	if (!Hit.bAcceptedHit && IsValid(this) && IsCombatReady() && ActivationGeneration == AttackGeneration)
+	{
+		// 수신자가 거부하면 같은 활성 세대의 예약만 취소
+		GetWorldTimerManager().ClearTimer(AttackTimerHandle);
+		bCanAttack = true;
+		if (!bStunned)
+		{
+			AttackTimerHandle = GetWorldTimerManager().SetTimerForNextTick(this, &ABaseEnemyCharacter::ResetAttack);
+		}
+	}
+	UE_LOG(LogBaseEnemyCharacter, Display, TEXT("[ABaseEnemyCharacter] 최근접 접촉 대상=%s 적=%s 적용=%.2f"),
+		*TargetName, *SourceName, Hit.AppliedDamage);
 }
 
 void ABaseEnemyCharacter::ResetAttack()

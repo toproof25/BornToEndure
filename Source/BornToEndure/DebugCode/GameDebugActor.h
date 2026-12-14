@@ -10,6 +10,7 @@
 #include "GameDebugActor.generated.h"
 
 class ABornToEndureGameModeBase;
+class ABaseEnemyCharacter;
 class APlayerCharacter;
 class APlayerController;
 class UPetDebugComponent;
@@ -42,7 +43,11 @@ private:
 		DisableInvincibility,
 		LevelUp,
 		AddExperience,
-		AddGold
+		AddGold,
+#if WITH_EDITOR
+		SpawnManualEnemy,
+		RemoveManualEnemy,
+#endif
 	};
 
 	void DrawDebugWindow();
@@ -53,6 +58,14 @@ private:
 	void DrawOwnedPets(const APlayerCharacter& Player) const;
 	void DrawGameStatus(ABornToEndureGameModeBase* GameMode);
 	void ExecuteGameAction(EGameDebugAction Action);
+
+#if WITH_EDITOR
+	EGameDebugAction DrawEnemyTab();
+	void ExecuteManualEnemyAction(EGameDebugAction Action);
+
+	TWeakObjectPtr<ABaseEnemyCharacter> ManualEnemyTarget;
+	FString ManualEnemyMessage;
+#endif
 
 	FDelegateHandle ImGuiDelegateHandle;
 	FString WindowTitle;

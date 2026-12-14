@@ -13,7 +13,7 @@ void ABaseEnemyAIController::OnPossess(APawn* InPawn)
     Super::OnPossess(InPawn);
 
     ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(InPawn);
-    if (Enemy && Enemy->IsCombatReady() && Enemy->GetEnemyBehaviorTree())
+    if (Enemy && Enemy->IsCombatReady() && !Enemy->UsesPreparedPursuit() && Enemy->GetEnemyBehaviorTree())
     {
         RunBehaviorTree(Enemy->GetEnemyBehaviorTree());
     }

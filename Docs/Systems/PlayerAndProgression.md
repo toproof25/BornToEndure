@@ -49,18 +49,16 @@ This system governs player character control, player health/death, world interac
   - Mapping context `DefaultMappingContext` (priority `0`) is registered by `ADefaultPlayerController::SetUpPlayerInputMode`.
 - **Shared Enemy Radar (`UEnemyDetectorComponent`):**
   - Attached on Blueprint player character; starts a `0.15s` looping timer in `BeginPlay` (cleared in `EndPlay`) running `OverlapMultiByObjectType` (`DetectRadius = 2000.f`, `ECC_GameTraceChannel3`) and storing `TArray<TWeakObjectPtr<ABaseEnemyCharacter>> CachedEnemies`. Consumed by `UBTService_PetRadar` (see [Pet AI and Commands](./PetAIAndCommands.md)).
-- **Player Damage & Death (`APlayerCharacter::TakeDamage` → `UPlayerHealthComponent::HealthTakeDamage`):**
-  - Ignored if `bIsInvincible || bIsDead`. Subtracts damage, broadcasts `OnPlayerHealthUpdate(CurrentHealth, MaxHealth)`, and if `CurrentHealth <= 0`, sets `bIsDead = true`, clamps to `0`, and broadcasts `OnPlayerDeath()`.
+- **Player damage and death:** `APlayerCharacter::TakeDamage` enters shared admission. The existing C++ `UPlayerHealthComponent::HealthTakeDamage` entry forwards to it. The health component commits stored HP and the death flag before observers run, then publishes `OnPlayerHealthUpdate` and, for a lethal commit, `OnPlayerDeath`. The returned value is actual HP removed. The Player uses these component notifications for General, Point and Radial input.
+
 
 ### 3.2 Enemy Kill → EXP / Gold / Level-Up Flow
 
-1. `AEnemySpawner::SpawnEnemy` registers each newly spawned enemy via `UPlayerExperienceComponent::RegisterEnemyPayload(Enemy)`.
-2. When that enemy dies from a Pet killing blow, `ABaseEnemyCharacter::OnEnemyKilled` invokes `UPlayerExperienceComponent::OnEnemyKilledHandler(Payload)`:
-   - Adds `ExpReward` and broadcasts `OnChangeExpDelegate(CurrentEXP, MaxExpForLevelUp)`.
-   - Adds `GoldReward`; if `bGoldPurchaseInProgress` is active, sets `bGoldNotificationPending = true` to defer `OnGoldChanged` until the transaction exits, preventing reentrant store UI updates.
-   - Calls `ApplyLevelUpIfEligible()`: if `CurrentEXP >= MaxExpForLevelUp && Level < MAX_int32`, increments `Level` by `1`, subtracts `MaxExpForLevelUp`, broadcasts `OnLevelUpDelegate(Level)` then `OnChangeExpDelegate(CurrentEXP, MaxExpForLevelUp)`.
-   - Forwards `Payload` to `ACombatPlayerState::UpdateDamageStats`.
+1. The prepared Enemy registers the progression recipient and obtains an open spawn sequence under the GameMode run ID. A lethal Player or owned Pet hit stages a value snapshot under that key before callbacks.
+2. `OnEnemyKilledHandler` and the fallback call `TrySettleEnemyReward`. It consumes the staged sequence before committing XP and gold, then publishes the existing XP, gold, level and statistics notifications. A purchase reserves refund headroom and defers gold notification. Legacy tests can deliver keyless rewards through the existing handler.
 3. `ADefaultPlayerController::LevelUpHandler(NewLevel)` closes any open store (`CloseItemStore()`), bundles `PetManager->GetPetList()` and `UItemPoolSubsystem::GetRandomItemData(3)`, and opens `ULevelUpRewardWidget` via `PlayerHUDWidgetInstance->ShowLevelUpWidget`. See [User Interface](./UserInterface.md).
+
+The separately seeded bonus is a different claim. The pooled pickup applies it on recipient Player collection or expiry. The cap uses immediate credit, and run teardown clears pending pickups. The shared balance check preserves XP and gold when a payout would overflow the wallet. A later successful spend retries committed base rewards and matured bonus claims in sequence order. A pickup that has not been collected or expired keeps its claim pending.
 
 ### 3.3 Merchant Store & Atomic Async Weapon Purchase
 
@@ -113,7 +111,6 @@ sequenceDiagram
   - **Stat items are never randomly offered:** `UItemPoolSubsystem::GetRandomItemData(Count)` currently delegates directly to `GetRandomWeaponItemData(Count)`; `StatItemDataList` is never drawn in Level-Up or Store. Also `StatDataTable`/`WeaponDataTable` are raw `UDataTable*` without `UPROPERTY()` (kept alive by `UBornToEndureGameInstance`), and `InitializeItemPoolSubsystem` does not `Reset()` `StatItemDataList` on re-init.
   - **Single level-up per XP event:** `ApplyLevelUpIfEligible()` uses `if` rather than `while`, capping level gains at 1 per `OnEnemyKilledHandler` call. `GetMaxExpForLevelUp()` truncates `float` to `int32`.
   - **Initial EXP/Level HUD sync gap:** `UPlayerExperienceComponent::BeginPlay` broadcasts initial EXP before `ADefaultPlayerController::BeginPlay` binds `UPlayerExpBarWidget`, and `UPlayerExpBarWidget::InitializeWidget` does not pull initial values.
-  - **Negative HP broadcast on death:** `UPlayerHealthComponent::HealthTakeDamage` broadcasts `OnPlayerHealthUpdate(CurrentHealth, MaxHealth)` before clamping lethal `CurrentHealth` to `0.0f`.
   - **`UInteractionComponent` constructor ignore bug:** `QueryParams.AddIgnoredActor(Owner)` runs in the constructor while `Owner` is null (`Owner` is assigned in `BeginPlay`); `TickComponent` runs a per-frame debug sweep; `Cast<IInteractable>` misses Blueprint-only `IInteractable` implementations.
   - **Unchecked `UStatComponent` internal paths:** `APlayerCharacter::BeginPlay` now null-guards `StatComp`; inside `UStatComponent::RecalculateSpeed`, `bIsSprinting` is never updated and `MoveComponent` is not null-checked.
 
@@ -128,7 +125,7 @@ Canonical 9-field contracts for all delegates owned by this system. Reconciled i
 - **Declaration and owner:** `Source/BornToEndure/Component/PlayerHealthComponent.h` (`DECLARE_MULTICAST_DELEGATE_TwoParams`), owned by `UPlayerHealthComponent`.
 - **Exact signature:** `void(float, float)` *(current health, max health)*.
 - **Purpose:** Notifies HUD health display when player takes damage.
-- **Emission/invocation:** `UPlayerHealthComponent::HealthTakeDamage` (`Source/BornToEndure/Component/PlayerHealthComponent.cpp`) on every non-invincible, non-dead hit (note: fires before lethal `0.0f` clamp).
+- **Emission/invocation:** `UPlayerHealthComponent::NotifyCombatDamage` (`Source/BornToEndure/Component/PlayerHealthComponent.cpp`) publishes once for positive committed HP loss. A lethal update reports HP 0 and the committed death state.
 - **Binding and receiver:** `UPlayerHealthBarWidget::InitializeWidget` (`Source/BornToEndure/UI/PlayerHealthBarWidget.cpp`) via `AddUObject(this, &UPlayerHealthBarWidget::UpdateHealthBar)`.
 - **Unbinding and lifetime:** `UPlayerHealthBarWidget::UnbindDelegate` calls `RemoveAll(this)` (invoked prior to re-bind in `InitializeWidget` and on `NativeDestruct`).
 - **Downstream effect:** Updates `HealthBar` progress percent in [User Interface](./UserInterface.md).
@@ -139,7 +136,7 @@ Canonical 9-field contracts for all delegates owned by this system. Reconciled i
 - **Declaration and owner:** `Source/BornToEndure/Component/PlayerHealthComponent.h` (`DECLARE_MULTICAST_DELEGATE`), owned by `UPlayerHealthComponent`.
 - **Exact signature:** `void()`
 - **Purpose:** Signals irreversible player death (`bIsDead = true`) to GameMode, PlayerController, and GameOver/Stats UI.
-- **Emission/invocation:** `UPlayerHealthComponent::HealthTakeDamage` (`PlayerHealthComponent.cpp`) once when `CurrentHealth <= 0.0f`.
+- **Emission/invocation:** `UPlayerHealthComponent::NotifyCombatDamage` (`PlayerHealthComponent.cpp`) publishes the captured death bindings once following the lethal health update. The Actor's death generation and HP are already committed.
 - **Binding and receiver:**
   1. `ABornToEndureGameModeBase::BeginPlay` (`Core/BornToEndureGameModeBase.cpp`) → `AddUObject(this, &ABornToEndureGameModeBase::EndGame)`.
   2. `ADefaultPlayerController::SetUpDelegates` (`Core/DefaultPlayerController.cpp`) → `AddUObject(this, &ADefaultPlayerController::HandlePlayerDeath)`.
@@ -157,7 +154,7 @@ Canonical 9-field contracts for all delegates owned by this system. Reconciled i
 - **Declaration and owner:** `Source/BornToEndure/Component/PlayerExperienceComponent.h` (`DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams`), owned by `UPlayerExperienceComponent`.
 - **Exact signature:** `void(float NewExp, float MaxExp)`
 - **Purpose:** Pushes updated EXP progress to HUD widgets after initialization, enemy kills, level-ups, or debug grants.
-- **Emission/invocation:** `Source/BornToEndure/Component/PlayerExperienceComponent.cpp`: `BeginPlay`, `OnEnemyKilledHandler`, `ApplyLevelUpIfEligible`, and `TryAddDebugExperience` (`#if !UE_BUILD_SHIPPING`).
+- **Emission/invocation:** `Source/BornToEndure/Component/PlayerExperienceComponent.cpp`: `BeginPlay`, `ApplyEnemyReward`, `ApplyLevelUpIfEligible`, and `TryAddDebugExperience` (`#if !UE_BUILD_SHIPPING`).
 - **Binding and receiver:** `UPlayerExpBarWidget::InitializeWidget` (`UI/PlayerExpBarWidget.cpp`) via `AddDynamic(this, &UPlayerExpBarWidget::UpdateExpBar)`.
 - **Unbinding and lifetime:** `UPlayerExpBarWidget::NativeDestruct` calls `RemoveAll(this)`. *(Note: `ADefaultPlayerController::EndPlay` calls `RemoveAll(PlayerHUDWidgetInstance)`, which targets the wrong UObject.)*
 - **Downstream effect:** Updates `ExpBar` progress percent in [User Interface](./UserInterface.md).
@@ -181,7 +178,7 @@ Canonical 9-field contracts for all delegates owned by this system. Reconciled i
 - **Declaration and owner:** `Source/BornToEndure/Component/PlayerExperienceComponent.h` (`DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam`), owned by `UPlayerExperienceComponent`.
 - **Exact signature:** `void(int32 Gold)`
 - **Purpose:** Keeps store currency display synchronized after enemy kills, purchases, or debug gold grants (with reentrancy deferral during `TrySpendGoldForPurchase`).
-- **Emission/invocation:** `PlayerExperienceComponent.cpp`: `OnEnemyKilledHandler` (when `!bGoldPurchaseInProgress`), `TrySpendGold`, `TrySpendGoldForPurchase` (post-guard if committed or deferred), and `TryAddDebugGold`.
+- **Emission/invocation:** `PlayerExperienceComponent.cpp`: `ApplyEnemyReward` and `TryClaimEnemyBonus` (when `!bGoldPurchaseInProgress`), `TrySpendGold`, `TrySpendGoldForPurchase` (post-guard if committed or deferred), and `TryAddDebugGold`.
 - **Binding and receiver:** `UItemStoreWidget::BindCurrency` (`UI/ItemStoreWidget.cpp`) via `AddUniqueDynamic(this, &UItemStoreWidget::HandleGoldChanged)`.
 - **Unbinding and lifetime:** `UItemStoreWidget::BindCurrency` calls `RemoveDynamic` on prior `CurrencyComponent` (invoked from `Shutdown` and `NativeDestruct`).
 - **Downstream effect:** Refreshes `GoldText` and offer affordability state in `UItemStoreWidget`.
@@ -189,7 +186,7 @@ Canonical 9-field contracts for all delegates owned by this system. Reconciled i
 
 ### Engine / Cross-System Delegate Usages in This System
 - **Enhanced Input (`UEnhancedInputComponent::BindAction`):** `APlayerCharacter::SetupPlayerInputComponent` binds 23 input actions (26 trigger bindings total across 7 core actions and 16 P08 Pet command `Started` bindings).
-- **Cross-system `ABaseEnemyCharacter::OnEnemyKilled`:** Bound by `UPlayerExperienceComponent::RegisterEnemyPayload` via `RemoveDynamic` + `AddDynamic` (**not unbound in `EndPlay`**). See [Enemies and Status Effects](./EnemiesAndStatusEffects.md#5-delegates-and-events).
+- **Cross-system `ABaseEnemyCharacter::OnEnemyKilled`:** Bound by `UPlayerExperienceComponent::RegisterEnemyPayload` via `RemoveDynamic` + `AddDynamic` (prepared binding removed on enemy retirement or EndPlay). See [Enemies and Status Effects](./EnemiesAndStatusEffects.md#5-delegates-and-events).
 
 ---
 

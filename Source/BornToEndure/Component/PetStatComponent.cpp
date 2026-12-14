@@ -99,7 +99,7 @@ void UPetStatComponent::RecalculateStat(EPetStatType StatType)
 	const float Current = GetFinalStat(StatType);
 	if (Previous != Current)
 	{
-		OnStatChanged.Broadcast(StatType, Current);
+		BroadcastStatChanges({ { StatType, Current } });
 	}
 }
 
@@ -302,7 +302,7 @@ void UPetStatComponent::InitializeHealthFromBase()
 
 float UPetStatComponent::ApplyHealthDamage(float ResolvedDamage)
 {
-	if (!bHealthInitialized || bStatMutationInProgress || !FMath::IsFinite(ResolvedDamage) || ResolvedDamage <= 0.f)
+	if (!CanWriteHealth() || !FMath::IsFinite(ResolvedDamage) || ResolvedDamage <= 0.f)
 	{
 		return 0.f;
 	}
@@ -315,7 +315,7 @@ float UPetStatComponent::ApplyHealthDamage(float ResolvedDamage)
 
 float UPetStatComponent::ApplyHealthHealing(float Amount)
 {
-	if (!bHealthInitialized || bStatMutationInProgress || !FMath::IsFinite(Amount) || Amount <= 0.f)
+	if (!CanWriteHealth() || !FMath::IsFinite(Amount) || Amount <= 0.f)
 	{
 		return 0.f;
 	}

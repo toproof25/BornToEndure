@@ -20,6 +20,7 @@ class UNiagaraComponent;
 class UAudioComponent;
 struct FTimerHandle;
 struct FPetAttackInfo;
+struct FCombatDeliveryLifetime;
 
 // 로그 분류 커스텀
 DECLARE_LOG_CATEGORY_EXTERN(LogBaseProjectile, Log, All);
@@ -105,6 +106,7 @@ public:
 	void AppendImpactEffectAssetIds(TArray<FPrimaryAssetId>& OutIds) const;
 
 private:
+	TSharedPtr<const FCombatDeliveryLifetime> ImpactLifetime;
 	uint32 ActivationGeneration = 0;
 	bool bProjectileActive = false;
 	bool bImpactHandled = true;

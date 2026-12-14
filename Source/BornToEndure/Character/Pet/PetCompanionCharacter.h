@@ -6,6 +6,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
+#include "Combat/CombatReceiver.h"
 #include "BehaviorTree/BehaviorTree.h"
 #include "Stat/PetStatTypes.h"
 #include "Data/DataTableRow/ItemDataRow.h"
@@ -31,12 +32,18 @@ struct FCombatDamageContext;
  * - 외부에서 컴포넌트에 접근하는 Getter 제공
  */
 UCLASS()
-class BORNTOENDURE_API APetCompanionCharacter : public ACharacter
+class BORNTOENDURE_API APetCompanionCharacter : public ACharacter, public ICombatReceiver
 {
 	GENERATED_BODY()
 
 public:
 	APetCompanionCharacter();
+
+	uint32 GetCombatGeneration() const override { return CombatGeneration; }
+	bool IsCombatLifeReady() const override { return IsPetReady() && IsPetAlive(); }
+	ECombatSide GetCombatSide() const override { return ECombatSide::PlayerSide; }
+	bool TryApplyCombatStatus(const FCombatStatusEffectSpec& Spec, const FCombatDamageContext& Context) override;
+	bool SupportsCombatStatus() const override { return true; }
 
 protected:
 	virtual void BeginPlay() override;
@@ -121,6 +128,16 @@ private:
 
 	void HandlePetStatChanged(EPetStatType StatType, float NewValue);
 	void EnterDowned();
+	TArray<FPetCommandResult> CommitDownedState();
+	void NotifyDowned(const TArray<FPetCommandResult>& Results);
+	bool CanWriteCombatHealth(const FCombatDamageContext& Context, AController* EventInstigator,
+		AActor* DamageCauser) const override;
+	FCombatHitResult CommitCombatHit(float Amount, const FCombatDamageContext& Context,
+		const FDamageEvent& Event, AController* EventInstigator, AActor* DamageCauser) override;
+	float InternalTakeRadialDamage(float Damage, const FRadialDamageEvent& Event,
+		AController* EventInstigator, AActor* DamageCauser) override;
+	uint32 CombatGeneration = 1;
+	const FDamageEvent* NotifyingDamageEvent = nullptr;
 	FPetCommandEligibility BuildCommandEligibility(const FPetCommand& Command) const;
 	bool IsFriendlyDamage(const FCombatDamageContext* Context,
 		AController* EventInstigator, AActor* DamageCauser) const;

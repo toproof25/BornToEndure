@@ -22,7 +22,7 @@ Use this index to locate the canonical English documentation for any BornToEndur
 | [Game Flow and Session](./Systems/GameFlowAndSession.md) | `UBornToEndureGameInstance`, `ABornToEndureGameModeBase`, `ADefaultGameModeBase` (legacy stub), `ALobbyPlayerController`, `ADefaultPlayerController` (session, input modes, level travel), `ACombatPlayerState`, `AEnemySpawnDirector`, `AEnemySpawner`. |
 | [Player, Progression, and Merchant Store](./Systems/PlayerAndProgression.md) | `APlayerCharacter`, `UPlayerAnimInstance`, `UStatComponent`, `UPlayerHealthComponent`, `UInteractionComponent`, `IInteractable`, `AMerchant`, `UEnemyDetectorComponent`, `UPlayerExperienceComponent`, `UItemPoolSubsystem`, atomic Merchant Store async weapon purchase flow. |
 | [Pet Lifecycle, Stats, Items, and Synergies](./Systems/PetLifecycleAndProgression.md) | `UPetManagerComponent` (4-slot roster, sync/async spawn, removal, item delivery), `APetCompanionCharacter` (readiness gate, HP, Downed), `UPetStatComponent`, `UPetItemComponent`, tag-based synergy conflict resolution, active-skill override arbitration, legacy `UPetManager`. |
-| [Pet AI and Tactical Commands](./Systems/PetAIAndCommands.md) | `APetCompanionAIController` (single-brain BT vs StateTree lifecycle, `PossessGeneration`, `FPetAIExecutionKey`), `ReducePetCommand` (`PetCommandPolicy`), `PetStateTreeTasks`, `ADefaultPlayerController` Focus capture, `UPetManagerComponent` slot selection & batch dispatch, BT services/tasks (`BTService_PetRadar`, `BTService_PetActiveSkill`, `BTTask_*`). |
+| [Pet AI and Tactical Commands](./Systems/PetAIAndCommands.md) | `APetCompanionAIController` (single-brain production StateTree lifecycle, legacy BT compatibility, `PossessGeneration`, `FPetAIExecutionKey`), `ReducePetCommand` (`PetCommandPolicy`), `PetStateTreeTasks`, `ADefaultPlayerController` Focus capture, `UPetManagerComponent` slot selection & batch dispatch, BT services/tasks (`BTService_PetRadar`, `BTService_PetActiveSkill`, `BTTask_*`). |
 | [Combat, Weapons, and Active Skills](./Systems/CombatWeaponsAndSkills.md) | `UPetCombatComponent`, `ABaseWeapon`/`AFireWeapon`, `ABaseProjectile`/`ABulletProjectile`/`APetSkillProjectile`, `AWeaponAreaActor`, `UWeaponAreaSubsystem`, `APetSkillHealingAreaActor`, `FCombatHitResolver`, `FWeaponEffectExecutor`, `FRootAttackRuntimeState`, `FCombatCascadeBudget`, `FWeaponEffectAssetPreloader`, `FPetActiveSkillAssetPreloader`. |
 | [Enemies and Status Effects](./Systems/EnemiesAndStatusEffects.md) | `ABaseEnemyCharacter` (two-stage pool activation, `ActivationGeneration`, `TakeDamage`, `FPetDamageMap`, death rewards), `ABaseEnemyAIController`, `UElementCombatComponent`, `UCombatStatusEffectComponent`, `UCombatStatusEffectDataAsset`, legacy `ABaseEnemy`. |
 | [Object Pooling and Effect Streaming](./Systems/PoolingAndEffects.md) | `UObjectPoolSubsystem` (class-keyed pools, `UsePoolCount`, `RetiringPoolClasses`), `IPoolable`, `UEffectSubsystem` (`PrimaryAssetId` ref-counted streaming, Niagara/Sound playback), `ANiagaraEffect` (stub). |
@@ -36,24 +36,26 @@ Use this index to locate the canonical English documentation for any BornToEndur
 |---|---|
 | [Exhaustive Delegate and Event Index](./Reference/DelegateIndex.md) | Reconciled project delegates, async/sync callbacks and engine/plugin delegate families, linking each project delegate to its canonical 9-field contract. See the reconciliation summary for current counts. |
 | [Data and Asset Contracts](./Reference/DataAndAssetContracts.md) | `UDataTable` row structs (`DT_Pet`, `DT_StatItem`, `DT_WeaponItem`, `DT_EnemyData`, `DT_EnemySpawnWave`), `CT_WaveDifficulty`, `UPrimaryDataAsset` / `UDataAsset` hierarchy, `AssetManager` `PrimaryAssetType` registrations, `GameplayTags`, and custom collision channels (`ECC_GameTraceChannel1..4`). |
-| [Testing, Debugging, and Validation Coverage](./Reference/TestingAndDebugging.md) | Runtime Automation tests, Editor Functional Test modules, system-specific scenario runners, shared GameQA Dashboard and diagnostic contracts, test maps, scenario registration, QA Foundation tests, runtime ImGui debug tools, legacy benchmarks, logging, and static/runtime/PIE validation boundaries. |
+| [Testing, Debugging, and Validation Coverage](./Reference/TestingAndDebugging.md) | Canonical [native QA execution and structured evidence review](./Reference/TestingAndDebugging.md#reviewing-a-native-run), runtime Automation tests, Editor Functional Test modules, system-specific scenario runners, native groups and CLI evidence, named test actors, test maps, lifecycle/state contracts, manual ImGui debug tools, legacy benchmarks, logging, and static/runtime/PIE validation boundaries. |
 | [Development Environment](./Reference/DevelopmentEnvironment.md) | Unreal Engine and development tool versions, agent-specific MCP backends, server endpoints, plugin and Editor settings, verified toolset capabilities, execution limitations, and environment-specific blockers. |
 
 ---
 
 ## 4. Authoring Guides and Historical Design Plans
 
-These documents retain historical design context and Editor authoring workflows. Source and assets establish current implementation facts. The authoritative approved policy in `PetAIReworkPlanning.md` remains applicable to the active phase plan; resolve material conflicts under AGENTS.md.
+These documents retain historical design context and Editor authoring workflows. Source and assets establish current implementation facts. Approved Pet AI decisions in `Docs/Guides/PetAIReworkPlanning.md` govern that feature. Follow AGENTS.md for current delivery policy.
 
 - `Docs/Guides/EnemyStatusEffectDataAsset.md` — Editor authoring guide for `UCombatStatusEffectDataAsset` (`DA_Status_*`).
+- [Enemy Authoring](./Guides/EnemyAuthoring.md) — Presentation assets, enemy definitions, wave registration and validation.
 - `Docs/Guides/PetAIReworkPlanning.md` — Planning guide for the Pet AI StateTree rework.
 - `Docs/Plans/PetSystemRework.md` — Phased Pet System rework specification (P00–P08).
 - `Docs/Plans/EnemyStatusEffectRework.md` — Enemy status effect rework plan.
-- [GameQAFramework.md](./Plans/GameQAFramework.md) — Historical pre-Compact-v3 QA design; current implementation is documented in [Testing and Debugging](./Reference/TestingAndDebugging.md#shared-gameqa-dashboard-architecture).
+- [GameQAFramework.md](./Plans/GameQAFramework.md) — Historical pre-Compact-v3 QA design. See [Testing and Debugging](./Reference/TestingAndDebugging.md#named-native-pet-functional-tests-q01) for the native workflow.
 
 ---
 
 ## 5. Active Implementation Plans
 
+- [Enemy and Combat Rework](./Plans/EnemyCombatRework/INDEX.md) — Approved scope, phase records, combat contracts and validation schedule.
 - [Pet AI Rework](./Plans/PetAIRework/INDEX.md) — Active phased implementation plan, phase dependencies, output contracts and implementation progress. Read the active phase and relevant dependencies and output contracts.
-- [Native QA Migration](./Plans/QARework/INDEX.md) — Q00 source inventory, execution migration phases, and review gates.
+- [Native QA Migration](./Plans/QARework/INDEX.md) — Q00–Q05 cutover and Q06 integration evidence. Corrected Shipping package inclusion passed. Attended gameplay smoke passed. Packaged Pet_01 runtime validation and final R3/Release acceptance are deferred during development.

@@ -10,7 +10,10 @@
 #include "EnemyDataAsset.generated.h"
 
 class USkeletalMesh;
-class UMaterial;
+class UMaterialInterface;
+class UAnimSequence;
+class UNiagaraSystem;
+class UStaticMesh;
 
 UCLASS()
 class BORNTOENDURE_API UEnemyDataAsset : public UPrimaryDataAsset
@@ -24,7 +27,26 @@ public:
 	TSoftObjectPtr<USkeletalMesh> EnemyMesh;
 
 	UPROPERTY(EditAnywhere, meta = (AssetBundles = "Game"))
-	TSoftObjectPtr<UMaterial> EnemyMaterial;
+	TSoftObjectPtr<UMaterialInterface> EnemyMaterial;
+
+	UPROPERTY(EditAnywhere, meta = (AssetBundles = "Game"))
+	TSoftObjectPtr<UAnimSequence> WalkAnimation;
+
+	/** 걷기 애니메이션의 기준 지면 속도(cm/s). */
+	UPROPERTY(EditAnywhere)
+	float WalkReferenceSpeed = 300.f;
+
+	UPROPERTY(EditAnywhere)
+	FTransform MeshOffset = FTransform::Identity;
+
+	UPROPERTY(EditAnywhere)
+	float SwiftMeshScale = 1.15f;
+
+	UPROPERTY(EditAnywhere, meta = (AssetBundles = "Game"))
+	TSoftObjectPtr<UNiagaraSystem> SwiftAura;
+
+	UPROPERTY(EditAnywhere, meta = (AssetBundles = "Game"))
+	TSoftObjectPtr<UStaticMesh> BonusGoldMesh;
 
 	UPROPERTY(EditAnywhere)
 	FPrimaryAssetId HitEnemySoundId;
@@ -32,6 +54,15 @@ public:
 	UPROPERTY(EditAnywhere)
 	FPrimaryAssetId HitEnemyNiagaraId;
 
+
+	UPROPERTY(EditAnywhere)
+	FPrimaryAssetId DeathEnemySoundId;
+
+	UPROPERTY(EditAnywhere)
+	FPrimaryAssetId DeathEnemyNiagaraId;
+
+	/** Game 번들이 준비된 후 필수 외형과 선택한 걷기 애니메이션을 검증합니다. */
+	bool ValidatePreparedPresentation(bool bRequireWalk, FString& OutError) const;
 
 	virtual FPrimaryAssetId GetPrimaryAssetId() const override
 	{

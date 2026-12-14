@@ -5,9 +5,11 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "BehaviorTree/BehaviorTree.h"
 #include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Combat/WeaponEffectAssetPreloader.h"
+#include "StateTree.h"
 #include "Component/PetCombatComponent.h"
 #include "Component/PetManagerComponent.h"
 #include "Core/DefaultPlayerController.h"
@@ -24,11 +26,6 @@
 
 struct FPetCommandDispatchTestAccess
 {
-	static void Enable(APetCompanionCharacter& Pet)
-	{
-		Pet.bSupportsPetCommandsForTest = true;
-	}
-
 	static const FPetCommandState& State(const APetCompanionCharacter& Pet)
 	{
 		return Pet.CommandState;
@@ -66,7 +63,7 @@ struct FPetDispatchFixture
 	const double Deadline = FPlatformTime::Seconds() + TestTimeoutSeconds;
 	TSharedPtr<FWeaponEffectAssetPreloader> WeaponWork;
 
-	bool Initialize()
+	bool Initialize(bool bLegacyBehaviorTree = false)
 	{
 		Instance = NewObject<UGameInstance>(GEngine);
 		Instance->AddToRoot();
@@ -85,9 +82,21 @@ struct FPetDispatchFixture
 		UItemPoolSubsystem* Items = Instance->GetSubsystem<UItemPoolSubsystem>();
 		UClass* PetClass = LoadClass<APetCompanionCharacter>(nullptr,
 			TEXT("/Game/Bluepinrts/BP_PetCompanionCharacter2.BP_PetCompanionCharacter2_C"));
-		PetData.Reset(LoadObject<UPetBaseDataAsset>(nullptr, TEXT("/Game/Data/Pets/DA_Pet_Test_01.DA_Pet_Test_01")));
+		UPetBaseDataAsset* SourcePet = LoadObject<UPetBaseDataAsset>(nullptr, TEXT("/Game/Data/Pets/DA_Pet_Test_01.DA_Pet_Test_01"));
 		APawn* OwningPawn = World->SpawnActor<APawn>();
-		if (!Source || !Items || !PetClass || !PetData.Get() || !OwningPawn)
+		if (!Source || !Items || !PetClass || !SourcePet || !OwningPawn)
+		{
+			return false;
+		}
+		// 공통 계약에는 저장된 StateTree 구성을 사용하고 T02c에만 기존 실행기를 제공
+		PetData.Reset(DuplicateObject<UPetBaseDataAsset>(SourcePet, Instance));
+		if (bLegacyBehaviorTree)
+		{
+			PetData->AIExecutorType = EPetAIExecutorType::BehaviorTree;
+			PetData->StateTree.Reset();
+			PetData->BehaviorTree = TSoftObjectPtr<UBehaviorTree>(FSoftObjectPath(TEXT("/Game/AI/Pet/BT_Pet.BT_Pet")));
+		}
+		else if (!PetData->UsesStateTreeExecutor() || PetData->StateTree.IsNull())
 		{
 			return false;
 		}
@@ -173,7 +182,7 @@ bool FPetCommandSlotsTest::RunTest(const FString& Parameters)
 	};
 	const TSharedRef<FState> State = MakeShared<FState>();
 	Fixture->WeaponWork = FWeaponEffectAssetPreloader::Request(FSoftObjectPath(Fixture->Weapon.Get()),
-		{ Fixture->PetData->PetMesh.ToSoftObjectPath(), Fixture->PetData->BehaviorTree.ToSoftObjectPath() },
+		{ Fixture->PetData->PetMesh.ToSoftObjectPath(), Fixture->PetData->StateTree.ToSoftObjectPath() },
 		[State](TSharedPtr<const FWeaponEffectAssetLease> Lease, FString)
 		{
 			State->Lease = MoveTemp(Lease);
@@ -271,7 +280,6 @@ bool FPetCommandPartialDispatchTest::RunTest(const FString& Parameters)
 		{
 			return false;
 		}
-		FPetCommandDispatchTestAccess::Enable(*Pet);
 	}
 
 	// 발령 전에 제거 실패와 이미 Downed인 수신자 준비
@@ -343,7 +351,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetCommandLegacyDispatchTest, "BornToEndure.Pe
 bool FPetCommandLegacyDispatchTest::RunTest(const FString& Parameters)
 {
 	FPetDispatchFixture Fixture;
-	if (!TestTrue(TEXT("격리 월드 준비"), Fixture.Initialize()))
+	if (!TestTrue(TEXT("격리 BT 월드 준비"), Fixture.Initialize(true)))
 	{
 		return false;
 	}
@@ -412,8 +420,6 @@ bool FPetCommandFocusTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	FPetCommandDispatchTestAccess::Enable(*First);
-	FPetCommandDispatchTestAccess::Enable(*Second);
 
 	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, First, Second, Controller, EnemyA, EnemyB]()
 	{
@@ -504,7 +510,6 @@ bool FPetCommandReentrantDispatchTest::RunTest(const FString& Parameters)
 		{
 			return false;
 		}
-		FPetCommandDispatchTestAccess::Enable(*Pet);
 	}
 	ABaseEnemyCharacter* Enemy = Fixture.SpawnEnemy(FVector(300.f, 0.f, 100.f));
 	if (!TestNotNull(TEXT("새 Attack의 대상"), Enemy))

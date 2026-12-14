@@ -1,5 +1,9 @@
 # P04 — Common Movement, Anchor, and Approach Contract
 
+> **Guard reassignment follow-up:** The return scenario now records the accepted, Nav-projected Guard anchor and three-dimensional distance before testing both sides of the return-start radius. A valid inside point updates the anchor while an idle Pet waits. A valid outside point starts Returning and completes inside the arrival radius. The earlier Follow, Recall, and Guard checks still run. In the 2026-12-11 KST Normal RHI run `20261211T121557955Z-BTEFeaturePetPIE-e9496e55`, both anchors were accepted. The Pet stayed idle at 525.1 cm, returned from 1,050.0 cm to 27.5 cm, and cleanup passed.
+
+> **Guard combat handoff (2026-12-12 KST):** An explicit Guard assignment ends its movement on entry to the new Guard combat radius. Being inside on receipt completes entry immediately. In either case, evaluate combat in the same AI evaluation when permitted. This supersedes the historical center-arrival result above for explicit assignments. Autonomous recovery still completes using its arrival threshold. The user confirmed the intended movement for the designated Guard locations in attended `PetTest` PIE. The [execution index](INDEX.md) records the independent review and native combat handoff evidence. This follow-up is complete.
+
 ## Required Context
 
 This is the entry point for P04. Apply project-root AGENTS.md and applicable routed instructions before planning or execution. This navigation header does not change approved gameplay, scope, tests, or approval authority.

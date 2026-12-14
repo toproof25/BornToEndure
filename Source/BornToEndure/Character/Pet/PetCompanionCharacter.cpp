@@ -3,10 +3,11 @@
  * @brief Pet의 초기화와 생존 상태를 처리하고 명령 수신 및 종료를 정책에 반영합니다.
  */
 #include "Character/Pet/PetCompanionCharacter.h"
+#include "Combat/CombatDamageMath.h"
+#include "Combat/CombatHitResolver.h"
 #include "Component/CombatStatusEffectComponent.h"
 
 #include "Character/Pet/PetCompanionAIController.h"
-#include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Engine/World.h"
 #include "Character/Player/PlayerCharacter.h"
 #include "Data/CombatDamageEvent.h"
@@ -199,7 +200,7 @@ FPetCommandEligibility APetCompanionCharacter::BuildCommandEligibility(const FPe
 			&& !Command.Enemy.Actor.IsStale()
 			&& Command.Enemy.ActivationGeneration == 0;
 		Eligibility.bTargetSpecified = !bUnsetTarget;
-		Eligibility.bSupportedTarget = !Target || Target->IsA<ABaseEnemyCharacter>();
+		Eligibility.bSupportedTarget = !Target || ICombatReceiver::GetSide(Target) == ECombatSide::Enemy;
 		Eligibility.bTargetCurrent = Target && World
 			&& UPetCombatComponent::EvaluateCombatTargetEligibility(Command.Enemy, World) == EPetTargetEligibility::Eligible;
 	}
@@ -638,7 +639,7 @@ FPetCommandResult APetCompanionCharacter::ReceivePetCommand(const FPetCommand& C
 
 float APetCompanionCharacter::Heal(float Amount)
 {
-	if (!HasAuthority() || !IsPetReady() || !IsPetAlive() || bDamageInProgress)
+	if (!HasAuthority() || !IsPetReady() || !IsPetAlive() || bDamageInProgress || IsCombatHitInProgress())
 	{
 		return 0.f;
 	}
@@ -716,68 +717,70 @@ bool APetCompanionCharacter::IsFriendlyDamage(const FCombatDamageContext* Contex
 float APetCompanionCharacter::TakeDamage(float DamageAmount, const FDamageEvent& DamageEvent,
 	AController* EventInstigator, AActor* DamageCauser)
 {
-	// 피해 수신 상태와 공격 출처 검증
-	if (!HasAuthority() || !IsPetReady() || !IsPetAlive() || !CanBeDamaged() || bDamageInProgress
-		|| !FMath::IsFinite(DamageAmount) || DamageAmount <= 0.f)
+	return FCombatHitResolver::ReceiveDamage(*this, *this, DamageAmount, DamageEvent, EventInstigator, DamageCauser);
+}
+
+bool APetCompanionCharacter::CanWriteCombatHealth(const FCombatDamageContext& Context,
+	AController* EventInstigator, AActor* DamageCauser) const
+{
+	return IsCombatLifeReady() && !bDamageInProgress && PetStatComp->CanWriteHealth()
+		&& !IsFriendlyDamage(&Context, EventInstigator, DamageCauser);
+}
+
+bool APetCompanionCharacter::TryApplyCombatStatus(const FCombatStatusEffectSpec& Spec, const FCombatDamageContext& Context)
+{
+	return IsValid(StatusEffectComp) && IsCombatLifeReady()
+		&& StatusEffectComp->TryApplyStatus(Spec, Context, PetStatComp->GetFinalStat(EPetStatType::MaxHealth));
+}
+
+FCombatHitResult APetCompanionCharacter::CommitCombatHit(float Amount, const FCombatDamageContext& Context,
+	const FDamageEvent& Event, AController* EventInstigator, AActor* DamageCauser)
+{
+	// 기존 스탯 컴포넌트에 저장된 HP 차이와 Downed 상태를 확정
+	const FGameplayTag Element = BTECombatDamage::NormalizeElement(Context.Element);
+	const float Damage = BTECombatDamage::Calculate(Amount, PetBaseData->ElementResistances.FindRef(Element),
+		PetStatComp->GetFinalStat(EPetStatType::Defense), PetStatComp->GetCurrentHealth());
+	FCombatHitResult Result;
+	Result.Target = Context.Target;
+	Result.AttackId = Context.AttackId;
+	Result.bAcceptedHit = true;
+	Result.AppliedDamage = PetStatComp->ApplyHealthDamage(Damage);
+	if (Result.AppliedDamage <= 0.f)
 	{
-		return 0.f;
-	}
-	const FCombatDamageContext* Context = DamageEvent.IsOfType(FCombatDamageEvent::ClassID)
-		? &static_cast<const FCombatDamageEvent&>(DamageEvent).Context : nullptr;
-	if ((Context && (Context->Target.Actor.Get() != this || !Context->Target.IsCurrent()))
-		|| IsFriendlyDamage(Context, EventInstigator, DamageCauser))
-	{
-		UE_LOG(LogTemp, Verbose, TEXT("[APetCompanionCharacter] [P04][TakeDamage] 피해 거부 Pet=%s"), *GetName());
-		if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
-		{
-			UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 피해 거부 Pet=%s 공격=%s 사유=%s"),
-				*GetName(), *Context->AttackId.ToString(),
-				Context->Target.Actor.Get() != this || !Context->Target.IsCurrent() ? TEXT("대상 무효") : TEXT("아군 피해"));
-		}
-		return 0.f;
+		return Result;
 	}
 
-	// 속성 저항과 비선형 방어 반영
-	TGuardValue<bool> DamageGuard(bDamageInProgress, true);
-	const FGameplayTag Element = Context && Context->Element.IsValid()
-		? Context->Element : FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Normal"));
-	const float RawResistance = PetBaseData->ElementResistances.FindRef(Element);
-	const float Resistance = FMath::IsFinite(RawResistance) ? FMath::Clamp(RawResistance, 0.f, 1.f) : 0.f;
-	const double Defense = PetStatComp->GetFinalStat(EPetStatType::Defense);
-	const float ResolvedDamage = static_cast<float>(DamageAmount * (1.0 - Resistance) * (100.0 / (100.0 + Defense)));
-	const float Applied = PetStatComp->ApplyHealthDamage(ResolvedDamage);
-	if (Applied <= 0.f)
-	{
-		if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
-		{
-			UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 적용 피해 없음 대상=%s GUID=%s 공격=%s 요청=%.2f 적용=0 HP=%.2f"),
-				*GetName(), *PetInstanceId.ToString(), *Context->AttackId.ToString(), DamageAmount, PetStatComp->GetCurrentHealth());
-		}
-		return 0.f;
-	}
-
-	// 행동 상태 확정 후 외부 통지
 	const float Health = PetStatComp->GetCurrentHealth();
-	if (Health <= 0.f)
+	const float MaxHealth = PetStatComp->GetFinalStat(EPetStatType::MaxHealth);
+	TArray<FPetCommandResult> DownedResults;
+	Result.bDowned = Health <= 0.f;
+	if (Result.bDowned)
 	{
-		EnterDowned();
+		DownedResults = CommitDownedState();
 	}
-	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P04][TakeDamage] 피해 반영 Pet=%s GUID=%s 원본=%.2f 적용=%.2f HP=%.2f"),
-		*GetName(), *PetInstanceId.ToString(), DamageAmount, Applied, Health);
-	if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
+
+	// 확정된 값으로 기존 정리, 체력과 UE 알림 실행
+	const uint32 NotificationGeneration = CombatGeneration;
+	if (Result.bDowned)
 	{
-		UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 주기 피해 반영 대상=%s GUID=%s 공격=%s 요청=%.2f 적용=%.2f HP=%.2f"),
-			*GetName(), *PetInstanceId.ToString(), *Context->AttackId.ToString(), DamageAmount, Applied, Health);
+		NotifyDowned(DownedResults);
 	}
-	if (!IsActorBeingDestroyed())
+	if (!bEndingPlay && !IsActorBeingDestroyed() && CombatGeneration == NotificationGeneration)
 	{
-		OnPetHealthChanged.Broadcast(this, Health, PetStatComp->GetFinalStat(EPetStatType::MaxHealth));
+		OnPetHealthChanged.Broadcast(this, Health, MaxHealth);
 	}
-	if (!IsActorBeingDestroyed())
+	if (!bEndingPlay && !IsActorBeingDestroyed() && CombatGeneration == NotificationGeneration)
 	{
-		Super::TakeDamage(Applied, DamageEvent, EventInstigator, DamageCauser);
+		TGuardValue<const FDamageEvent*> NotificationGuard(NotifyingDamageEvent, &Event);
+		Super::TakeDamage(Result.AppliedDamage, Event, EventInstigator, DamageCauser);
 	}
-	return Applied;
+	return Result;
+}
+
+float APetCompanionCharacter::InternalTakeRadialDamage(float Damage, const FRadialDamageEvent& Event,
+	AController* EventInstigator, AActor* DamageCauser)
+{
+	return NotifyingDamageEvent == &Event ? Damage : Super::InternalTakeRadialDamage(Damage, Event, EventInstigator, DamageCauser);
 }
 
 void APetCompanionCharacter::HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount)
@@ -827,45 +830,76 @@ void APetCompanionCharacter::HandleStatusChanged(FGameplayTag StatusTag, int32 S
 
 void APetCompanionCharacter::EnterDowned()
 {
-	if (LifeState == EPetLifeState::Downed)
+	if (LifeState != EPetLifeState::Downed)
 	{
-		return;
+		NotifyDowned(CommitDownedState());
 	}
+}
 
-	// 장착·소유를 유지한 채 행동 정지
+TArray<FPetCommandResult> APetCompanionCharacter::CommitDownedState()
+{
+	// 보유 상태는 보존하고 기존 생명과 명령 권한을 종료
 	LifeState = EPetLifeState::Downed;
+	++CombatGeneration;
+	ResetLegacyCombatHits();
 	FPetCommandEvent Event;
 	Event.Command.PetId = CommandState.PetId;
 	Event.LifeGeneration = CommandState.LifeGeneration;
 	Event.Signal = EPetCommandSignal::Downed;
 	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, {});
 	CommandState = MoveTemp(Decision.NextState);
+	return MoveTemp(Decision.Results);
+}
 
-	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][EnterDowned] 행동 불능 상태 정리 Pet=%s GUID=%s"),
-		*GetName(), *PetInstanceId.ToString());
+void APetCompanionCharacter::NotifyDowned(const TArray<FPetCommandResult>& Results)
+{
+	// 상태 정리에서 Pet 제거가 재진입하면 EndPlay의 정리에 맡깁니다.
 	StatusEffectComp->ClearAllEffects();
+	if (bEndingPlay || IsActorBeingDestroyed())
+	{
+		return;
+	}
 	if (PetCombatComp)
 	{
 		PetCombatComp->CancelActiveSkill();
+		if (bEndingPlay || IsActorBeingDestroyed())
+		{
+			return;
+		}
 		PetCombatComp->ClearActiveSkillEffects();
+		if (bEndingPlay || IsActorBeingDestroyed())
+		{
+			return;
+		}
 		PetCombatComp->ClearAttackTarget();
+	}
+	if (bEndingPlay || IsActorBeingDestroyed())
+	{
+		return;
 	}
 	if (APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController()))
 	{
 		AI->RevokePetInteractionAuthority();
+		if (bEndingPlay || IsActorBeingDestroyed())
+		{
+			return;
+		}
 		AI->StopForDowned();
+	}
+	if (bEndingPlay || IsActorBeingDestroyed())
+	{
+		return;
 	}
 	GetCharacterMovement()->StopMovementImmediately();
 	GetCharacterMovement()->DisableMovement();
 
-	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P04][EnterDowned] 행동 정지 Pet=%s GUID=%s"), *GetName(), *PetInstanceId.ToString());
-	if (!Decision.Results.IsEmpty())
+	if (!bEndingPlay && !IsActorBeingDestroyed() && !Results.IsEmpty())
 	{
-		OnPetCommandResults.Broadcast(Decision.Results);
+		OnPetCommandResults.Broadcast(Results);
 	}
-	if (!bEndingPlay)
+	if (!bEndingPlay && !IsActorBeingDestroyed())
 	{
-		OnPetLifeStateChanged.Broadcast(this, LifeState);
+		OnPetLifeStateChanged.Broadcast(this, EPetLifeState::Downed);
 	}
 }
 
@@ -873,6 +907,8 @@ void APetCompanionCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bEndingPlay = true;
 	bPetReady = false;
+	++CombatGeneration;
+	ResetLegacyCombatHits();
 
 	// 종료된 수신자의 미종결 주문을 확정한 뒤 전투와 AI 정리
 	FPetCommandEvent Event;

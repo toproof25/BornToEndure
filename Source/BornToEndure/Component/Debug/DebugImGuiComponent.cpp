@@ -17,6 +17,7 @@
 #include "Item/Weapon/BaseWeapon.h"
 #include "Item/Weapon/FireWeapon.h"
 #include "Engine/World.h"
+#include "UObject/Package.h"
 #include "Engine/GameInstance.h"
 #include "Subsystem/ItemPoolSubsystem.h"
 
@@ -126,11 +127,22 @@ void UDebugImGuiComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
-	if (FImGuiModule::IsAvailable() && IsValid(GetWorld()))
+	UWorld* World = GetWorld();
+	if (!FImGuiModule::IsAvailable() || !IsValid(World))
 	{
-		ImGuiDelegateHandle = FImGuiDelegates::OnWorldDebug(GetWorld()).AddUObject(this, &UDebugImGuiComponent::DebugDrawPlayerInfo);
-		UE_LOG(LogTemp, Log, TEXT("[UDebugImGuiComponent] ImGui 디버그 패널을 등록했습니다."));
+		return;
 	}
+
+	// 격리 Pet QA 맵의 PIE에서는 종합 디버그 그리기 콜백을 등록하지 않음
+	if (World->WorldType == EWorldType::PIE
+		&& UWorld::RemovePIEPrefix(World->GetPackage()->GetName()) == TEXT("/Game/Tests/PetAI/L_PetCommands"))
+	{
+		UE_LOG(LogTemp, Display, TEXT("[UDebugImGuiComponent] 격리 Pet QA PIE 그리기 등록 생략 DebugDrawRegistration=Skipped"));
+		return;
+	}
+
+	ImGuiDelegateHandle = FImGuiDelegates::OnWorldDebug(World).AddUObject(this, &UDebugImGuiComponent::DebugDrawPlayerInfo);
+	UE_LOG(LogTemp, Log, TEXT("[UDebugImGuiComponent] ImGui 디버그 패널을 등록했습니다."));
 }
 
 void UDebugImGuiComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)

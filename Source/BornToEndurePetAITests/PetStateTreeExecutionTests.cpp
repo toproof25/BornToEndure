@@ -77,8 +77,8 @@ namespace
 			UItemPoolSubsystem* Items = GameInstance->GetSubsystem<UItemPoolSubsystem>();
 			PetClass = LoadClass<APetCompanionCharacter>(nullptr,
 				TEXT("/Game/Bluepinrts/BP_PetCompanionCharacter2.BP_PetCompanionCharacter2_C"));
-			UPetBaseDataAsset* LoadedBTData = LoadObject<UPetBaseDataAsset>(nullptr, TEXT("/Game/Data/Pets/DA_Pet_Test_01.DA_Pet_Test_01"));
-			if (!SourceTable || !Items || !PetClass || !LoadedBTData)
+			UPetBaseDataAsset* SourcePetData = LoadObject<UPetBaseDataAsset>(nullptr, TEXT("/Game/Data/Pets/DA_Pet_Test_01.DA_Pet_Test_01"));
+			if (!SourceTable || !Items || !PetClass || !SourcePetData)
 			{
 				OutError = TEXT("필수 테스트 기준 에셋 로드 실패");
 				return false;
@@ -86,7 +86,7 @@ namespace
 
 			// 효과 없는 동기 장착용 무기 Fixture 설치
 			WeaponTable.Reset(DuplicateObject<UDataTable>(SourceTable, GameInstance));
-			WeaponFixture = InstallEffectlessWeaponFixture(*WeaponTable, LoadedBTData->StartWeaponID);
+			WeaponFixture = InstallEffectlessWeaponFixture(*WeaponTable, SourcePetData->StartWeaponID);
 			if (!WeaponFixture.IsValid())
 			{
 				OutError = TEXT("동기 장착용 무기 사본 설치 실패");
@@ -109,9 +109,13 @@ namespace
 			}
 			ProbeStateTree.Reset(LoadedProbe);
 
-			BTData.Reset(LoadedBTData);
+			// 생산 DA와 분리된 복제본에서 BT와 StateTree 공존 검증
+			BTData.Reset(DuplicateObject<UPetBaseDataAsset>(SourcePetData, GetTransientPackage()));
+			BTData->AIExecutorType = EPetAIExecutorType::BehaviorTree;
+			BTData->StateTree.Reset();
+			BTData->BehaviorTree = TSoftObjectPtr<UBehaviorTree>(FSoftObjectPath(TEXT("/Game/AI/Pet/BT_Pet.BT_Pet")));
 
-			UPetBaseDataAsset* PilotCopy = DuplicateObject<UPetBaseDataAsset>(LoadedBTData, GetTransientPackage());
+			UPetBaseDataAsset* PilotCopy = DuplicateObject<UPetBaseDataAsset>(SourcePetData, GetTransientPackage());
 			PilotCopy->AIExecutorType = EPetAIExecutorType::StateTree;
 			PilotCopy->StateTree = ProbeStateTree.Get();
 			PilotCopy->BehaviorTree.Reset();

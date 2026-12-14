@@ -11,15 +11,15 @@
 #include "NiagaraComponent.h"
 #include "Components/AudioComponent.h"
 #include "Engine/GameInstance.h"
+#include "Engine/AssetManager.h"
 #include "Delegates/Delegate.h"
 #include "UObject/PrimaryAssetId.h"
 #include "Component/PetCombatComponent.h"
 #include "Data/CombatTypes.h"
 #include "Combat/CombatHitResolver.h"
-#include "Character/Enemy/BaseEnemyCharacter.h"
-#include "Character/Pet/PetCompanionCharacter.h"
-#include "Character/Player/PlayerCharacter.h"
+#include "Combat/CombatReceiver.h"
 #include "GameFramework/DamageType.h"
+#include "GameFramework/Pawn.h"
 
 DEFINE_LOG_CATEGORY(LogBaseProjectile);
 
@@ -100,12 +100,12 @@ void ABaseProjectile::BeginPlay()
 	}
 
 	// 선택적 피격 FX 에셋이 지정된 경우에만 사전 로드
-	if (HitSoundId.IsValid())
+	if (HitSoundId.IsValid() && !UAssetManager::Get().GetPrimaryAssetPath(HitSoundId).IsNull())
 	{
 		const FPrimaryAssetType SoundAssetType(FName(TEXT("SoundDataAsset")));
 		EffectSubsystem->PreloadEffectAssets(FPrimaryAssetId(SoundAssetType, HitSoundId.PrimaryAssetName));
 	}
-	if (HitNiagaraId.IsValid())
+	if (HitNiagaraId.IsValid() && !UAssetManager::Get().GetPrimaryAssetPath(HitNiagaraId).IsNull())
 	{
 		const FPrimaryAssetType NiagaraAssetType(FName(TEXT("NiagaraDataAsset")));
 		EffectSubsystem->PreloadEffectAssets(FPrimaryAssetId(NiagaraAssetType, HitNiagaraId.PrimaryAssetName));
@@ -167,6 +167,7 @@ void ABaseProjectile::DeactivateActor_Implementation()
 {
 	bProjectileActive = false;
 	bImpactHandled = true;
+	ImpactLifetime.Reset();
 	if (++ActivationGeneration == 0)
 	{
 		++ActivationGeneration;
@@ -199,6 +200,7 @@ void ABaseProjectile::AppendImpactEffectAssetIds(TArray<FPrimaryAssetId>& OutIds
 
 void ABaseProjectile::ResetProjectileContext()
 {
+	ImpactLifetime.Reset();
 	if (CurrentAttackInfo.AssetLease)
 	{
 		UE_LOG(LogBaseProjectile, Verbose, TEXT("[ABaseProjectile] [P07][M01][C3] 탄 리소스 참조 정리 탄=%s 참조=%p"),
@@ -236,8 +238,17 @@ void ABaseProjectile::Tick(float DeltaTime)
 
 void ABaseProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* OtherActor, UPrimitiveComponent* OtherComp, FVector NormalImpulse, const FHitResult& Hit)
 {
-	if (!bProjectileActive || bImpactHandled || !IsValid(OtherActor) || OtherActor == this || !OtherComp
-		|| OtherActor->IsA<APetCompanionCharacter>() || OtherActor->IsA<APlayerCharacter>()) { return; }
+	if (!bProjectileActive || bImpactHandled || !IsValid(OtherActor) || OtherActor == this || !OtherComp)
+	{
+		return;
+	}
+	const ECombatSide TargetSide = ICombatReceiver::GetSide(OtherActor);
+	const ECombatSide SourceSide = CurrentAttackInfo.AttackSpec.DamageContext.GetSourceSide();
+	if (TargetSide != ECombatSide::Unspecified
+		&& (TargetSide == SourceSide || (SourceSide == ECombatSide::Unspecified && TargetSide == ECombatSide::PlayerSide)))
+	{
+		return;
+	}
 	bImpactHandled = true;
 	const uint32 ImpactGeneration = ActivationGeneration;
 	const FVector ImpactLocation = GetActorLocation();
@@ -254,15 +265,16 @@ void ABaseProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* Othe
 	FCombatHitResult Result;
 
 	// 충돌 대상의 활성화 세대와 발사 시점 문맥 전달
-	if (ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(OtherActor))
+	if (Cast<ICombatReceiver>(OtherActor))
 	{
 		const FCombatTargetRef& AimedTarget = AttackSpec.DamageContext.Target;
-		FCombatHitRequest Request;
+		const FCombatTargetRef Target = AimedTarget.Actor.Get() == OtherActor ? AimedTarget : FCombatTargetRef::Capture(OtherActor);
+		FCombatHitRequest Request = FCombatHitRequest::Issue(Target, AttackSpec.AttackInstanceId);
 		Request.AssetLease = AssetLease;
-		Request.Target = AimedTarget.Actor.Get() == Enemy ? AimedTarget : FCombatTargetRef::Capture(Enemy);
-		Request.AttackId = FGuid::NewGuid();
 		Request.DamageTypeClass = DamageType.Get();
 		Request.DamageCauser = this;
+		ImpactLifetime = MakeShared<FCombatDeliveryLifetime>();
+		Request.DeliveryLifetime.Emplace(ImpactLifetime);
 
 		// 범위 효과는 물리 충돌점을 우선 사용
 		const FVector EffectImpactPoint = Hit.bBlockingHit && !Hit.ImpactPoint.ContainsNaN()
@@ -282,11 +294,13 @@ void ABaseProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* Othe
 	{
 		return;
 	}
-	if (HitSoundId.IsValid())
+	const UEffectSubsystem* Effects = GetWorld()->GetSubsystem<UEffectSubsystem>();
+	if (Effects && Effects->IsCueLoaded(HitSoundId))
 	{
 		OnProjectileHitSound.ExecuteIfBound(HitSoundId.PrimaryAssetName, ImpactLocation);
 	}
-	if (!IsActorBeingDestroyed() && bProjectileActive && ActivationGeneration == ImpactGeneration && HitNiagaraId.IsValid())
+	if (!IsActorBeingDestroyed() && bProjectileActive && ActivationGeneration == ImpactGeneration
+		&& Effects && Effects->IsCueLoaded(HitNiagaraId))
 	{
 		OnProjectileHitNiagara.ExecuteIfBound(HitNiagaraId.PrimaryAssetName, ImpactLocation);
 	}
@@ -311,8 +325,11 @@ void ABaseProjectile::FireProjectile(const FProjectileData& ProjectileData, cons
 bool ABaseProjectile::TryFireProjectile(const FProjectileData& ProjectileData, const FPetAttackInfo& AttackInfo, const FVector& Direction)
 {
 	const FCombatAttackSpec& AttackSpec = AttackInfo.AttackSpec;
+	const ECombatSide TargetSide = ICombatReceiver::GetSide(AttackSpec.DamageContext.Target.Actor.Get());
+	const ECombatSide SourceSide = AttackSpec.DamageContext.GetSourceSide();
 	const float Damage = AttackSpec.DamageBeforeTargetModifiers;
 	if (!bProjectileActive || !bImpactHandled || IsActorBeingDestroyed() || CurrentAttackInfo.AttackSpec.AttackInstanceId.IsValid()
+		|| TargetSide == ECombatSide::Unspecified || TargetSide == SourceSide
 		|| !AttackSpec.RootAttackId.IsValid() || !AttackSpec.DamageContext.Target.IsCurrent() || !FMath::IsFinite(Damage) || Damage <= 0.f
 		|| Direction.ContainsNaN() || Direction.IsNearlyZero() || !FMath::IsFinite(ProjectileData.ProjectileSpeed) || ProjectileData.ProjectileSpeed <= 0.f
 		|| !FMath::IsFinite(ProjectileData.ProjectileSize) || ProjectileData.ProjectileSize <= 0.f
@@ -327,6 +344,7 @@ bool ABaseProjectile::TryFireProjectile(const FProjectileData& ProjectileData, c
 	const FGuid AttackInstanceId = FGuid::NewGuid();
 	const FGameplayTag Element = AttackInfo.ElementTag;
 	CurrentAttackInfo = AttackInfo;
+	CurrentAttackInfo.AttackSpec.DamageContext.SourceSide = SourceSide;
 	CurrentAttackInfo.AttackSpec.AttackInstanceId = AttackInstanceId;
 	ProjectileDamage = Damage;
 	bImpactHandled = false;

@@ -1,6 +1,6 @@
 # BornToEndure — Pet QA Dashboard: 실행·결과 중심 개편
 
-> **Status: Historical / Superseded.** This document describes the pre-Compact-v3 QA dashboard design. For current implementation contracts, scenario registration and verification procedures, see [Testing and Debugging](../Reference/TestingAndDebugging.md#shared-gameqa-dashboard-architecture). Do not use historical layout values, identifiers or test inventories as current implementation requirements. The original design record below is retained.
+> **Status: Historical / Superseded.** This document describes the pre-Compact-v3 QA dashboard design. For current implementation contracts, scenario registration and verification procedures, see [Testing and Debugging](../Reference/TestingAndDebugging.md#named-native-pet-functional-tests-q01). Do not use historical layout values, identifiers or test inventories as current implementation requirements. On 2026-12-11 KST, Q05 superseded the automated dashboard with native Unreal QA. The original design record below is retained.
 
 - 대상: UE5.8, 기존 Pet AI Functional Test.
 - 범위: QA00 표시 계층 공통화 및 기존 Pet 연결. 다른 게임 시스템의 테스트 구현은 범위 제외.

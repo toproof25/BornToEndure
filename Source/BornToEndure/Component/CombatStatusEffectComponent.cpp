@@ -3,8 +3,10 @@
  * @brief 만료와 주기 피해를 단일 예약으로 처리하고 콜백 재진입을 검증합니다.
  */
 #include "Component/CombatStatusEffectComponent.h"
+#include "Combat/CombatHitResolver.h"
+#include "Combat/CombatReceiver.h"
+#include "Data/CombatTypes.h"
 
-#include "Character/Pet/PetCompanionCharacter.h"
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
 #include "TimerManager.h"
@@ -16,12 +18,7 @@ constexpr double NoDamageScheduled = TNumericLimits<double>::Max();
 
 bool IsStatusTargetCurrent(const FCombatTargetRef& Target)
 {
-	if (!Target.IsCurrent())
-	{
-		return false;
-	}
-	const APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(Target.Actor.Get());
-	return !Pet || (Pet->IsPetReady() && Pet->IsPetAlive());
+	return Target.IsCurrent() && Cast<ICombatReceiver>(Target.Actor.Get()) != nullptr;
 }
 }
 
@@ -190,6 +187,18 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 		bool bExpires;
 	};
 
+	const FCombatTargetRef ProcessingLife = FCombatTargetRef::Capture(GetOwner());
+	const auto IsSameOwnerLife = [&ProcessingLife]()
+	{
+		const AActor* Owner = ProcessingLife.Actor.Get();
+		if (!IsValid(Owner) || Owner->IsActorBeingDestroyed())
+		{
+			return false;
+		}
+		const ICombatReceiver* Receiver = Cast<ICombatReceiver>(Owner);
+		return !Receiver || Receiver->GetCombatGeneration() == ProcessingLife.ActivationGeneration;
+	};
+
 	// 처리 대상을 복사하여 콜백 중 맵 변경 허용
 	const double Now = World->GetTimeSeconds();
 	TArray<FDueEffect, TInlineAllocator<8>> DueEffects;
@@ -231,6 +240,10 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 	int32 DamageExecutions = 0;
 	for (const FDueEffect& Due : DueEffects)
 	{
+		if (!IsSameOwnerLife())
+		{
+			return;
+		}
 		FActiveStatusEffect* Record = ActiveEffects.Find(Due.Tag);
 		if (!Record || Record->Revision != Due.Revision)
 		{
@@ -269,19 +282,22 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 		{
 			Periodic.NextDamageAt = NoDamageScheduled;
 		}
-		FCombatDamageContext DamageContext = Record->Source;
-		DamageContext.AttackId = FGuid::NewGuid();
-		DamageContext.Origin = ECombatAttackOrigin::DamageOverTime;
-		DamageContext.Element = Damage.Element;
-		const float Amount = static_cast<float>(FMath::Min(Periodic.DamagePerStack * Record->Stacks, static_cast<double>(MAX_flt)));
-		AActor* Target = DamageContext.Target.Actor.Get();
-		UE_LOG(LogTemp, Display, TEXT("[UCombatStatusEffectComponent] [P05][ProcessDueEffects] 주기 피해 실행 대상=%s 세대=%u 상태=%s 원본공격=%s 틱공격=%s 원시피해=%.2f"),
-			*GetNameSafe(Target), DamageContext.Target.ActivationGeneration, *Due.Tag.ToString(),
-			*Record->Source.AttackId.ToString(), *DamageContext.AttackId.ToString(), Amount);
-		Target->TakeDamage(Amount, FCombatDamageEvent(DamageContext), DamageContext.SourceController.Get(), DamageContext.SourceActor.Get());
+		FCombatAttackSpec Tick;
+		Tick.DamageContext = Record->Source;
+		Tick.DamageContext.Origin = ECombatAttackOrigin::DamageOverTime;
+		Tick.DamageContext.Element = Damage.Element;
+		Tick.AttackInstanceId = FGuid::NewGuid();
+		Tick.DamageBeforeTargetModifiers = static_cast<float>(FMath::Min(
+			Periodic.DamagePerStack * Record->Stacks, static_cast<double>(MAX_flt)));
+		FCombatHitRequest Request = FCombatHitRequest::Issue(Tick.DamageContext.Target, Tick.AttackInstanceId);
+		Request.DamageCauser = Tick.DamageContext.SourceActor;
+		FCombatHitResolver::ResolveHit(Request, Tick);
 	}
 
-	ScheduleNextEvent();
+	if (IsSameOwnerLife())
+	{
+		ScheduleNextEvent();
+	}
 }
 
 void UCombatStatusEffectComponent::ClearAllEffects()

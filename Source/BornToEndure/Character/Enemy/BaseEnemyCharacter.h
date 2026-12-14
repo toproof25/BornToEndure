@@ -11,6 +11,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
+#include "Combat/CombatReceiver.h"
 #include "Interface/Poolable.h"
 #include "Data/GameTypes.h"
 #include "Data/DataTableRow/EnemyDataRow.h"
@@ -26,6 +27,8 @@ class UPrimitiveComponent;
 class UElementCombatComponent;
 class UEnemyDataAsset;
 struct FWaveDifficultyValues;
+struct FEnemyPreparedValues;
+struct FStreamableHandle;
 struct FCombatStatusEffectSpec;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogBaseEnemyCharacter, Log, All);
@@ -41,7 +44,7 @@ DECLARE_DELEGATE_TwoParams(FOnEnemyHitSound, FName, FVector);
 DECLARE_DELEGATE_TwoParams(FOnEnemyHitNiagara, FName, FVector);
 
 UCLASS()
-class BORNTOENDURE_API ABaseEnemyCharacter : public ACharacter, public IPoolable
+class BORNTOENDURE_API ABaseEnemyCharacter : public ACharacter, public IPoolable, public ICombatReceiver
 {
     GENERATED_BODY()
 
@@ -72,8 +75,29 @@ public:
 	bool TryInitializeEnemy(const FEnemyDataRow& EnemyData, const FWaveDifficultyValues& DifficultyValues);
 	/** @return 데이터·활성 상태가 유효하여 충돌과 AI 시작을 허용했는지 여부입니다. */
 	bool MarkEnemyCombatReady();
+
+	/** 준비된 웨이브 스탯과 외형을 현재 풀 수명에 적용합니다. */
+	bool TryInitializePreparedEnemy(const FPrimaryAssetId& DefinitionId, const FEnemyPreparedValues& Values,
+		const TSharedPtr<FStreamableHandle>& AssetLease, int32 BonusSeed = 0);
+
+	bool RegisterPreparedReward(class UPlayerExperienceComponent& Experience, const FGuid& RunId);
+	bool IsActiveEnemyGeneration(uint32 Generation) const { return bEnemyActive && Generation != 0 && Generation == ActivationGeneration; }
+	bool UsesPreparedPursuit() const { return PreparedAssetLease.IsValid(); }
 	bool IsCombatReady() const { return bEnemyActive && bCombatDataReady && !bDeathHandled && CurrentHealth > 0.f; }
 	uint32 GetActivationGeneration() const { return ActivationGeneration; }
+	uint32 GetCombatGeneration() const override { return ActivationGeneration; }
+	bool IsCombatLifeReady() const override { return IsCombatReady(); }
+	ECombatSide GetCombatSide() const override { return ECombatSide::Enemy; }
+	bool WasCombatGenerationKilled(uint32 Generation) const override { return WasGenerationKilled(Generation); }
+	bool TryApplyCombatStatus(const FCombatStatusEffectSpec& Spec, const FCombatDamageContext& Context) override;
+	bool SupportsCombatStatus() const override { return true; }
+
+#if WITH_EDITOR
+	/** 지면 좌표에 일반 피격 경로를 쓰는 체력 99,999의 수동 시험 적을 생성합니다. */
+	static ABaseEnemyCharacter* SpawnManualDebugTarget(UWorld& World, const FVector& GroundLocation);
+	float GetManualDebugTargetHealth() const { return CurrentHealth; }
+	uint32 GetManualDebugTargetHitCount() const { return ManualDebugTargetHitCount; }
+#endif
 	/** 지정한 활성화 세대가 확정 처치로 종료되었는지 반환합니다. */
 	bool WasGenerationKilled(uint32 ExpectedGeneration) const { return ExpectedGeneration != 0 && LastKilledGeneration == ExpectedGeneration; }
 
@@ -133,7 +157,11 @@ protected:
 	);
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stats")
+    UFUNCTION()
+	void OnAttackEndOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
+		UPrimitiveComponent* OtherComp, int32 OtherBodyIndex);
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stats")
     float MaxHealth = 100.f;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Stats")
@@ -150,20 +178,34 @@ protected:
 
 #if WITH_DEV_AUTOMATION_TESTS
 	friend struct FPetAIEnemyTestAccess;
+	friend struct FCombatContractTestAccess;
+	friend struct FEnemyLifecycleTestAccess;
 #endif
 
 private:
+	friend class UObjectPoolSubsystem;
+	bool IsPoolTransitionBlocked() const { return IsCombatHitInProgress() || bPoolTransitionInProgress; }
+	bool DeferPoolReturn();
+
+	bool CanWriteCombatHealth(const FCombatDamageContext& Context, AController* EventInstigator,
+		AActor* DamageCauser) const override;
+	FCombatHitResult CommitCombatHit(float Amount, const FCombatDamageContext& Context,
+		const FDamageEvent& Event, AController* EventInstigator, AActor* DamageCauser) override;
+	void FinishCombatHit(const FCombatHitResult& Hit) override;
+	float InternalTakeRadialDamage(float Damage, const FRadialDamageEvent& Event,
+		AController* EventInstigator, AActor* DamageCauser) override;
+
 	UPROPERTY()
 	TObjectPtr<class UCombatStatusEffectComponent> StatusEffectComp = nullptr;
 
-	/** 피해 공식과 별도로 상태이상 방어력 계산을 기록할 때 사용하는 값입니다. */
-	float BaseDefenseForStatusLog = 0.f;
+	/** 현재 활성 세대의 행에서 준비한 기본 방어력입니다. */
+	float BaseDefense = 0.f;
 
 	void HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount);
 	void UpdateStunState();
 
 
-	float ResolveDamage(float DamageAmount, const FGameplayTag& ElementTag);
+	double GetCombatDefense() const;
 
 	uint32 ActivationGeneration = 0;
 	uint32 LastKilledGeneration = 0;
@@ -171,8 +213,14 @@ private:
 	bool bCombatDataReady = false;
 	bool bEnemyDataInitialized = false;
 	bool bDeathHandled = false;
-	bool bDamageInProgress = false;
-	TSet<FGuid> AppliedAttackIds;
+	bool bPoolTransitionInProgress = false;
+	uint32 DeferredPoolReturnGeneration = 0;
+	const FDamageEvent* NotifyingDamageEvent = nullptr;
+
+#if WITH_EDITOR
+	bool bManualDebugTarget = false;
+	uint32 ManualDebugTargetHitCount = 0;
+#endif
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Enemy|Combat", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UElementCombatComponent> ElementCombatComp;
@@ -195,11 +243,34 @@ private:
 
 
 	TObjectPtr<UEnemyDataAsset> CurrentEnemyDataAsset = nullptr;
+	TSharedPtr<FStreamableHandle> PreparedAssetLease;
+	TWeakObjectPtr<class UPlayerExperienceComponent> PreparedRewardRecipient;
+	float PreparedBonusGoldChance = 0.f;
+	int32 PreparedBonusGoldAmount = 0;
+	int32 PreparedBonusSeed = 0;
+	bool bPreparedSwift = false;
+	TWeakObjectPtr<class UNiagaraComponent> PreparedSwiftAura;
+	void DiscardPreparedReward();
+	FTimerHandle PreparedPursuitTimer;
+	TWeakObjectPtr<APawn> PursuitGoal;
+	float PreparedWalkReferenceSpeed = 0.f;
+	float PreparedContactDamage = 10.f;
+	float PreparedContactReach = 12.f;
+	float EffectiveContactInterval = 0.f;
+	double ContactDeadline = 0.0;
+	double SuspendedContactFraction = 0.0;
+	FGameplayTag PreparedContactElement;
+	void ReleasePreparedPresentation();
+	void SchedulePreparedPursuit();
+	void UpdatePreparedPursuit();
+	void StopPreparedPursuit();
+	void SchedulePreparedContact(float MinimumDelay);
+	void RefreshPreparedContactRate();
+	void EvaluatePreparedContact();
+	bool IsWithinPreparedContact(const ACharacter& Target) const;
 
 	void DelegateBindng();
 	void DelegateUnbinding();
-	/** 해당 활성화 세대의 사망을 확정하고 선택적인 피격 결과에 처치를 기록합니다. */
-	void HandleDeath(bool bGrantPetReward, FCombatHitResult* CapturedResult);
 
 	/** 공격 범위 안의 유효한 Player·Pet 중 최근접 대상을 반환합니다. */
 	AActor* FindNearestAttackTarget() const;

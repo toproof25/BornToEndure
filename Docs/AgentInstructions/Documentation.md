@@ -9,18 +9,17 @@ Apply to system-related tasks and living-documentation work, including read-only
   - `Docs/Reference/`: `DelegateIndex.md` (exhaustive), `Docs/Reference/DataAndAssetContracts.md`, `TestingAndDebugging.md`, `DevelopmentEnvironment.md`.
   - `Docs/Guides/` and `Docs/Plans/`: historical or authoring references and active implementation plans as indexed in `Docs/INDEX.md`. Source and assets establish implementation facts; approved plans and user decisions govern intended behavior and scope. Resolve material conflicts instead of silently replacing requirements.
 - Source layout hints (verify against branch/docs): `Core/`, `UI/`, `Character/Player/`, `Component/`, `PlayerState/`, `Character/Pet/`, `AI/Pet/`, `Combat/`, `Character/Enemy/`, `Subsystem/`, `Data/`, `Tests/`; Editor test module `Source/BornToEndurePetAITests/`.
-- Shared QA presentation and diagnostic contracts currently reside in `Source/BornToEndurePetAITests/QA/`. See `Docs/Reference/TestingAndDebugging.md` for the current architecture and extension boundaries.
+- Native QA uses `Source/BornToEndurePetAITests/`, `Scripts/QA/` and allowlisted groups in `Config/DefaultEngine.ini`. See `Docs/Reference/TestingAndDebugging.md` for execution, evidence and manual debugging boundaries.
 
 ## Living documentation policy (mandatory)
 
-- Relevant approval plans: list actual docs read (paths/relevance: `참조 문서`); planned creates/updates (exact behavior, contract, link or delegate entry: `문서 갱신 계획`). If relevant docs are absent, state creation need and source-analysis scope; if no update, explain why.
 - Synchronize affected English docs **within the same approved task** for changed documented structure, logic, responsibilities, public APIs, data flow, states/transitions, ownership/lifecycle, dependencies, delegate contracts, meaningful test coverage/infrastructure, logging contracts or validation procedures.
-- Check downstream docs, shared indexes/references listed under Project and discovery, relative links/anchors and delegate entries. Never leave stale behavior or defer synchronization.
-- Include doc writes in approved scope; renew approval for unexpected scope changes. Coordinate shared doc ownership (index, architecture, delegate inventory, etc.); never overwrite concurrent edits.
+- Update shared contracts before dependent use. Batch other affected docs, downstream references, indexes, links and delegate entries at meaningful implementation checkpoints within the task.
+- Include doc writes in approved scope; apply root renewal criteria. Coordinate shared doc ownership (index, architecture, delegate inventory, etc.); never overwrite concurrent edits.
 - Document meaningful behavior, responsibilities, flows and contracts, not every function/variable or duplicated code.
 - Trivial logs/comments/formatting need no update unless referenced symbols/paths change.
 - **Exception:** exhaustive exact delegate inventory in `Docs/Reference/DelegateIndex.md` and each owning system's canonical `## 5. Delegates and Events`: signatures, purposes, emission, binding/unbinding and lifecycle.
-- Completion Report: actual docs consulted/updated, substantive changes, code/doc consistency, no-update reasons and outstanding issues. Required synchronization incomplete → overall task incomplete; state blocker.
+- Record only meaningful documentation changes or unresolved discrepancies in the owning progress entry. Required synchronization blocks completion.
 - Maintain `Docs/Reference/DevelopmentEnvironment.md` for verified engine/tool versions, MCP backends, endpoints, relevant plugins/settings, capability limitations and environment-specific blockers.
 - Maintain test execution procedures and evidence conventions in `Docs/Reference/TestingAndDebugging.md`.
 - Distinguish configured, discovered, executed and verified capabilities. Record verification dates and unresolved limitations. Do not treat environment snapshots as permanent capability guarantees.

@@ -5,6 +5,7 @@
  * @brief 플레이어 조작과 초기화 및 로비에서 선택한 스타트 Pet 추가를 처리합니다.
  */
 #include "Character/Player/PlayerCharacter.h"
+#include "Combat/CombatHitResolver.h"
 
 #include "Core/BornToEndureGameInstance.h"
 #include "GameFramework/PlayerController.h"
@@ -64,7 +65,42 @@ APlayerCharacter::APlayerCharacter()
 
 float APlayerCharacter::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
-	return HealthComp->HealthTakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
+	return FCombatHitResolver::ReceiveDamage(*this, *this, DamageAmount, DamageEvent, EventInstigator, DamageCauser);
+}
+
+bool APlayerCharacter::IsCombatLifeReady() const
+{
+	return IsValid(HealthComp) && HealthComp->HasBegunPlay() && !HealthComp->GetIsDead()
+		&& HealthComp->GetCurrentHealth() > 0.f;
+}
+
+bool APlayerCharacter::CanWriteCombatHealth(const FCombatDamageContext&, AController*, AActor*) const
+{
+	return IsCombatLifeReady() && !HealthComp->GetIsInvincible();
+}
+
+bool APlayerCharacter::WasCombatGenerationKilled(uint32 Generation) const
+{
+	return Generation != 0 && LastKilledCombatGeneration == Generation;
+}
+
+FCombatHitResult APlayerCharacter::CommitCombatHit(float Amount, const FCombatDamageContext& Context,
+	const FDamageEvent&, AController*, AActor*)
+{
+	// HP와 해당 세대의 사망을 함께 확정한 뒤 기존 통지 발행
+	FCombatHitResult Result = HealthComp->CommitCombatDamage(Amount, Context);
+	if (Result.bKilled)
+	{
+		LastKilledCombatGeneration = Context.Target.ActivationGeneration;
+	}
+	HealthComp->NotifyCombatDamage(Result);
+	return Result;
+}
+
+void APlayerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	++CombatGeneration;
+	Super::EndPlay(EndPlayReason);
 }
 
 void APlayerCharacter::BeginPlay()

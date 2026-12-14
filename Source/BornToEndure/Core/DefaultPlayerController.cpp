@@ -28,7 +28,7 @@
 #include "Component/PetItemComponent.h"
 
 #include "Character/Pet/PetCompanionCharacter.h"
-#include "Character/Enemy/BaseEnemyCharacter.h"
+#include "Combat/CombatReceiver.h"
 #include "Character/Player/PlayerCharacter.h"
 
 #if !UE_BUILD_SHIPPING
@@ -46,7 +46,7 @@ TOptional<FPetCommandFocus> ADefaultPlayerController::SetFocusTarget(AActor* Tar
 	// Enemy는 선택 시점의 전투 세대까지 고정
 	FPetCommandFocus Focus;
 	Focus.Actor = Target;
-	if (Target->IsA<ABaseEnemyCharacter>())
+	if (ICombatReceiver::GetSide(Target) == ECombatSide::Enemy)
 	{
 		Focus.Enemy = FCombatTargetRef::Capture(Target);
 		if (!Focus.Enemy.IsCurrent())
@@ -77,7 +77,8 @@ TOptional<FPetCommandFocus> ADefaultPlayerController::CaptureFocusTarget() const
 {
 	const AActor* Target = PetCommandFocus.IsSet() ? PetCommandFocus->Actor.Get() : nullptr;
 	if (!GetWorld() || !IsValid(Target) || Target->IsActorBeingDestroyed() || Target->GetWorld() != GetWorld()
-		|| (Target->IsA<ABaseEnemyCharacter>() && !PetCommandFocus->Enemy.IsCurrent()))
+		|| (PetCommandFocus->Enemy.Actor.IsValid() && (!PetCommandFocus->Enemy.IsCurrent()
+			|| ICombatReceiver::GetSide(Target) != ECombatSide::Enemy)))
 	{
 		return {};
 	}
@@ -106,7 +107,11 @@ void ADefaultPlayerController::SetUIInputMode(UUserWidget* WidgetToFocus, bool b
 	if (!WidgetToFocus) return;
 	
 	FInputModeUIOnly InputMode;
-	InputMode.SetWidgetToFocus(WidgetToFocus->TakeWidget());
+	const TSharedRef<SWidget> SlateWidget = WidgetToFocus->TakeWidget();
+	if (SlateWidget->SupportsKeyboardFocus())
+	{
+		InputMode.SetWidgetToFocus(SlateWidget);
+	}
 	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
 
 	SetInputMode(InputMode);
@@ -847,9 +852,7 @@ void ADefaultPlayerController::SetUpPlayerHUDWidget()
 void ADefaultPlayerController::HandlePlayerDeath()
 {
 	CloseItemStore(false);
-	UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] Player has died. Handling death."));
-	// 플레이어가 죽었을 때 처리할 로직을 여기에 추가
-	// 예: 게임 오버 화면 표시, 리스폰 처리 등
+	UE_LOG(LogTemp, Display, TEXT("[ADefaultPlayerController] 플레이어 사망 처리"));
 }
 
 void ADefaultPlayerController::LevelUpHandler(int32 NewLevel)

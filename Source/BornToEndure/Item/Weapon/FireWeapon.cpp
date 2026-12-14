@@ -37,7 +37,7 @@ void AFireWeapon::OnAttack(const FPetAttackInfo& AtkInfo, const FVector& TargetL
 	const FVector Direction = (TargetLocation - Origin).GetSafeNormal();
 
 	// 발사체에 대한 소유자와 주체자 초기화
-	AttackProjectile->Owner = GetOwner();
+	AttackProjectile->SetOwner(GetOwner());
 	AttackProjectile->SetInstigator(Cast<APawn>(GetOwner()));
 	AttackProjectile->SetActorLocationAndRotation(Origin, Direction.Rotation(), false, nullptr, ETeleportType::TeleportPhysics);
 	AttackProjectile->SetActorScale3D(FVector(ProjectileData.ProjectileSize));

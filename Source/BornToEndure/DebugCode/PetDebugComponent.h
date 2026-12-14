@@ -13,6 +13,7 @@ class APlayerController;
 class APetCompanionCharacter;
 class UPetManagerComponent;
 class ADefaultPlayerController;
+struct FPetAIExecutionKey;
 
 UCLASS()
 class BORNTOENDURE_API UPetDebugComponent : public UActorComponent
@@ -50,6 +51,17 @@ private:
 		TArray<FPetCommandResult> RecentTerminalResults;
 	};
 
+	struct FCommandOverlayLines
+	{
+		FString Tactic;
+		FString Order;
+		FString Queue;
+	};
+
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FPetP08FocusAttackIndependenceTest;
+#endif
+
 	struct FPendingPetAction
 	{
 		enum class EAction : uint8
@@ -82,6 +94,9 @@ private:
 	};
 
 	static void SetAllOverlayOptions(FPetDisplayOptions& Options, bool bEnabled);
+	/** 현재 Pet 상태와 커밋된 실행만 사용해 기본 오버레이 문구를 생성합니다. */
+	static FCommandOverlayLines BuildCommandOverlayLines(
+		const FPetCommandState& State, const FPetAIExecutionKey* ActiveKey, bool bReady, bool bAlive);
 
 	void UnbindAllTelemetry();
 	void HandlePetCommandResults(const TArray<FPetCommandResult>& Results, FGuid PetId);

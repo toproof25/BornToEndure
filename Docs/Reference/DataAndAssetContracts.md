@@ -15,8 +15,8 @@ All runtime DataTables are loaded either via `UBornToEndureGameInstance` into `U
 | `DT_Pet` (`Content/Data/DataTableRow/DT_Pet.uasset`) | `FPetDataRow` | `Source/BornToEndure/Data/DataTableRow/PetDataRow.h` | `UItemPoolSubsystem`, `UBornToEndureGameInstance`, `ULobbyPetSelectionWidget`, `UPetManagerComponent` | `RowID`, `Name`, `Description`, `PetIcon` (`TSoftObjectPtr<UTexture2D>`), `PetBaseDataAsset` (`TSoftObjectPtr<UPetBaseDataAsset>`) |
 | `DT_StatItem` (`Content/Data/DataTableRow/DT_StatItem.uasset`) | `FStatItemDataRow` : `FItemDataRow` | `Source/BornToEndure/Data/DataTableRow/StatItemDataRow.h` | `UItemPoolSubsystem`, `UPetItemComponent`, `UItemEntryWidget`, `UPetItemSlotWidget`, `UPetItemTooltipWidget`, `ULevelUpRewardWidget` | Base `FItemDataRow` (`ItemID`, `ItemText`, `ItemType`, `ItemCost`, `ItemIcon`) + `StatModifiers` (`TArray<FStatModifier>`), `SynergyTags` (`FGameplayTagContainer`) |
 | `DT_WeaponItem` (`Content/Data/DataTableRow/DT_WeaponItem.uasset`) | `FWeaponItemDataRow` : `FItemDataRow` | `Source/BornToEndure/Data/DataTableRow/WeaponItemDataRow.h` | `UItemPoolSubsystem`, `ADefaultPlayerController`, `UPetManagerComponent`, `UPetItemComponent`, `UPetCombatComponent` | Base `FItemDataRow` + `WeaponItemDataAsset` (`TSoftObjectPtr<UPetWeaponItemDataAsset>`), `WeaponType` (`EWeaponType`: `None`, `Fire`, `Melee`, `Beam`), `bDebugOnly` (`bool`, excludes row from store/level-up draws) |
-| `DT_EnemyData` (`Content/Data/DataTableRow/DT_EnemyData.uasset`) | `FEnemyDataRow` | `Source/BornToEndure/Data/DataTableRow/EnemyDataRow.h` | `AEnemySpawnDirector`, `AEnemySpawner`, `ABaseEnemyCharacter` | `EnemyID`, `EnemyName`, `Description`, `EnemyPrimaryDataAsset` (`FPrimaryAssetId`), `Health`, `AttackPower`, `DefensePower`, `MovementSpeed`, `RewardExp`, `RewardGold`, `ElementResistances` (`TArray<FEnemyElementResistanceEntry>`) |
-| `DT_EnemySpawnWave` (`Content/Data/DataTableRow/DT_EnemySpawnWave.uasset`) | `FSpawnEnemyDataRow` | `Source/BornToEndure/Data/DataTableRow/SpawnEnemyDataRow.h` | `AEnemySpawnDirector` *(sole consumer; `ABornToEndureGameModeBase` hardcodes `60.0f` wave duration)* | `WaveDuration` (default `60.0f` s), `SpawnInterval` (default `1.0f` s), `MaxAliveEnemies` (default `50`), `Enemies` (`TArray<FEnemySpawnEntry>`: `EnemyRowName`, `Weight`) |
+| `DT_EnemyData` (`Content/Data/DataTableRow/DT_EnemyData.uasset`) | `FEnemyDataRow` | `Source/BornToEndure/Data/DataTableRow/EnemyDataRow.h` | `AEnemySpawnDirector`, `AEnemySpawner`, `ABaseEnemyCharacter` | `EnemyID`, `EnemyName`, `Description`, `EnemyPrimaryDataAsset` (`FPrimaryAssetId`), `Health`, `AttackPower`, `DefensePower`, `MovementSpeed`, `RewardExp`, `RewardGold`, `ElementResistances` (`TArray<FEnemyElementResistanceEntry>`), `ContactInterval`, `ContactReach`, `ContactElement`, `SwiftChance`, `SwiftSpeedMultiplier`, `SwiftCooldownMultiplier`, `SwiftGoldMultiplier`, `BonusGoldChance`, `BonusGoldAmount` |
+| `DT_EnemySpawnWave` (`Content/Data/DataTableRow/DT_EnemySpawnWave.uasset`) | `FSpawnEnemyDataRow` | `Source/BornToEndure/Data/DataTableRow/SpawnEnemyDataRow.h` | `AEnemySpawnDirector`, `ABornToEndureGameModeBase` | `WaveDuration` (default `60.0f` s), `SpawnInterval` (default `1.0f` s), `MaxAliveEnemies` (default `50`), `Enemies` (`TArray<FEnemySpawnEntry>`: `EnemyRowName`, `Weight`), `bFinalWave` (defaults to false) |
 
 ### Shared Item Handle & Wave Difficulty Curve
 
@@ -24,6 +24,8 @@ All runtime DataTables are loaded either via `UBornToEndureGameInstance` into `U
 - **`CT_WaveDifficulty`** (`Content/Data/CurveTable/CT_WaveDifficulty.uasset`): Bound via `FCurveTableRowHandle` (`HealthCurve`, `GoldCurve`, `ExpCurve`) on `ABornToEndureGameModeBase` to evaluate `FWaveDifficultyValues` (`HealthMultiplier`, `GoldMultiplier`, `ExpMultiplier`) per wave. See [Game Flow and Session](../Systems/GameFlowAndSession.md).
 
 ---
+
+The P01 Enemy receiver reads `DT_EnemyData.DefensePower` at activation and combines it with the existing Defense status adjustment. Direct and periodic hits use the same row resistance and defense inputs.
 
 ## 2. PrimaryDataAsset & DataAsset Hierarchy
 
@@ -72,10 +74,11 @@ flowchart TD
 
 Key contract details per DataAsset family:
 - **`UPetBaseDataAsset`** (`Source/BornToEndure/Data/PetBaseDataAsset.h`): Defines visual `PetMesh`, `BaseStats` (`FPetBaseStatSheet`), `ElementResistances`, `AIExecutorType` (`EPetAIExecutorType::BehaviorTree` default vs `StateTree`), `BehaviorTree` / `StateTree` soft references, `StartWeaponID`, `DefaultActiveSkill`, and `SpecialtyElementTag`. See [Pet Lifecycle and Progression](../Systems/PetLifecycleAndProgression.md) and [Pet AI and Commands](../Systems/PetAIAndCommands.md).
+- **Saved Pet executor data.** `/Game/Data/DataTableRow/DT_Pet` routes `Pet_01` to `DA_Pet_AI_Pilot` and `Pet_02` to `DA_Pet_Test_02`. `/Game/Bluepinrts/BP_PetCompanionCharacter2` has `DA_Pet_Test_01` as its `PetBaseData` default. All three DAs select `/Game/AI/Pet/ST_PetCommand` and have an empty `BehaviorTree` field. The Power Shot and Healing Field assets under `/Game/Data/Pets/ActiveSkills/Test` remain gameplay dependencies.
 - **`UPetWeaponItemDataAsset` / `UPetFireWeaponItemDataAsset`**: Holds `AttackElement` (`Combat.Element.*`), `OnHitEffects` / `EventEffects` (`TArray<FWeaponEffectBinding>`), `WeaponClass`, `WeaponStaticMesh`, `WeaponPrimaryAssetIds` (`SpawnSoundId`, `SpawnNiagaraId`, `AttackSoundId`, `AttackNiagaraId`), and for fire weapons `ProjectileClass` + `FProjectileData`. See [Combat, Weapons, and Skills](../Systems/CombatWeaponsAndSkills.md).
-- **`UWeaponEffectDataAsset` subclasses** (`Source/BornToEndure/Data/WeaponEffectDataAsset.h`, `PetWeaponActiveSkillEffectDataAsset.h`): Composable weapon proc definitions (damage multiplier, status application, explosion, persistent damage area, conditional active-skill override). All weapon effect soft dependencies are preloaded into a `FWeaponEffectAssetLease` before weapon equip completes.
+- **`UWeaponEffectDataAsset` subclasses** (`Source/BornToEndure/Data/WeaponEffectDataAsset.h`, `PetWeaponActiveSkillEffectDataAsset.h`): Composable definitions for damage, status, explosion, persistent area and skill override. Required effect paths and the acyclic depth-bounded graph gate readiness. Leases retain loaded dependencies and available presentation assets. The P02 focused evidence includes missing optional and required skill dependency controls, graph rejection and in-flight lease retention. See [P02 evidence](../Plans/EnemyCombatRework/ExecutionPlans/P02_ChangePlan.md#final-p02-build-and-focused-evidence).
 - **`UCombatStatusEffectDataAsset`** (`Source/BornToEndure/Data/CombatStatusEffectDataAsset.h`): Defines status tag, duration, stack cap, refresh policy, and periodic damage / stat modifier entries. See [Enemies and Status Effects](../Systems/EnemiesAndStatusEffects.md) and the authoring guide in `Docs/Guides/EnemyStatusEffectDataAsset.md`.
-- **`USoundDataAsset` / `UNiagaraDataAsset`**: Wrap `USoundBase*` (with volume/pitch/attenuation/concurrency metadata—note that `UEffectSubsystem::SpawnSoundAtLocation` currently only passes `LoadedData->Sound` and location to `UGameplayStatics::PlaySoundAtLocation`) and `TObjectPtr<UNiagaraSystem>`.
+- **`USoundDataAsset` / `UNiagaraDataAsset`** wrap `USoundBase*` and `TObjectPtr<UNiagaraSystem>`. Location playback applies `VolumeMultiplier` (default 1, editor range 0–1) on both load paths. Pitch, attenuation and concurrency retain their existing playback defaults.
 
 ---
 
@@ -94,7 +97,7 @@ Configured in `Config/DefaultGameplayTags.ini` (`ImportTagsFromConfig=True`, `Wa
 
 | Tag Namespace | Registered Tags | Primary Usage |
 |---|---|---|
-| `Combat.Element.*` | `Normal`, `Fire`, `Ice`, `Lightning`, `Water`, `Wind`, `Poison`, `Bleed` (plus root `Combat`) | Weapon `AttackElement`, Pet `SpecialtyElementTag`, Enemy/Pet `ElementResistances`, `UElementCombatComponent` damage modifier lookup |
+| `Combat.Element.*` | `Normal`, `Fire`, `Ice`, `Lightning`, `Water`, `Wind`, `Poison`, `Bleed` (plus root `Combat`) | Weapon `AttackElement`, Pet `SpecialtyElementTag`, Enemy/Pet `ElementResistances`, exact receiver tag lookup for direct and periodic damage |
 | `Combat.Status.*` | `Burning`, `Wet`, `Frostbite`, `Poisoned`, `Bleeding`, `Plague`, `Stunned` | `UCombatStatusEffectDataAsset` / `UCombatStatusEffectComponent` active status keys and `OnStatusChanged` broadcasts |
 | `Item.Element.*` | `Fire`, `Ice` | Item element classification |
 | `Item.Projectile.*` | `Modifier` | Projectile modifier item classification |

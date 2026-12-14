@@ -587,6 +587,7 @@ void APetCompanionAIController::ResetStartedState()
 	NextReturnEvaluation = 0.0;
 	RetryReturnAfter = 0.0;
 	LastRecallSequence = 0;
+	LastResolvedGuardSequence = 0;
 	RecallFailures = 0;
 	ResetAutonomousRuntimeState();
 	StartedPawn.Reset();
@@ -1199,6 +1200,11 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 
 	const bool bRecall = State.Active.IsSet() && State.Active->Command.Kind == EPetCommandKind::Recall;
 	const bool bOtherDirectOrder = State.Active.IsSet() && !bRecall;
+	if (State.Active.IsSet() && Key.OrderSequence > State.LastTacticSequence)
+	{
+		// 더 새로운 직접 명령이 Guard 이동을 대체하더라도 기준점은 유지합니다.
+		LastResolvedGuardSequence = FMath::Max(LastResolvedGuardSequence, State.LastTacticSequence);
+	}
 	const uint64 RecallSequence = bRecall ? Key.OrderSequence : 0;
 	if (RecallSequence != LastRecallSequence)
 	{
@@ -1394,19 +1400,49 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 	// 3. 자율 복귀(Follow/Guard) 우선 평가 (Stop 중에도 Anchor 유지 복귀 허용)
 	const bool bValidReturnSettings = Data && Data->ReturnSettings.IsValid();
 	bool bNeedsReturn = false;
+	bool bEnteredAssignedGuard = false;
 	FVector Anchor = FVector::ZeroVector;
 	FVector Goal = FVector::ZeroVector;
 	const bool bHasReturnAnchor = GetReturnAnchor(*Pet, Anchor, Goal);
 	if (bHasReturnAnchor)
 	{
 		const FPetReturnSettings& Settings = Data->ReturnSettings;
-		const double DistanceSq = FVector::DistSquared(Pet->GetNavAgentLocation(), Anchor);
-		bOutsideReturnBoundary = bOutsideReturnBoundary
-			? DistanceSq > FMath::Square(Settings.ArrivalRadius)
-			: DistanceSq > FMath::Square(Settings.ReturnStartRadius);
+		const FVector PetLocation = Pet->GetNavAgentLocation();
+		const bool bGuard = State.Tactic == EPetTactic::Guard;
+		const bool bGuardAssignment = bGuard && State.LastTacticSequence > LastResolvedGuardSequence;
+		const double EntryDistanceSq = bGuard
+			? FVector::DistSquaredXY(PetLocation, Anchor) : FVector::DistSquared(PetLocation, Anchor);
+		const bool bOutsideEntryRadius = EntryDistanceSq > FMath::Square(Settings.ReturnStartRadius);
+		bEnteredAssignedGuard = bGuardAssignment && !bOutsideEntryRadius;
+		if (bEnteredAssignedGuard)
+		{
+			// 새 Guard 경계에 들어오는 틱에서 이전 이동을 끝내고 새 전투 후보를 평가합니다.
+			LastResolvedGuardSequence = State.LastTacticSequence;
+			const uint64 GuardPossession = PossessGeneration;
+			const uint64 GuardLife = State.LifeGeneration;
+			const uint64 LastCommand = State.LastSeenSequence;
+			bOutsideReturnBoundary = false;
+			NextDetectionEvaluation = 0.0;
+			RetainedCombatTarget = FCombatTargetRef();
+			FailedTargetBackoff.Clear();
+			if (ActiveMove.Key.Action == EPetAIAction::Returning)
+			{
+				CancelActiveMove();
+			}
+			if (PossessGeneration != GuardPossession || GetPawn() != Pet
+				|| State.LifeGeneration != GuardLife || State.LastSeenSequence != LastCommand)
+			{
+				return;
+			}
+		}
+		bOutsideReturnBoundary = bGuardAssignment ? bOutsideEntryRadius
+			: (bOutsideReturnBoundary
+				? FVector::DistSquared(PetLocation, Anchor) > FMath::Square(Settings.ArrivalRadius)
+				: bOutsideEntryRadius);
 		const uint64 TacticRevision = FMath::Max(State.LastTacticSequence, State.LastResetSequence);
 		const bool bSameTactic = TacticRevision == ReturnTacticRevision;
-		const bool bContinueReturn = bSameTactic && ActiveMove.IsInFlight() && ActiveMove.Key.Action == EPetAIAction::Returning;
+		const bool bContinueReturn = !bEnteredAssignedGuard && bSameTactic
+			&& ActiveMove.IsInFlight() && ActiveMove.Key.Action == EPetAIAction::Returning;
 		const bool bGoalChanged = !bSameTactic || !Goal.Equals(ReturnGoal, 75.);
 
 		if (Now >= NextReturnEvaluation || bContinueReturn || bGoalChanged)
@@ -1419,6 +1455,7 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 			bNeedsReturn = true;
 			Key.Action = EPetAIAction::Returning;
 			Key.ApproachPurpose = EPetAIApproachPurpose::Return;
+			Key.OrderSequence = bGuardAssignment ? State.LastTacticSequence : 0;
 			if (DesiredExecutionKey.Action != EPetAIAction::Returning || bGoalChanged
 				|| DesiredExecutionKey.OrderSequence != Key.OrderSequence)
 			{
@@ -1440,15 +1477,24 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 		RetainedCombatTarget = FCombatTargetRef();
 		if (Key != DesiredExecutionKey)
 		{
+			const uint64 ReturnPossession = PossessGeneration;
+			const uint64 ReturnLife = State.LifeGeneration;
+			const uint64 LastCommand = State.LastSeenSequence;
 			RevokeAllCombatAuthority();
 			CancelActiveMove();
-			SetDesiredExecutionKey(Key, PossessGeneration);
+			if (PossessGeneration == ReturnPossession && GetPawn() == Pet
+				&& State.LifeGeneration == ReturnLife && State.LastSeenSequence == LastCommand)
+			{
+				SetDesiredExecutionKey(Key, ReturnPossession);
+			}
 		}
 		return;
 	}
 
-	// 3.5. Stop 상태에서는 자율 전투 및 배회 진입 차단
-	if (State.bStop)
+	// Stop 또는 Guard 경계 밖의 경로 재시도 대기에서는 자율 전투를 시작하지 않습니다.
+	const bool bWaitingForGuardEntry = bOutsideReturnBoundary && State.Tactic == EPetTactic::Guard
+		&& State.LastTacticSequence > LastResolvedGuardSequence;
+	if (State.bStop || bWaitingForGuardEntry)
 	{
 		RetainedCombatTarget = FCombatTargetRef();
 		if (Key != DesiredExecutionKey || ActiveAttackAuthorityToken != 0)
@@ -1533,7 +1579,7 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 			NextDetectionEvaluation = Now + StaggerOffset;
 		}
 
-		if (bRetainedInvalidatedThisTick || Now >= NextDetectionEvaluation)
+		if (bEnteredAssignedGuard || bRetainedInvalidatedThisTick || Now >= NextDetectionEvaluation)
 		{
 			NextDetectionEvaluation = Now + DetectionInterval;
 			TArray<FCombatTargetRef> Candidates;
@@ -1604,7 +1650,8 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 			const bool bSameApproachTarget = DesiredExecutionKey.Action == EPetAIAction::Approaching
 				&& DesiredExecutionKey.TargetActor == Key.TargetActor
 				&& DesiredExecutionKey.TargetGeneration == Key.TargetGeneration;
-			const bool bApproachGoalChanged = !bSameApproachTarget || !SelectedAttackLocation.Equals(ApproachGoal, 75.);
+			const bool bApproachGoalChanged = bEnteredAssignedGuard || !bSameApproachTarget
+				|| !SelectedAttackLocation.Equals(ApproachGoal, 75.);
 			if (bApproachGoalChanged)
 			{
 				ApproachGoal = SelectedAttackLocation;
@@ -1615,7 +1662,8 @@ void APetCompanionAIController::EvaluateAutonomousBehavior()
 
 		if (Key != DesiredExecutionKey)
 		{
-			if (DesiredExecutionKey.Action == EPetAIAction::Attacking && Key.Action != EPetAIAction::Attacking)
+			if (DesiredExecutionKey.Action == EPetAIAction::Attacking
+				&& (bEnteredAssignedGuard || Key.Action != EPetAIAction::Attacking))
 			{
 				RevokeAllCombatAuthority();
 			}
@@ -1745,14 +1793,26 @@ EStateTreeRunStatus APetCompanionAIController::UpdateReturn(const FPetAIExecutio
 		return EStateTreeRunStatus::Running;
 	}
 
+	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
+	const UPetBaseDataAsset* Data = Pet ? Pet->GetPetBaseData() : nullptr;
+	const FPetCommandState* State = Pet ? &Pet->GetCommandState() : nullptr;
+	const bool bAssignedGuard = State && !State->Active.IsSet() && State->Tactic == EPetTactic::Guard
+		&& Key.OrderSequence != 0 && Key.OrderSequence == State->LastTacticSequence;
+	if (bAssignedGuard && Data && State->GuardLocation.IsSet()
+		&& FVector::DistSquaredXY(Pet->GetNavAgentLocation(), State->GuardLocation.GetValue())
+			<= FMath::Square(Data->ReturnSettings.ReturnStartRadius))
+	{
+		// 도착 콜백을 기다리지 않고 반경 진입으로 종결합니다.
+		EvaluateAutonomousBehavior();
+		return EStateTreeRunStatus::Running;
+	}
+
 	// 실제 요청 완료 뒤 현재 Anchor와 거리 재검증
 	if (!ActiveMove.HasResult())
 	{
 		EvaluateAutonomousBehavior();
 		return EStateTreeRunStatus::Running;
 	}
-	APetCompanionCharacter* Pet = Cast<APetCompanionCharacter>(GetPawn());
-	const UPetBaseDataAsset* Data = Pet ? Pet->GetPetBaseData() : nullptr;
 	FVector Anchor;
 	FVector Goal;
 	const bool bArrived = ActiveMove.GetResultValue() && Data && GetReturnAnchor(*Pet, Anchor, Goal)
@@ -1762,7 +1822,7 @@ EStateTreeRunStatus APetCompanionAIController::UpdateReturn(const FPetAIExecutio
 	RetryReturnAfter = GetWorld()->GetTimeSeconds() + (Data && Data->ReturnSettings.IsValid() ? Data->ReturnSettings.RetrySeconds : 1.);
 
 	// 명시 Recall은 한정된 재시도 후 원래 주문으로 종결
-	if (Key.OrderSequence != 0 && Pet && (bArrived || ++RecallFailures >= 3))
+	if (!bAssignedGuard && Key.OrderSequence != 0 && Pet && (bArrived || ++RecallFailures >= 3))
 	{
 		Pet->FinishRecall(Key.OrderSequence, Key.LifeGeneration, Key.ActionGeneration, bArrived);
 	}
@@ -2103,9 +2163,7 @@ EStateTreeRunStatus APetCompanionAIController::UpdateNormalAttack(
 		}
 
 		const FCombatTargetRef& TargetRef = State.Active->Command.Enemy;
-		const ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(TargetRef.Actor.Get());
-		const bool bConfirmedDead = DirectAttackState.bTargetDeathConfirmed
-			|| (Enemy && Enemy->WasGenerationKilled(TargetRef.ActivationGeneration));
+		const bool bConfirmedDead = DirectAttackState.bTargetDeathConfirmed || TargetRef.WasKilled();
 		if (bConfirmedDead || !Combat->HasNormalAttackAuthority()
 			|| !TargetRef.IsCurrent() || !Combat->IsValidAttackTargetRef(TargetRef))
 		{
@@ -2727,7 +2785,7 @@ void APetCompanionAIController::ClearDirectAttackOrderState()
 void APetCompanionAIController::HandleDirectAttackEnemyDeathConfirmed(ABaseEnemyCharacter* Enemy, uint32 DeathGeneration)
 {
 	if (DirectAttackState.OrderSequence == 0
-		|| DirectAttackState.TargetRef.Actor.Get() != Enemy
+		|| !DirectAttackState.TargetRef.Actor.HasSameIndexAndSerialNumber(TWeakObjectPtr<AActor>(Enemy))
 		|| DirectAttackState.TargetRef.ActivationGeneration != DeathGeneration)
 	{
 		return;
@@ -2779,9 +2837,7 @@ bool APetCompanionAIController::EvaluateDirectAttackOrder(
 	}
 
 	// 확정 사망 여부를 일반 대상 상실보다 우선 판정
-	const ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(TargetRef.Actor.Get());
-	if (DirectAttackState.bTargetDeathConfirmed
-		|| (Enemy && Enemy->WasGenerationKilled(TargetRef.ActivationGeneration)))
+	if (DirectAttackState.bTargetDeathConfirmed || TargetRef.WasKilled())
 	{
 		RevokeAllCombatAuthority();
 		CancelActiveMove();
@@ -2793,6 +2849,7 @@ bool APetCompanionAIController::EvaluateDirectAttackOrder(
 	}
 
 	// 대상 적격성 및 세대 검증
+	const AActor* Enemy = TargetRef.Actor.Get();
 	if (UPetCombatComponent::EvaluateCombatTargetEligibility(TargetRef, World) != EPetTargetEligibility::Eligible || !Enemy)
 	{
 		RevokeAllCombatAuthority();

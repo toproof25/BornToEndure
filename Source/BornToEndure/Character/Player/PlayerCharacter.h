@@ -8,6 +8,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
+#include "Combat/CombatReceiver.h"
 
 // Enhanced Input 관련 헤더 포함
 #include "EnhancedInputComponent.h"
@@ -34,12 +35,17 @@ class UPetManagerComponent;
 class UPlayerHealthComponent;
 
 UCLASS()
-class BORNTOENDURE_API APlayerCharacter : public ACharacter
+class BORNTOENDURE_API APlayerCharacter : public ACharacter, public ICombatReceiver
 {
 	GENERATED_BODY()
 
 public:
 	APlayerCharacter();
+
+	uint32 GetCombatGeneration() const override { return CombatGeneration; }
+	bool IsCombatLifeReady() const override;
+	ECombatSide GetCombatSide() const override { return ECombatSide::PlayerSide; }
+	bool WasCombatGenerationKilled(uint32 Generation) const override;
 
 	virtual float TakeDamage(
 		float DamageAmount,
@@ -50,6 +56,7 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void PossessedBy(AController* NewController) override;
 
 public:
@@ -146,6 +153,13 @@ protected:
 	TObjectPtr<UInputAction> PetResetAction;
 
 private:
+	bool CanWriteCombatHealth(const FCombatDamageContext& Context, AController* EventInstigator,
+		AActor* DamageCauser) const override;
+	FCombatHitResult CommitCombatHit(float Amount, const FCombatDamageContext& Context,
+		const FDamageEvent& Event, AController* EventInstigator, AActor* DamageCauser) override;
+	uint32 CombatGeneration = 1;
+	uint32 LastKilledCombatGeneration = 0;
+
 #if WITH_EDITOR
 	friend class FPetAITestAssetBuilder;
 #endif

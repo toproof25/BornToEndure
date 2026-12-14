@@ -19,6 +19,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Core/BornToEndureGameModeBase.h"
 #include "DebugCode/PetDebugComponent.h"
+#include "Subsystem/EffectSubsystem.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
@@ -27,6 +28,10 @@
 #include "PlayerState/CombatPlayerState.h"
 #include "TimerManager.h"
 #include "imgui.h"
+#if WITH_EDITOR
+#include "NavigationData.h"
+#include "NavigationSystem.h"
+#endif
 #endif
 
 AGameDebugActor::AGameDebugActor()
@@ -65,6 +70,15 @@ void AGameDebugActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	ImGuiDelegateHandle.Reset();
 	WindowTitle.Reset();
 	LastActionMessage.Reset();
+#if WITH_EDITOR
+	// 디버그 액터만 제거된 경우에도 해당 표적 회수
+	ABaseEnemyCharacter* Target = ManualEnemyTarget.Get();
+	ManualEnemyTarget.Reset();
+	if (IsValid(Target) && IsValid(GetWorld()) && !GetWorld()->bIsTearingDown)
+	{
+		Target->Destroy();
+	}
+#endif
 #endif
 	Super::EndPlay(EndPlayReason);
 }
@@ -74,6 +88,30 @@ namespace
 {
 constexpr int32 DebugExperienceAmount = 1000;
 constexpr int32 DebugGoldAmount = 100;
+
+#if WITH_EDITOR
+bool CanUseManualEnemyTarget(const UWorld* World)
+{
+	return IsValid(World) && !World->bIsTearingDown && World->WorldType == EWorldType::PIE
+		&& World->GetNetMode() == NM_Standalone && !GIsAutomationTesting
+		&& UWorld::RemovePIEPrefix(World->GetPackage()->GetName()) == TEXT("/Game/Maps/PetTest");
+}
+
+bool CanSelectedPetReachGround(UNavigationSystemV1& Navigation, const APetCompanionCharacter& Pet, const FVector& Ground)
+{
+	const FVector Start = Pet.GetNavAgentLocation();
+	const ANavigationData* NavData = Navigation.GetNavDataForProps(Pet.GetNavAgentPropertiesRef(), Start);
+	FNavLocation Projected;
+	if (!NavData || !Navigation.ProjectPointToNavigation(Ground, Projected, FVector(100., 100., 150.), NavData))
+	{
+		return false;
+	}
+	FPathFindingQuery Query(&Pet, *NavData, Start, Projected.Location, NavData->GetDefaultQueryFilter());
+	Query.SetAllowPartialPaths(false);
+	const FPathFindingResult Path = Navigation.FindPathSync(Query);
+	return Path.IsSuccessful() && !Path.IsPartial();
+}
+#endif
 
 ImU32 GetEnemyStatusColor(FGameplayTag StatusTag)
 {
@@ -131,6 +169,9 @@ void AGameDebugActor::DrawDebugWindow()
 			if (ImGui::BeginTabItem("Enemy"))
 			{
 				ImGui::Checkbox("Enemy 상태이상 표시", &bShowEnemyStatusOverlays);
+#if WITH_EDITOR
+				RequestedAction = DrawEnemyTab();
+#endif
 				ImGui::EndTabItem();
 			}
 			ImGui::EndTabBar();
@@ -151,6 +192,94 @@ void AGameDebugActor::DrawDebugWindow()
 		ExecuteGameAction(RequestedAction);
 	}
 }
+
+#if WITH_EDITOR
+AGameDebugActor::EGameDebugAction AGameDebugActor::DrawEnemyTab()
+{
+	if (!CanUseManualEnemyTarget(GetWorld()))
+	{
+		return EGameDebugAction::None;
+	}
+
+	if (!ManualEnemyMessage.IsEmpty())
+	{
+		ImGui::TextUnformatted(TCHAR_TO_UTF8(*ManualEnemyMessage));
+	}
+	if (const ABaseEnemyCharacter* Target = ManualEnemyTarget.Get())
+	{
+		ImGui::Text("HP %.0f | 유효 피격 %u회", Target->GetManualDebugTargetHealth(), Target->GetManualDebugTargetHitCount());
+		return ImGui::Button("테스트 적 제거") ? EGameDebugAction::RemoveManualEnemy : EGameDebugAction::None;
+	}
+	return ImGui::Button("테스트 적 생성") ? EGameDebugAction::SpawnManualEnemy : EGameDebugAction::None;
+}
+
+void AGameDebugActor::ExecuteManualEnemyAction(EGameDebugAction Action)
+{
+	UWorld* World = GetWorld();
+	if (!CanUseManualEnemyTarget(World) || !HasAuthority())
+	{
+		return;
+	}
+	if (ABaseEnemyCharacter* ExistingTarget = ManualEnemyTarget.Get())
+	{
+		if (Action == EGameDebugAction::RemoveManualEnemy)
+		{
+			if (ExistingTarget->Destroy())
+			{
+				ManualEnemyTarget.Reset();
+				ManualEnemyMessage = TEXT("테스트 적 제거 완료");
+			}
+			else
+			{
+				ManualEnemyMessage = TEXT("테스트 적 제거 실패");
+			}
+		}
+		return;
+	}
+	if (Action != EGameDebugAction::SpawnManualEnemy)
+	{
+		return;
+	}
+
+	// 로컬 플레이어 전방 지면 및 선택된 펫의 경로 확인
+	const APlayerController* Controller = World->GetFirstPlayerController();
+	const APlayerCharacter* Player = IsValid(Controller) && Controller->IsLocalController()
+		? Cast<APlayerCharacter>(Controller->GetPawn()) : nullptr;
+	UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	if (!IsValid(Player) || !Navigation)
+	{
+		ManualEnemyMessage = TEXT("플레이어 또는 NavMesh 준비 필요");
+		return;
+	}
+	const FVector Forward = Controller->GetControlRotation().Vector().GetSafeNormal2D();
+	FNavLocation Ground;
+	if (Forward.IsNearlyZero() || !Navigation->ProjectPointToNavigation(
+		Player->GetNavAgentLocation() + Forward * 500., Ground, FVector(120., 120., 250.)))
+	{
+		ManualEnemyMessage = TEXT("전방에 생성 가능한 NavMesh 지면 없음");
+		return;
+	}
+
+	if (const UPetManagerComponent* Manager = Player->GetPetManagerComp(); IsValid(Manager))
+	{
+		const APetCompanionCharacter* SelectedPet = Manager->GetPetInSlot(Manager->GetSelectedSlot());
+		for (const APetCompanionCharacter* Pet : Manager->GetPetList())
+		{
+			if (IsValid(Pet) && Pet->IsPetReady() && Pet->IsPetAlive()
+				&& (Manager->IsAllSlotsSelected() || SelectedPet == Pet)
+				&& !CanSelectedPetReachGround(*Navigation, *Pet, Ground.Location))
+			{
+				ManualEnemyMessage = TEXT("선택한 펫에서 생성 지점까지 연결된 NavMesh 없음");
+				return;
+			}
+		}
+	}
+
+	ManualEnemyTarget = ABaseEnemyCharacter::SpawnManualDebugTarget(*World, Ground.Location);
+	ManualEnemyMessage = ManualEnemyTarget.IsValid()
+		? TEXT("테스트 적 생성 완료") : TEXT("테스트 적 생성 실패 · 충돌 및 Enemy Blueprint 확인");
+}
+#endif
 
 void AGameDebugActor::DrawEnemyStatusOverlays(APlayerController* PlayerController) const
 {
@@ -237,6 +366,18 @@ AGameDebugActor::EGameDebugAction AGameDebugActor::DrawGameFlowTab(ABornToEndure
 {
 	const bool bCanCall = IsValid(GameMode) && !GameMode->IsActorBeingDestroyed() && GameMode->HasActorBegunPlay();
 	DrawGameStatus(bCanCall ? GameMode : nullptr);
+#if WITH_EDITOR && UE_BUILD_DEVELOPMENT
+	// 이전 개체의 연출이 비교에 섞이지 않도록 시작 전에만 변경
+	if (bCanCall && GetWorld()->WorldType == EWorldType::PIE && !GIsAutomationTesting)
+	{
+		if (UEffectSubsystem* Effects = GetWorld()->GetSubsystem<UEffectSubsystem>())
+		{
+			ImGui::BeginDisabled(GameMode->GetGameState() != EGameState::WatingToStart);
+			ImGui::Checkbox("전투 효과 끄기", &Effects->bSuppressCombatCues);
+			ImGui::EndDisabled();
+		}
+	}
+#endif
 	ImGui::Separator();
 	EGameDebugAction Action = EGameDebugAction::None;
 	ImGui::BeginDisabled(!bCanCall);
@@ -250,8 +391,7 @@ AGameDebugActor::EGameDebugAction AGameDebugActor::DrawGameFlowTab(ABornToEndure
 		Action = EGameDebugAction::EndGame;
 	}
 	ImGui::EndDisabled();
-	const bool bCanSkip = bCanCall && GameMode->GetGameState() == EGameState::Playing
-		&& GetWorld()->GetTimerManager().TimerExists(GameMode->GetWaveTimerHandle());
+	const bool bCanSkip = bCanCall && GameMode->CanSkipToNextWave();
 	ImGui::BeginDisabled(!bCanSkip);
 	if (ImGui::Button("다음 웨이브로 건너뛰기", ImVec2(260.0f, 0.0f)))
 	{
@@ -260,7 +400,7 @@ AGameDebugActor::EGameDebugAction AGameDebugActor::DrawGameFlowTab(ABornToEndure
 	ImGui::EndDisabled();
 	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 	{
-		ImGui::SetTooltip("게임 진행 중 웨이브 타이머가 있을 때 사용할 수 있습니다.");
+		ImGui::SetTooltip("진행 중인 웨이브를 넘기거나 현재 준비 대기 시간을 생략합니다.");
 	}
 	ImGui::TextDisabled("최근 호출: %s", TCHAR_TO_UTF8(*LastActionMessage));
 	if (ImGui::IsItemHovered())
@@ -539,6 +679,13 @@ void AGameDebugActor::ExecuteGameAction(EGameDebugAction Action)
 	{
 		return;
 	}
+#if WITH_EDITOR
+	if (Action == EGameDebugAction::SpawnManualEnemy || Action == EGameDebugAction::RemoveManualEnemy)
+	{
+		ExecuteManualEnemyAction(Action);
+		return;
+	}
+#endif
 	const bool bChangeInvincibility = Action == EGameDebugAction::EnableInvincibility
 		|| Action == EGameDebugAction::DisableInvincibility;
 	if (bChangeInvincibility || Action == EGameDebugAction::LevelUp
@@ -616,14 +763,13 @@ void AGameDebugActor::ExecuteGameAction(EGameDebugAction Action)
 		GameMode->EndGame();
 		break;
 	case EGameDebugAction::SkipToNextWave:
-		if (GameMode->GetGameState() == EGameState::Playing
-			&& World->GetTimerManager().TimerExists(GameMode->GetWaveTimerHandle()))
+		if (GameMode->CanSkipToNextWave())
 		{
 			const int32 PreviousWave = GameMode->GetCurrentWave();
 			const bool bSkipped = GameMode->SkipToNextWave();
 			const int32 NewWave = IsValid(GameMode) ? GameMode->GetCurrentWave() : PreviousWave;
 			const TCHAR* Result = !bSkipped ? TEXT("실패")
-				: NewWave > PreviousWave ? TEXT("반영") : TEXT("값 미변경");
+				: NewWave > PreviousWave ? TEXT("반영") : TEXT("준비 대기 생략");
 			LastActionMessage = FString::Printf(TEXT("스킵 %d → %d (%s)"),
 				PreviousWave, NewWave, Result);
 		}

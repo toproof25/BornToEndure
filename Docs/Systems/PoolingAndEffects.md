@@ -50,11 +50,11 @@ flowchart TD
     Retiring -- Yes --> NullRet["Return nullptr"]
     Retiring -- No --> FindPool{"Pool exists?"}
     FindPool -- No --> NullRet
-    FindPool -- Yes --> Scan["Find first valid actor\nwith IsHidden() == true"]
+    FindPool -- Yes --> Scan["Find first available actor\nrespect Enemy life transition"]
     Scan -- Found --> Act["Execute_ActivateActor\nReturn actor"]
     Scan -- Exhausted --> Grow["Spawn new actor (AlwaysSpawn)\nAppend to pool & PoolSizes++\nExecute_ActivateActor"]
 
-    Ret["ReturnPoolActor(Actor)"] --> RetGuard{"Valid, not destroying,\nnot IsHidden()?"}
+    Ret["ReturnPoolActor(Actor)"] --> RetGuard{"Valid and eligible for return?"}
     RetGuard -- No --> NoOp["Ignore"]
     RetGuard -- Yes --> Deact["Execute_DeactivateActor"]
     Deact --> CheckRetire{"Class in RetiringPoolClasses?"}
@@ -69,10 +69,14 @@ flowchart TD
 ```
 
 Key behavioral contracts:
-- **Availability convention:** `UObjectPoolSubsystem` treats `Actor->IsHidden() == true` as inactive/available and `IsHidden() == false` as active (used by both `RequestPoolActor`, `ReturnPoolActor`, `CleanupReleasedPool`, and `GetPoolStats`). Every `IPoolable` implementation **must** hide the actor in `DeactivateActor` and unhide it in `ActivateActor`.
-- **Dynamic pool growth:** If all pooled actors are currently active (`!IsHidden()`), `RequestPoolActor` spawns an additional actor with `ESpawnActorCollisionHandlingMethod::AlwaysSpawn`, appends it to `ActorPools[Class]`, increments `PoolSizes[Class]`, and activates it.
+- **Availability convention:** Hidden actors are candidates for reuse. For an Enemy, availability also requires a completed deactivation and no active damage or pool transition. Actor-class stats use the same availability check.
+- **Enemy return barrier:** A return requested during hit notification is recorded against the current generation. On notification completion, one return clears status, timers, collision, movement and bindings before the Actor can be reissued. A callback may request another Actor while the original is held. Destruction prevents the prior generation from being returned again.
+- **Dynamic pool growth:** When the class has no available actor, the pool uses `AlwaysSpawn`, re-finds class storage after the spawn callback, and registers the new actor when the class is still owned.
 - **Projectile-safe retirement:** When the last owner calls `RemovePoolActor` on an `ABaseProjectile` subclass (`UsePoolCount` reaches `0`), the class enters `RetiringPoolClasses`. Subsequent `RequestPoolActor` calls return `nullptr`, idle hidden projectiles are destroyed immediately, and still-flying projectiles finish normally and are destroyed when they call `ReturnPoolActor`. If a new weapon/owner later calls `InitializePoolForClass` for that class before retirement completes, `RetiringPoolClasses.Remove(ClassKey)` cancels retirement and reuses the surviving pool.
 - **Non-projectile immediate destruction:** For non-`ABaseProjectile` classes (e.g., enemies, area actors), reaching `UsePoolCount == 0` immediately removes the pool entries and calls `Destroy()` on all pooled actors.
+- **Combat delivery invalidation:** Projectile reset and area retirement invalidate the delivery token before reuse. Resolver callbacks retain leases on the stack while stale children and cues are blocked. The area manager reclaims the reservation for the retired area identity, including during a child hit callback.
+
+Prepared Enemies retain the wave streamable bundle through retirement. The XP component owns a shared pool reference for `AEnemyGoldPickup`, tracks pending bonus claims and releases its reference at run teardown. Pickup collection and expiry close the actor's sequence and disable collision before settling. Prepared death cues are detached from the recycled Enemy.
 
 ### 3.2 `UEffectSubsystem` Preloading and Playback
 
@@ -80,7 +84,7 @@ Key behavioral contracts:
   - Stored in `TMap<FPrimaryAssetId, FLoadedAsset> PreloadAsset`, where `FLoadedAsset` holds `TSharedPtr<FStreamableHandle> StreamableHandle` and `int32 Count`.
   - Repeated calls for the same `FPrimaryAssetId` increment `Count` without creating new handles.
   - `UnloadEffectAssets` decrements `Count`; when `Count <= 0`, it calls `StreamableHandle->ReleaseHandle()`, `UAssetManager::Get().UnloadPrimaryAsset(PrimaryAssetId)`, and removes the map entry.
-  - Callers include `ABaseProjectile` (projectile hit SFX & VFX), `ABaseEnemyCharacter` (enemy hit SFX & VFX), `UPetCombatComponent`, and legacy `ABaseEnemy`. Note: `ABaseWeapon` does **not** call `PreloadEffectAssets` (weapon FX are preloaded via `FWeaponEffectAssetPreloader`, though `ABaseWeapon::EndPlay` still calls unmatched `UnloadEffectAssets` when `!EffectAssetLease`; see [Combat, Weapons, and Skills](./CombatWeaponsAndSkills.md#4-contracts-budgets-lifecycle-and-observed-caveats)).
+  - Callers include `ABaseProjectile` for registered impact cues, `ABaseEnemyCharacter`, `UPetCombatComponent` and legacy `ABaseEnemy`. In the P02 worktree, prepared weapon and projectile cues check `IsCueLoaded` before playback. Weapon leases retain available cues and required effect dependencies through impact and live areas. See [Combat, Weapons, and Skills](./CombatWeaponsAndSkills.md#33-async-asset-preloading-and-lease-ownership).
 - **Location playback (`SpawnSoundAtLocation` / `SpawnNiagaraAtLocation`):**
   - Constructs `FPrimaryAssetId("SoundDataAsset", SoundName)` or `FPrimaryAssetId("NiagaraDataAsset", NiagaraName)`.
   - Fast path: If `UAssetManager::Get().GetPrimaryAssetObject(AssetId)` is already loaded, plays immediately (`UGameplayStatics::PlaySoundAtLocation` or `UNiagaraFunctionLibrary::SpawnSystemAtLocation` with `bAutoDestroy=true`, `bAutoActivate=true`, `ENCPoolMethod::AutoRelease`, `bPreCullCheck=true`).
@@ -93,7 +97,8 @@ Key behavioral contracts:
 - **World lifetime & `UEffectSubsystem` teardown gap:** Both `UObjectPoolSubsystem` and `UEffectSubsystem` are `UWorldSubsystem` instances, so their containers are per-`UWorld`. However, `UEffectSubsystem` does **not** override `Deinitialize()` and does **not** track or cancel pending async fallback loads: any entries remaining in `PreloadAsset` at world teardown do not call `UAssetManager::UnloadPrimaryAsset`, and on-demand fallback loads (`LoadPrimaryAsset` with default `bManageActiveHandle = true`) remain retained in the engine-global `UAssetManager` indefinitely.
 - **C++ `IPoolable` & spawn collision constraints:** `UObjectPoolSubsystem::InitializePoolForClass` and `RequestPoolActor` use C++ `Cast<IPoolable>` (rejecting Blueprint-only `IPoolable` implementations, unlike `ReturnPoolActor`'s `ImplementsInterface`), and `InitializePoolForClass` spawns at `ZeroVector` with default collision handling (unlike pool growth, which uses `AlwaysSpawn`).
 - **GC note (observed static behavior):** `UObjectPoolSubsystem::ActorPools` (`TMap<TSubclassOf<AActor>, TArray<AActor*>>`), `PoolSizes`, and `UsePoolCount` are not marked `UPROPERTY()`, while `RetiringPoolClasses` is `UPROPERTY(Transient)`. Pooled actors remain alive because they are spawned in the `UWorld`'s level actor list, and `IsValid()` checks guard most access paths.
-- **Sound metadata note (observed static behavior):** `USoundDataAsset` exposes `VolumeMultiplier`, `PitchMultiplier`, `LowPassFilterFrequency`, `AttenuationSettings`, `ConcurrencySettings`, `Priority`, and `SoundClass`, but `UEffectSubsystem::SpawnSoundAtLocation` and `OnSoundLoaded` currently pass only `LoadedData->Sound` and `Location` to `UGameplayStatics::PlaySoundAtLocation`.
+- **Sound playback:** Resident and asynchronously resolved sounds use `OnSoundLoaded`. After validating the data asset and sound, it passes `USoundDataAsset::VolumeMultiplier` to `UGameplayStatics::PlaySoundAtLocation`, including enemy hit and death cues. Other wrapper settings remain unused by this call.
+- **Manual comparison:** `UEffectSubsystem::AreCombatCuesEnabled` defaults to true. A Development Editor PIE world can suppress location sound and Niagara requests and their completion callbacks, attached Swift auras, weapon explosions and direct Pet skill and healing area cues. Only presentation is skipped. Asset leases, contact, healing timers, damage, pickup meshes and settlement stay active. See [manual comparison](../Reference/TestingAndDebugging.md#manual-combat-cue-comparison).
 - **Debug & stats integration:** `UDebugImGuiComponent` inspects `UObjectPoolSubsystem::GetActorPools()` directly and `UEffectSubsystem::GetPreloadAssetCounts()`, intentionally avoiding `UObjectPoolSubsystem::GetPoolStats()` because `GetPoolStats()` counts null/invalid array entries as active (`AFireWeapon` and `AEnemySpawner` are the actual callers of `GetPoolStats()`). See [Testing and Debugging](../Reference/TestingAndDebugging.md).
 
 ---

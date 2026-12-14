@@ -47,10 +47,11 @@ private:
 	FGuid LeaseId;
 	FSoftObjectPath WeaponPath;
 	TArray<FSoftObjectPath> PendingPaths;
+	TArray<FSoftObjectPath> OptionalPaths;
 	TSet<FSoftObjectPath> VisitedPaths;
-	TMap<FSoftObjectPath, FPrimaryAssetType> EffectAssetTypes;
 	TArray<TSharedPtr<FStreamableHandle>> LoadHandles;
 	FOnWeaponAssetsPrepared Completion;
 	FString DiscoveryError;
+	bool bRequestedOptional = false;
 	double StartSeconds = 0.0;
 };

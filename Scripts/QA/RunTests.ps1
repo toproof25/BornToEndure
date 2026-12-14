@@ -65,7 +65,8 @@ param(
 
     [int]$Limit = 0,
 
-    [switch]$PreflightOnly
+    [switch]$PreflightOnly,
+    [switch]$Build
 )
 
 Set-StrictMode -Version Latest
@@ -106,13 +107,19 @@ function Write-AtomicJsonFile {
     [System.IO.File]::Move($tmp, $Path)
 }
 
+# Reuse overlapping Git and fixture inputs only during this invocation's fingerprint snapshot.
+$snapshotHashes = @{}
 function Get-FileSha256OrNull {
     param([string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         return $null
     }
     try {
-        return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+        $key = [IO.Path]::GetFullPath($Path)
+        if (-not $snapshotHashes.ContainsKey($key)) {
+            $snapshotHashes[$key] = (Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        return $snapshotHashes[$key]
     }
     catch {
         return $null
@@ -821,7 +828,8 @@ function Test-BuildFreshness {
     param(
         [string]$ProjectRoot,
         [string]$UprojectPath,
-        [string]$EngineRoot
+        [string]$EngineRoot,
+        [switch]$BuiltByUbt
     )
     $result = [pscustomobject]@{
         IsFresh          = $false
@@ -829,8 +837,6 @@ function Test-BuildFreshness {
         BuildVersion     = $null
         ReceiptPath      = $null
         ReceiptTimestamp = $null
-        NewestSourcePath = $null
-        NewestSourceUtc  = $null
         ModuleSha256     = @{}
     }
 
@@ -853,18 +859,25 @@ function Test-BuildFreshness {
     }
     $result.ReceiptPath = $receiptPath
     $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($receipt.TargetName -ne 'BornToEndureEditor' -or $receipt.Platform -ne 'Win64' -or
+        $receipt.Configuration -ne 'Development' -or $null -eq $receipt.Version) {
+        $result.Reason = "Invalid Development Editor receipt: $receiptPath"
+        return $result
+    }
 
     $dlls = @(
         (Join-Path $ProjectRoot 'Binaries\Win64\UnrealEditor-BornToEndure.dll'),
         (Join-Path $ProjectRoot 'Binaries\Win64\UnrealEditor-BornToEndurePetAITests.dll')
     )
     $oldestBinaryUtc = [datetime]::MaxValue
+    $moduleTimes = @{}
     foreach ($dll in $dlls) {
         if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
             $result.Reason = "Missing compiled module DLL: $dll"
             return $result
         }
         $fi = Get-Item -LiteralPath $dll
+        $moduleTimes[$fi.BaseName.Substring('UnrealEditor-'.Length)] = $fi.LastWriteTimeUtc
         if ($fi.Length -le 0) {
             $result.Reason = "Empty compiled module DLL: $dll"
             return $result
@@ -876,9 +889,6 @@ function Test-BuildFreshness {
         $result.ModuleSha256[$rel] = Get-FileSha256OrNull -Path $dll
     }
     $receiptUtc = (Get-Item -LiteralPath $receiptPath).LastWriteTimeUtc
-    if ($receiptUtc -lt $oldestBinaryUtc) {
-        $oldestBinaryUtc = $receiptUtc
-    }
     $result.ReceiptTimestamp = $receiptUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
 
     if ($null -ne $receipt.Version -and $null -ne $result.BuildVersion) {
@@ -889,31 +899,57 @@ function Test-BuildFreshness {
         }
     }
 
-    $sourceDir = Join-Path $ProjectRoot 'Source'
-    $sourceFiles = @()
-    if (Test-Path -LiteralPath $sourceDir -PathType Container) {
-        $sourceFiles += Get-ChildItem -LiteralPath $sourceDir -Recurse -File -Include *.h, *.cpp, *.cs
-    }
-    $sourceFiles += Get-Item -LiteralPath $UprojectPath
-
-    $newestUtc = [datetime]::MinValue
-    $newestPath = ''
-    foreach ($sf in $sourceFiles) {
-        if ($sf.LastWriteTimeUtc -gt $newestUtc) {
-            $newestUtc = $sf.LastWriteTimeUtc
-            $newestPath = $sf.FullName
+    # Only UBT knows the dependency graph. Without a build, screen shared inputs conservatively.
+    if (-not $BuiltByUbt) {
+        $sourceDir = Join-Path $ProjectRoot 'Source'
+        $inputs = @(Get-Item -LiteralPath $UprojectPath)
+        $inputs += Get-ChildItem -LiteralPath $sourceDir -Recurse -File -Include *.h, *.cpp, *.cs, *.inl
+        foreach ($inputFile in $inputs) {
+            $limit = $oldestBinaryUtc
+            if ($inputFile.Extension -eq '.cpp') {
+                $module = $inputFile.FullName.Substring($sourceDir.Length + 1).Split('\')[0]
+                if ($moduleTimes.ContainsKey($module)) { $limit = $moduleTimes[$module] }
+            }
+            if ($inputFile.LastWriteTimeUtc -gt $limit) {
+                $result.Reason = "Source/build mismatch: '$($inputFile.FullName)' is newer than the applicable module output. Coordinate one incremental -Build run."
+                return $result
+            }
         }
-    }
-    $result.NewestSourcePath = $newestPath
-    $result.NewestSourceUtc = $newestUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
-
-    if ($newestUtc -gt $oldestBinaryUtc.AddSeconds(2)) {
-        $result.Reason = "Source/build mismatch: '$newestPath' ($($result.NewestSourceUtc)) is newer than compiled binary ($($oldestBinaryUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))). Run coordinated incremental Build.bat BornToEndureEditor Win64 Development."
-        return $result
     }
 
     $result.IsFresh = $true
     return $result
+}
+
+function Write-RunResult {
+    param($Envelope, $Summary, [object[]]$Leaves = @())
+    if (!$Leaves.Count) { $Leaves = @($Summary) }
+    $details = [ordered]@{
+        buildStatus = $buildStatus
+        freshness = if (!$freshness.IsFresh) { 'blocked' } elseif ($Build) { 'UBT' } else { 'timestampCheck' }
+        counts = $Summary.counts
+    }
+    foreach ($field in 'assertionsOutcome','cleanupOutcome') {
+        $details[$field] = (@($Leaves.$field | Select-Object -Unique) -join ',')
+    }
+    foreach ($field in 'warningsCount','errorsCount') {
+        $details[$field] = if ($Leaves[0].PSObject.Properties[$field]) {
+            ($Leaves | Measure-Object -Property $field -Sum).Sum
+        } else { $null }
+    }
+    foreach ($field in 'missing','extra','duplicate','uncompletedStarts','logReconcileErrors') {
+        $total = 0
+        foreach ($leaf in $Leaves) {
+            if (!$leaf.reportValid) { $total = $null; break }
+            $total += @($leaf.ids.$field).Count
+        }
+        $details[$field] = $total
+    }
+    $details['failureIds'] = @($Leaves | ForEach-Object {
+        if ($_.PSObject.Properties['failures']) { $_.failures | ForEach-Object { $_.testId } }
+    } | Select-Object -Unique -First 5)
+    $Envelope | Add-Member -NotePropertyMembers $details
+    $Envelope | ConvertTo-Json -Depth 5 -Compress
 }
 
 function Invoke-ProcessWithWatchdog {
@@ -932,6 +968,8 @@ function Invoke-ProcessWithWatchdog {
     $psi.WorkingDirectory = $WorkingDirectory
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
+    # UE can spawn SDK probes that inherit stdout. Keep the runner's JSON stream isolated.
+    $psi.RedirectStandardOutput = $true
 
     $proc = $null
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -944,6 +982,7 @@ function Invoke-ProcessWithWatchdog {
 
     try {
         $proc = [System.Diagnostics.Process]::Start($psi)
+        $proc.BeginOutputReadLine()
         while (-not $proc.WaitForExit(500)) {
             if ($null -eq $drainSw -and -not [string]::IsNullOrWhiteSpace($LogPathToMonitor) -and (Test-Path -LiteralPath $LogPathToMonitor -PathType Leaf)) {
                 try {
@@ -982,7 +1021,6 @@ function Invoke-ProcessWithWatchdog {
             }
         }
         if (-not $timedOut -and $proc.HasExited) {
-            $proc.WaitForExit()
             $exitCode = $proc.ExitCode
         }
     }
@@ -1272,7 +1310,6 @@ function Parse-ExecutionAndReport {
     $leafOutcomes = @{}
     $warningsTotal = if ($reportValid) { 0 } else { $null }
     $errorsTotal = if ($reportValid) { 0 } else { $null }
-    $missingRequiredLifecycleCleanups = New-Object System.Collections.Generic.List[string]
     $cleanupFailedLeaves = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
     $cleanupPassedCount = 0
     $cleanupFailedCount = 0
@@ -1427,8 +1464,8 @@ function Parse-ExecutionAndReport {
                 $tokenCleanup -eq 'Failed' -or $tokenAssertions -eq 'Failed') {
                 $bucket = 'failed'
                 $failed++
-                if ($leafAssertion -eq 'Unknown') {
-                    $leafAssertion = if ($state -eq 'Fail' -or $state -eq 'Error') { 'Failed' } else { 'Passed' }
+                if ($leafAssertion -eq 'Unknown' -and $leafCleanup -ne 'Failed' -and $state -in @('Fail','Error')) {
+                    $leafAssertion = 'Failed'
                 }
                 if ($leafCleanup -eq 'Failed') {
                     [void]$cleanupFailedLeaves.Add($tp)
@@ -1495,21 +1532,21 @@ function Parse-ExecutionAndReport {
                 $leafAssertion = 'NotRun'
             }
             elseif ($state -eq 'Success') {
-                if ($requiresLifecycle -and $leafCleanup -eq 'Unknown' -and -not ($TimedOut -or $Aborted -or $crashDetected -or $workerLost)) {
+                if ($requiresLifecycle -and ($leafCleanup -ne 'Passed' -or $leafAssertion -notin @('Passed','PassedWithWarnings')) -and
+                    -not ($TimedOut -or $Aborted -or $crashDetected -or $workerLost)) {
                     $bucket = 'unknown'
                     $unknown++
-                    $cleanupUnknownCount++
-                    [void]$missingRequiredLifecycleCleanups.Add($tp)
+                    if ($leafCleanup -eq 'Passed') { $cleanupPassedCount++ } else { $cleanupUnknownCount++ }
                     [void]$failures.Add([pscustomobject]@{
                         testId           = $tp
-                        state            = 'CleanupUnknown'
+                        state            = if ($leafCleanup -eq 'Passed') { 'AssertionsUnknown' } else { 'CleanupUnknown' }
                         outcomeBucket    = 'unknown'
-                        assertionOutcome = 'Passed'
-                        cleanupOutcome   = 'Unknown'
+                        assertionOutcome = $leafAssertion
+                        cleanupOutcome   = $leafCleanup
                         attempt          = $RunId
-                        expected         = 'Cleanup=Passed'
-                        actual           = 'Cleanup=Unknown'
-                        firstError       = 'Required lifecycle cleanup verification missing for functional test'
+                        expected         = 'Successful assertions and Cleanup=Passed'
+                        actual           = "Assertions=$leafAssertion Cleanup=$leafCleanup"
+                        firstError       = 'Required functional terminal evidence missing or incomplete'
                         eventLocation    = $firstWarnLoc
                         logLocation      = $logLoc
                     })
@@ -1731,7 +1768,14 @@ function Parse-ExecutionAndReport {
     }
     elseif ($cleanupFailedCount -gt 0) {
         $status = 'failed'
-        $assertionsOutcome = if ($failed -gt 0) { 'Failed' } else { 'Passed' }
+        # A native failure can be caused solely by teardown.
+        $assertions = @($leafOutcomes.Values | ForEach-Object { $_.assertionOutcome })
+        $assertionsOutcome = if ($assertions -contains 'Failed') { 'Failed' }
+        elseif (!$assertions.Count -or $missingIds.Count -or $extraIds.Count -or $duplicateIds.Count -or
+                $uncompletedStarts.Count -or $logReconciliationMismatches.Count -or $unknown -or
+                ($assertions | Where-Object { $_ -notin @('Passed','PassedWithWarnings') })) { 'Incomplete' }
+        elseif ($assertions -contains 'PassedWithWarnings') { 'PassedWithWarnings' }
+        else { 'Passed' }
         $reason = 'Cleanup failure recorded in terminal diagnostics'
     }
     elseif ($failed -gt 0) {
@@ -1894,28 +1938,42 @@ if ([string]::IsNullOrWhiteSpace($BaselinesRoot)) {
 $manifest = [System.IO.File]::ReadAllText($ManifestPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
 $uproject = [System.IO.File]::ReadAllText($ProjectPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
 $iniGroups = Parse-AutomationControllerGroups -IniPath $EngineIniPath
-$gitInfo = Get-GitInfo -RepoRoot $defaultRepoRoot
 $testLookup = Build-ManifestTestLookup -ManifestObj $manifest
 $retryResolution = Resolve-RetryFirstFailure -RetryOfId $RetryOf -RunsRootPath $RunsRoot
 
-# Resolve engine and build freshness (required for Run, informational for Import/Finalize/Discover)
-$engineRoot = $null
-$freshness = $null
-try {
-    $engineRoot = Resolve-Ue58EngineRoot -EngineAssociation ([string]$uproject.EngineAssociation)
-    $freshness = Test-BuildFreshness -ProjectRoot $projectRoot -UprojectPath $ProjectPath -EngineRoot $engineRoot
-}
-catch {
-    $freshness = [pscustomobject]@{
-        IsFresh      = $false
-        Reason       = $_.Exception.Message
-        BuildVersion = $null
-        ReceiptPath  = $null
-        ModuleSha256 = @{}
+# Run mode takes this snapshot once after validating selection and reserving its run directory.
+$resolveInputs = {
+    $engineRoot = $null
+    $buildStatus = 'notRun'
+    try {
+        $engineRoot = Resolve-Ue58EngineRoot -EngineAssociation ([string]$uproject.EngineAssociation)
+        if ($Build) {
+            $buildStatus = 'failed'
+            $batch = Join-Path $engineRoot 'Engine\Build\BatchFiles\Build.bat'
+            $tail = & $batch BornToEndureEditor Win64 Development "-Project=$ProjectPath" -WaitMutex -NoHotReloadFromIDE 2>&1 | Select-Object -Last 6
+            if ($LASTEXITCODE -ne 0) { throw "UBT failed ($LASTEXITCODE): $($tail -join ' ')" }
+            $buildStatus = 'succeeded'
+        }
+        $freshness = Test-BuildFreshness -ProjectRoot $projectRoot -UprojectPath $ProjectPath -EngineRoot $engineRoot -BuiltByUbt:$Build
     }
+    catch {
+        $freshness = [pscustomobject]@{
+            IsFresh = $false
+            Reason = $_.Exception.Message
+            BuildVersion = $null
+            ReceiptPath = $null
+            ModuleSha256 = @{}
+        }
+    }
+    $gitInfo = Get-GitInfo -RepoRoot $defaultRepoRoot
+    $projectFingerprints = Get-ProjectFingerprints -ProjectRoot $projectRoot -ProjectPath $ProjectPath `
+        -EngineIniPath $EngineIniPath -ManifestPath $ManifestPath -ManifestObj $manifest -FreshnessObj $freshness
+    $snapshotHashes.Clear()
 }
-$projectFingerprints = Get-ProjectFingerprints -ProjectRoot $projectRoot -ProjectPath $ProjectPath `
-    -EngineIniPath $EngineIniPath -ManifestPath $ManifestPath -ManifestObj $manifest -FreshnessObj $freshness
+if ($Mode -ne 'Run') {
+    if ($Build) { throw '-Build requires -Mode Run' }
+    . $resolveInputs
+}
 
 # Build excluded authoring set
 $excludedSet = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
@@ -1987,6 +2045,8 @@ function Finalize-RunDirectory {
     # Handle multi-child parent directory finalization
     if ($null -ne $existingMeta -and ($existingMeta.PSObject.Properties.Name -contains 'childRunIds') -and @($existingMeta.childRunIds).Count -gt 0) {
         $parentRoot = Split-Path -Parent $resolvedDir
+        $requestedIds = @($existingMeta.manifest.expectedIds)
+        $registeredIds = @()
         $childSummaries = @()
         $totExpected = 0; $totSelected = 0; $totExecuted = 0; $totPassed = 0; $totWarnPassed = 0
         $totFailed = 0; $totBlocked = 0; $totSkipped = 0; $totNotRun = 0; $totTimedOut = 0; $totAborted = 0
@@ -2001,7 +2061,7 @@ function Finalize-RunDirectory {
             if (Test-Path -LiteralPath $cSumPath -PathType Leaf) {
                 $cs = ([System.IO.File]::ReadAllText($cSumPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
                 $cm = if (Test-Path -LiteralPath $cMetaPath -PathType Leaf) { ([System.IO.File]::ReadAllText($cMetaPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json } else { $null }
-                if ($null -ne $cs.counts.expected) { $totExpected += [int]$cs.counts.expected }
+                if ($null -ne $cm) { $registeredIds += @($cm.manifest.expectedIds) }
                 if ($null -ne $cs.counts.selected) { $totSelected += [int]$cs.counts.selected }
                 if ($null -ne $cs.counts.executed) { $totExecuted += [int]$cs.counts.executed } else { $unknownExecuted = $true }
                 if ($null -ne $cs.counts.passed) { $totPassed += [int]$cs.counts.passed } else { $unknownPassed = $true }
@@ -2032,6 +2092,11 @@ function Finalize-RunDirectory {
                 $anyIncomplete = $true
             }
         }
+        # Repeated IDs in different children each represent requested work.
+        $totExpected = $requestedIds.Count
+        $scopeMismatch = !$totExpected -or $totExpected -ne $registeredIds.Count -or
+            [bool](Compare-Object -ReferenceObject $requestedIds -DifferenceObject $registeredIds)
+        if ($scopeMismatch) { $anyIncomplete = $true }
         $pStatus = if ($totAborted -gt 0) { 'aborted' }
         elseif ($totTimedOut -gt 0) { 'timedOut' }
         elseif ($anyIncomplete) { 'incomplete' }
@@ -2040,6 +2105,7 @@ function Finalize-RunDirectory {
         elseif ($anyWarn -or $totWarnPassed -gt 0) { 'passedWithWarnings' }
         else { 'passed' }
         $pReason = ($childSummaries | ForEach-Object { "$($_.runId)=$($_.status)" }) -join '; '
+        if ($scopeMismatch) { $pReason = "Parent scope mismatch (expected=$totExpected, registered=$($registeredIds.Count)). $pReason" }
         if ([string]::IsNullOrWhiteSpace($pReason)) { $pReason = 'Orphaned parent run with no finalized children' }
 
         $existingMeta.lifecycleState = if ($pStatus -in @('passed', 'passedWithWarnings', 'failed', 'blocked')) { 'Completed' } elseif ($isOrphaned) { 'OrphanedIncomplete' } else { 'Incomplete' }
@@ -2764,6 +2830,7 @@ $runnerProcInfo = [pscustomobject]@{
     startedUtc  = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
 }
 
+if ($Mode -eq 'Run') { . $resolveInputs }
 if ($Mode -eq 'Run' -and -not $freshness.IsFresh) {
     $blockedReason = $freshness.Reason
     $blockedMissingReasons = [pscustomobject]@{
@@ -2868,7 +2935,7 @@ if ($Mode -eq 'Run' -and -not $freshness.IsFresh) {
         missingArtifactReasons = $blockedMissingReasons
         reason                 = $freshness.Reason
     }
-    Write-Output ($envelope | ConvertTo-Json -Compress)
+    Write-RunResult $envelope $blockedSummary
     exit 2
 }
 
@@ -3024,6 +3091,9 @@ if ($discRun.TimedOut) {
 elseif ($discRun.Aborted) {
     [void]$preflightErrors.Add('Discovery aborted')
 }
+elseif ($discRun.ExitCode -ne 0) {
+    [void]$preflightErrors.Add("Discovery process did not exit successfully (exit=$($discRun.ExitCode))")
+}
 elseif (-not $discParsed.Valid) {
     [void]$preflightErrors.Add($discParsed.Reason)
 }
@@ -3165,7 +3235,7 @@ if ($preflightErrors.Count -gt 0 -or $PreflightOnly) {
         missingArtifactReasons = $pfMissingReasons
         reason                 = $pfReason
     }
-    Write-Output ($envelope | ConvertTo-Json -Compress)
+    Write-RunResult $envelope $pfSummary
     exit 2
 }
 
@@ -3360,7 +3430,7 @@ if (@($resolvedChildren).Count -eq 1) {
         missingArtifactReasons = $singleRes.Summary.pathReasons
         reason                 = $singleRes.Summary.reason
     }
-    Write-Output ($envelope | ConvertTo-Json -Compress)
+    Write-RunResult $envelope $singleRes.Summary
     if ($st -in @('passed', 'passedWithWarnings')) { exit 0 } else { exit 1 }
 }
 else {
@@ -3525,6 +3595,9 @@ else {
                 discovered         = $discParsed.Tests.Count
                 selected           = $totSelected
                 executed           = if ($unknownExecuted) { $null } else { $totExecuted }
+                completed          = if ($childSummaries.Where({ $null -eq $_.counts.completed }).Count -eq 0) {
+                    ($childSummaries.counts | Measure-Object -Property completed -Sum).Sum
+                } else { $null }
                 passed             = if ($unknownOutcomes) { $null } else { $totPassed }
                 passedWithWarnings = if ($unknownOutcomes) { $null } else { $totWarnPassed }
                 failed             = if ($unknownOutcomes) { $null } else { $totFailed }
@@ -3559,7 +3632,7 @@ else {
             missingArtifactReasons = $parentPathReasons
             reason                 = $parentReason
         }
-        Write-Output ($envelope | ConvertTo-Json -Compress)
+        Write-RunResult $envelope $parentSummary $childResults.Summary
         if ($parentStatus -in @('passed', 'passedWithWarnings')) { exit 0 } else { exit 1 }
     }
     finally {

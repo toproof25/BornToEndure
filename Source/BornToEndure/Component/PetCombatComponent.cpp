@@ -38,7 +38,7 @@
 #include "TimerManager.h"
 #include "AIController.h"
 #include "Character/Pet/PetCompanionCharacter.h"
-#include "Character/Enemy/BaseEnemyCharacter.h"
+#include "Combat/CombatReceiver.h"
 #include "VisualLogger/VisualLogger.h"
 
 UPetCombatComponent::UPetCombatComponent()
@@ -339,12 +339,17 @@ void UPetCombatComponent::RefreshActiveSkillLoad()
 				}
 				return;
 			}
+			UE_LOG(LogTemp, Warning, TEXT("[UPetCombatComponent] 액티브 스킬 준비 실패 경로=%s 이유=%s"),
+				*Candidate.ToString(), *Error);
+			// 실패 후보만 폐기하고 이미 준비된 스킬과 리소스 유지
+			if (IsValid(Combat->EffectiveActiveSkill) && Combat->EffectiveActiveSkillLease)
+			{
+				return;
+			}
 			Combat->EffectiveActiveSkill = nullptr;
 			Combat->EffectiveActiveSkillLease.Reset();
 			Combat->EffectiveActiveSkillSource = NAME_None;
 			Combat->bActiveSkillLoadFailed = true;
-			UE_LOG(LogTemp, Warning, TEXT("[UPetCombatComponent] 액티브 스킬 준비 실패 경로=%s 이유=%s"),
-				*Candidate.ToString(), *Error);
 			if (bUseOverride && !Combat->DefaultActiveSkill.IsNull())
 			{
 				// 같은 실패 후보를 재요청하지 않고 기본 스킬만 준비
@@ -402,9 +407,8 @@ bool UPetCombatComponent::IsActiveSkillTargetEligible(
 	{
 		return false;
 	}
-	const ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(Target.Actor.Get());
-	const bool bValidEnemy = Target.IsCurrent() && IsValid(Enemy) && !Enemy->IsActorBeingDestroyed()
-		&& Enemy->IsCombatReady() && Enemy->CanBeDamaged() && Enemy->GetWorld() == GetWorld();
+	const AActor* Enemy = Target.Actor.Get();
+	const bool bValidEnemy = EvaluateCombatTargetEligibility(Target, GetWorld()) == EPetTargetEligibility::Eligible;
 	const FInstancedStruct& Effect = Skill.Effects[0];
 	if (Skill.Target == EPetActiveSkillTarget::Enemy)
 	{
@@ -528,8 +532,10 @@ bool UPetCombatComponent::TryUseActiveSkillWithGeneration(const FCombatTargetRef
 	Attack.ActiveSkillAssetLease = CastState.AssetLease;
 	Attack.bGuaranteeEligibleHitEffects = HasGuaranteedHitEffects();
 	Attack.DamageContext.SourceActor = GetOwner();
+	Attack.DamageContext.CapturePlayerCredit(Pet);
 	Attack.DamageContext.SourceController = Pet->GetController();
 	Attack.DamageContext.SourcePetInstanceId = Pet->GetPetInstanceId();
+	Attack.DamageContext.SourceSide = ECombatSide::PlayerSide;
 	Attack.DamageContext.SourcePetRowName = Pet->GetPetRowName();
 	Attack.DamageContext.Target = Target;
 	Attack.DamageContext.Origin = ECombatAttackOrigin::Direct;
@@ -718,7 +724,7 @@ TOptional<FPetActiveSkillCastResult> UPetCombatComponent::CompleteActiveSkillCas
 		}
 	}
 
-	if (bEffectSucceeded && bSpawnGenericVfx && Effect && !World->bIsTearingDown && IsValid(Pet) && !Pet->IsActorBeingDestroyed())
+	if (bEffectSucceeded && bSpawnGenericVfx && Effect && UEffectSubsystem::AreCombatCuesEnabled(World) && !World->bIsTearingDown && IsValid(Pet) && !Pet->IsActorBeingDestroyed())
 	{
 		if (UNiagaraSystem* Niagara = Effect->Niagara.Get())
 		{
@@ -998,28 +1004,28 @@ EPetTargetEligibility UPetCombatComponent::EvaluateCombatTargetEligibility(const
 	}
 
 	// 일반 피해 가능 액터(예: 추후 장치)는 적 공격 대상에서 배제
-	const ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(RawActor);
-	if (!Enemy)
+	const ICombatReceiver* Receiver = Cast<ICombatReceiver>(RawActor);
+	if (!Receiver || Receiver->GetCombatSide() != ECombatSide::Enemy)
 	{
 		return EPetTargetEligibility::UnsupportedTarget;
 	}
 
-	if (!World || World->bIsTearingDown || Enemy->GetWorld() != World)
+	if (!World || World->bIsTearingDown || RawActor->GetWorld() != World)
 	{
 		return EPetTargetEligibility::WrongWorld;
 	}
 
-	if (Enemy->GetActivationGeneration() != TargetRef.ActivationGeneration)
+	if (Receiver->GetCombatGeneration() != TargetRef.ActivationGeneration)
 	{
 		return EPetTargetEligibility::StaleGeneration;
 	}
 
-	if (!Enemy->IsCombatReady())
+	if (!Receiver->IsCombatLifeReady())
 	{
 		return EPetTargetEligibility::NotCombatReady;
 	}
 
-	if (!Enemy->CanBeDamaged())
+	if (!RawActor->CanBeDamaged())
 	{
 		return EPetTargetEligibility::CannotBeDamaged;
 	}
@@ -1192,9 +1198,11 @@ FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
 
 	FCombatDamageContext& DamageContext = AttackSpec.DamageContext;
 	DamageContext.SourceActor = GetOwner();
+	DamageContext.CapturePlayerCredit(Pet);
 	DamageContext.SourceController = Pet->GetController();
 	DamageContext.SourcePetRowName = Pet->GetPetRowName();
 	DamageContext.SourcePetInstanceId = Pet->GetPetInstanceId();
+	DamageContext.SourceSide = ECombatSide::PlayerSide;
 	DamageContext.Element = DefaultWeaponClassTest->GetAttackElement();
 
 	// 준비된 장착 효과를 이번 공격에 고정
@@ -1249,6 +1257,10 @@ FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
 	{
 		Bonus = StatProvider->GetFinalStat(EPetStatType::WaterDamageBonus);
 	}
+	else if (Element == TEXT("Combat.Element.Wind"))
+	{
+		Bonus = Info.WindDamageBonus;
+	}
 	Info.bIsCritical = FMath::FRand() < FMath::Clamp(StatProvider->GetFinalStat(EPetStatType::CriticalRate), 0.f, 1.f);
 	Info.CriticalMultiplier = Info.bIsCritical ? StatProvider->GetFinalStat(EPetStatType::CriticalDamage) : 1.f;
 	const double Damage = static_cast<double>(StatProvider->GetFinalStat(EPetStatType::AttackPower)) * Info.CriticalMultiplier * (1.0 + Bonus);
@@ -1302,7 +1314,7 @@ void UPetCombatComponent::SpawnWeapons(
         if (Projectile == nullptr) return;
 
         // 발사체에 대한 소유자와 주체자 초기화
-        Projectile->Owner = GetOwner();
+        Projectile->SetOwner(GetOwner());
         Projectile->SetInstigator(Cast<APawn>(GetOwner()));
         Projectile->SetActorLocationAndRotation(Origin, Dir.Rotation(), false, nullptr, ETeleportType::TeleportPhysics);
 		Projectile->SetActorScale3D(FVector(AttackInfo.WeaponSize));

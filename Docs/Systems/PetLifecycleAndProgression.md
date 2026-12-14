@@ -81,10 +81,10 @@ flowchart TD
 
 ### 3.3 Pet Damage Reception and Downed Life State
 
-- **`APetCompanionCharacter::TakeDamage`:** Requires `HasAuthority() && IsPetReady() && IsPetAlive() && CanBeDamaged() && !bDamageInProgress && Finite(> 0)`. Rejects stale `FCombatTargetRef` and friendly fire (`APlayerCharacter` / `APetCompanionCharacter` across `Context`, `EventInstigator`, `DamageCauser`, `DamageCauser->GetOwner()`).
+- **`APetCompanionCharacter::TakeDamage`:** Uses shared admission plus the Pet's readiness, health-write and friendly-fire checks. `UPetStatComponent::CanWriteHealth` rejects damage before proc evaluation while stat callbacks are active. Full resistance is an accepted zero-loss result.
 - **Mitigation formula:** `DamageAmount * (1.0 - Clamp(ElementResistance, 0, 1)) * (100.0 / (100.0 + Defense))`.
 - **`EnterDowned()` (idempotent on `LifeState == Downed`):**
-  1. Sets `LifeState = EPetLifeState::Downed` and feeds `EPetCommandSignal::Downed` into `ReducePetCommand`.
+  1. Commits `EPetLifeState::Downed`, invalidates the old combat generation and feeds `EPetCommandSignal::Downed` into `ReducePetCommand`. For a damaging hit this follows HP 0 and precedes all outward notification.
   2. Clears status effects (`StatusEffectComp->ClearAllEffects()`), cancels active skill and attack target (`PetCombatComp`), stops AI (`AI->StopForDowned()`), and disables movement (`MOVE_None`).
   3. **Preserves** `UPetManagerComponent` ownership, slot assignment, equipped weapon, stat items, and synergies (no automatic revival).
   4. Broadcasts `OnPetCommandResults` (if non-empty) and `OnPetLifeStateChanged(this, Downed)` (if `!bEndingPlay`).
@@ -149,7 +149,7 @@ Canonical 9-field contracts for all 12 delegates and 2 async `TFunction` callbac
 - **Declaration and owner:** `Source/BornToEndure/Character/Pet/PetCompanionCharacter.h` (`DECLARE_MULTICAST_DELEGATE_ThreeParams`), owned by `APetCompanionCharacter`.
 - **Exact signature:** `void(APetCompanionCharacter*, float, float)` *(pet, current HP, max HP)*.
 - **Purpose:** Reports Pet HP/MaxHealth updates after damage, healing, or MaxHealth stat changes.
-- **Emission/invocation:** `PetCompanionCharacter.cpp`: `Heal` (under `bDamageInProgress`), `HandlePetStatChanged` (on `MaxHealth` change while `bPetReady`), and `TakeDamage` (if `!IsActorBeingDestroyed()`).
+- **Emission/invocation:** `PetCompanionCharacter.cpp`: `Heal` (under its HP notification guard), `HandlePetStatChanged` (on `MaxHealth` change while `bPetReady`), and `CommitCombatHit` after positive committed damage when the notification generation remains usable.
 - **Binding and receiver:** None confirmed in current C++ source.
 - **Unbinding and lifetime:** N/A (no current subscribers).
 - **Downstream effect:** None currently bound.
@@ -160,7 +160,7 @@ Canonical 9-field contracts for all 12 delegates and 2 async `TFunction` callbac
 - **Declaration and owner:** `Source/BornToEndure/Character/Pet/PetCompanionCharacter.h` (`DECLARE_MULTICAST_DELEGATE_TwoParams`), owned by `APetCompanionCharacter`.
 - **Exact signature:** `void(APetCompanionCharacter*, EPetLifeState)`
 - **Purpose:** Announces transitions between `EPetLifeState::Alive` and `EPetLifeState::Downed`.
-- **Emission/invocation:** `APetCompanionCharacter::EnterDowned` (`PetCompanionCharacter.cpp`), guarded by `!bEndingPlay`, after AI/movement/combat stop.
+- **Emission/invocation:** `APetCompanionCharacter::NotifyDowned` (`PetCompanionCharacter.cpp`), after committed Downed state and AI/movement/combat stop while the Actor remains usable.
 - **Binding and receiver:** Tests (`PetHealthTests.cpp` via `AddLambda`) and runtime HUD (`UPlayerHUDWidget` via `BoundPets` in `UI/PlayerHUDWidget.cpp`, explicitly unbound on `InitializeWidget` and `NativeDestruct`).
 - **Unbinding and lifetime:** `PetHealthTests.cpp` calls `Pet->OnPetLifeStateChanged.Clear()`. `UPlayerHUDWidget` removes its `LifeStateHandle` in `UnbindCommandDelegates()`.
 - **Downstream effect:** Observed by health lifecycle tests and refreshes HUD combat slot `Downed` / Guard marker state.
@@ -171,7 +171,7 @@ Canonical 9-field contracts for all 12 delegates and 2 async `TFunction` callbac
 - **Declaration and owner:** `Source/BornToEndure/Character/Pet/PetCompanionCharacter.h` (`DECLARE_MULTICAST_DELEGATE_OneParam`), owned by `APetCompanionCharacter`.
 - **Exact signature:** `void(const TArray<FPetCommandResult>&)`
 - **Purpose:** Publishes tactical command reducer outcomes, including terminal Recall success or path failure, to observers.
-- **Emission/invocation:** `PetCompanionCharacter.cpp`: `ReceivePetCommand`, `FinishRecall`, `EnterDowned`, and `EndPlay` (final `Removed` results). `FinishRecall` commits the reducer state before broadcasting and drops mismatched order, life, and action generations.
+- **Emission/invocation:** `PetCompanionCharacter.cpp`: `ReceivePetCommand`, `FinishRecall`, `NotifyDowned`, and `EndPlay` (final `Removed` results). `FinishRecall` commits the reducer state before broadcasting and drops mismatched order, life, and action generations.
 - **Binding and receiver:** Tests (`PetCommandDispatchTests.cpp` [4 sites] and `PetAIWorldScenario.cpp`), plus runtime `UPlayerHUDWidget` (slot/Guard/result HUD refresh) and `#if !UE_BUILD_SHIPPING UPetDebugComponent` (per-Pet terminal result telemetry).
 - **Unbinding and lifetime:** `APetCompanionCharacter::EndPlay` calls `OnPetCommandResults.Clear()` after final broadcast; `UPlayerHUDWidget` unbinds in `UnbindCommandDelegates()` (`InitializeWidget`/`NativeDestruct`); `UPetDebugComponent` unbinds in `SyncPets` and `EndPlay`; test subscriptions call `Remove(Handle)`.
 - **Downstream effect:** Drives read-only command HUD updates, ImGui terminal reason telemetry, and dispatch/reentrancy tests; see [Pet AI and Commands](./PetAIAndCommands.md).

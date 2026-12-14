@@ -18,6 +18,7 @@
 
 class APetCompanionCharacter;
 class UObject;
+class UStaticMesh;
 
 typedef TMap<FName, float> FPetDamageMap;
 
@@ -26,6 +27,12 @@ struct BORNTOENDURE_API FEnemyRewardPayload
 {
 	GENERATED_BODY()
 
+	/** 준비 수명의 지급 키입니다. 레거시 수신자는 빈 키를 사용합니다. */
+	FGuid RunId;
+	uint64 SpawnSequence = 0;
+	FVector DeathLocation = FVector::ZeroVector;
+	int32 BonusGold = 0;
+	TWeakObjectPtr<UStaticMesh> BonusGoldMesh;
 	float ExpReward = 0.f;
 	int32 GoldReward = 0;
 
@@ -38,6 +45,11 @@ struct BORNTOENDURE_API FEnemyRewardPayload
 
 	void Reset()
 	{
+		RunId.Invalidate();
+		SpawnSequence = 0;
+		DeathLocation = FVector::ZeroVector;
+		BonusGold = 0;
+		BonusGoldMesh.Reset();
 		ExpReward = 0.f;
 		GoldReward = 0;
 		KillerPetId = NAME_None;

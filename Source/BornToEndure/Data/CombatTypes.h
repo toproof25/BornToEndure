@@ -39,6 +39,7 @@ struct BORNTOENDURE_API FCombatAttackSpec
 	/** 공격 확정 시점의 적중 확률 보정과 스킬 에셋 참조입니다. */
 	bool bGuaranteeEligibleHitEffects = false;
 	TSharedPtr<const FPetActiveSkillAssetLease> ActiveSkillAssetLease;
+	TSharedPtr<struct FCombatAttackContinuation> Continuation;
 };
 
  /**

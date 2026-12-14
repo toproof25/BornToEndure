@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "inventoryRevision": "Q02-P08-2026-12-07",
+  "inventoryRevision": "P02-CombatExtension-2026-12-13",
   "status": "frozen",
   "sourceSnapshot": {
     "branch": "feat/pet-ai-system",
@@ -375,16 +375,18 @@
       "owner": "Pet",
       "module": "BornToEndure",
       "migrationRole": "retain",
-      "contractRevision": 1,
+      "contractRevision": 2,
       "assertionRef": "Source/BornToEndure/Tests/PetLifecycleTests.cpp#FPetLifecycleTest::RunTest",
       "requiredAssets": [
+        "/Game/AI/Pet/ST_PetCommand",
         "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/Data/DataTableRow/DT_Pet",
         "/Game/Data/DataTableRow/DT_WeaponItem",
         "/Game/Data/Pets/DA_Pet_AI_Pilot",
         "/Game/Data/Pets/DA_Pet_Test_01",
         "/Game/Data/Pets/DA_Pet_Test_02"
       ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "fixtureEvidence": "Pet_01 uses the saved DT_Pet row and must spawn with a single running StateTree Brain; legacy lifecycle checks use the explicit Test_01 and Test_02 fixtures.",
       "sourceFlags": [
         "EditorContext",
         "EngineFilter"
@@ -891,6 +893,191 @@
       }
     },
     {
+      "nativeId": "BornToEndure.Enemy.Settlement",
+      "scenarioId": null,
+      "owner": "Enemies and status effects",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/EnemySettlementTests.cpp#FBTEEnemySettlementTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Test-owned world, progression and pooled bonus claims",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.Enemy.Density",
+      "scenarioId": null,
+      "owner": "Enemies and status effects",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/Tests/EnemyDensityTests.cpp#FBTEEnemyDensityTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/Enemies/L_EnemyCombat",
+        "/Game/Bluepinrts/BP_BulletProjectile"
+      ],
+      "fixtureEvidence": "Native PIE observes simultaneous active counts, churn and return to idle",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE with gameplay GameMode and navigation",
+      "rhi": "NormalRHI",
+      "manualObligations": ["Rendered D7 measurement with sound and Insights"],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.Enemy.Content",
+      "scenarioId": null,
+      "owner": "Enemies and status effects",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/EnemyDataTests.cpp#FBTEEnemyContentTest::RunTest",
+      "requiredAssets": [
+        "/Game/Data/DataTableRow/DT_EnemyData",
+        "/Game/Data/DataTableRow/DT_EnemySpawnWave",
+        "/Game/Data/Enemies/DA_Enemy_Slime",
+        "/Game/Data/Enemies/DA_Enemy_Cactus",
+        "/Game/Core/BP_BornToEndureGameModeBase"
+      ],
+      "fixtureEvidence": "Cold-load saved packages, reuse the runtime wave resolver and typed Game bundle",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "worldless saved-content inspection",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.Enemy.Lifecycle",
+      "scenarioId": null,
+      "owner": "Enemies and status effects",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/EnemyLifecycleTests.cpp#FBTEEnemyLifecycleTest::RunTest",
+      "requiredAssets": [
+        "/Game/Data/Enemies/DA_TestEnemy"
+      ],
+      "fixtureEvidence": "Test-owned world and historical EnemyData presentation",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.Enemy.WavePolicy",
+      "scenarioId": null,
+      "owner": "Enemies and status effects",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/EnemyWavePolicyTests.cpp#FBTEEnemyWavePolicyTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Transient DataTable and fixed RNG seeds",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.Combat.Receiver",
+      "scenarioId": null,
+      "owner": "Combat and weapons",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/CombatContractTests.cpp#FBTECombatReceiverTest::RunTest",
+      "requiredAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem",
+        "/Game/Data/Pets/DA_Pet_Test_02"
+      ],
+      "fixtureEvidence": "Test-owned isolated world with structured attempt and cleanup events",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.Combat.Periodic",
+      "scenarioId": null,
+      "owner": "Combat and weapons",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/CombatContractTests.cpp#FBTECombatPeriodicTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Test-owned isolated world with structured attempt and cleanup events",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.Combat.DerivedLimits",
+      "scenarioId": null,
+      "owner": "Combat and weapons",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/Tests/CombatExtensionTests.cpp#FBTECombatDerivedLimitsTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Isolated world, shared delayed-root state, depth and tick limits, optional cue and slot cleanup",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.Combat.Extension",
+      "scenarioId": null,
+      "owner": "Combat and weapons",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/Tests/CombatExtensionTests.cpp#FBTECombatExtensionTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Isolated world, native receiver and effect without production registration, projectile and periodic chain",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
       "nativeId": "BornToEndure.Pet.P07.WeaponEffectDispatch",
       "scenarioId": null,
       "owner": "Combat and weapons",
@@ -1047,134 +1234,6 @@
       "expectedOutcome": "Pass"
     },
     {
-      "nativeId": "BornToEndure.PetAI.P04.PIE.Boundary",
-      "scenarioId": "T04a_BoundaryHysteresis",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP04PIEBoundaryTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI passedWithWarnings (5 startup warnings); NormalRHI hit 10.00s cold-preload timeout when executed first (historical, pre-change; actor TimeLimit raised to 15.0 by user on 2026-12-08; cold standalone NormalRHI passed in 20261207T174111916Z-ExplicitTests-21226afc, 11.329s)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T04_Boundary",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P04.PIE.Return",
-      "scenarioId": "T04_FollowGuardRecall",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP04PIEReturnTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T04_Return",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P04.PIE.Roam",
-      "scenarioId": "T04f_RoamProvider",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP04PIERoamTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T04_Roam",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P04.PIE.Terrain",
-      "scenarioId": "T04cd_DisconnectedAndOffset",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP04PIETerrainTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [
-        "PetAI_P04Fixture_IslandA",
-        "PetAI_P04Fixture_IslandB",
-        "PetAI_P04Fixture_NarrowLedge"
-      ],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T04_Terrain",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
       "nativeId": "BornToEndure.PetAI.P04.SetupAssets",
       "scenarioId": null,
       "owner": "Pet",
@@ -1292,99 +1351,6 @@
       "rhi": "NullRHI verified in Q02/Q04 (BTEAutomationLogic)",
       "manualObligations": [],
       "expectedOutcome": "Pass"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P05.PIE.FreeRoam",
-      "scenarioId": "T05e_FreeRoamCombat",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP05PIEFreeRoamTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T05e_FreeRoam",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P05.PIE.GuardCombat",
-      "scenarioId": "T05b_GuardCombatAndStop",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP05PIEGuardCombatTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T05b_GuardCombat",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P05.PIE.TargetRetention",
-      "scenarioId": "T05a_TargetRetention",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP05PIETargetRetentionTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T05a_TargetRetention",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
     },
     {
       "nativeId": "BornToEndure.PetAI.P05.SetupAssets",
@@ -1516,102 +1482,6 @@
       "rhi": "NullRHI verified in Q02/Q04 (BTEAutomationLogic)",
       "manualObligations": [],
       "expectedOutcome": "Pass"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P06.PIE.T06b_CastProtection",
-      "scenarioId": "T06b_CastProtection",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP06PIECastProtectionTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand",
-        "/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T06b_CastProtection",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P06.PIE.T06e_StopSkillTactics",
-      "scenarioId": "T06e_StopSkillTactics",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP06PIEStopSkillTacticsTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand",
-        "/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T06e_StopSkillTactics",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P06.PIE.T06g_SkillApproachInvalidation",
-      "scenarioId": "T06g_SkillApproachInvalidation",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP06PIESkillApproachInvalidationTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand",
-        "/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T06g_SkillApproachInvalidation",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
     },
     {
       "nativeId": "BornToEndure.PetAI.P06.SetupAssets",
@@ -1755,225 +1625,6 @@
       "expectedOutcome": "Pass"
     },
     {
-      "nativeId": "BornToEndure.PetAI.P07.PIE.T07a_DirectAttackTactics",
-      "scenarioId": "T07a_DirectAttackTactics",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIEDirectAttackTacticsTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07a_DirectAttackTactics",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P07.PIE.T07b_GuardDirectAttackBatch",
-      "scenarioId": "T07b_GuardDirectAttackBatch",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIEGuardDirectAttackBatchTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07b_GuardDirectAttackBatch",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P07.PIE.T07d_RecallReplacementAndSkill",
-      "scenarioId": "T07d_RecallReplacementAndSkill",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIERecallReplacementAndSkillTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand",
-        "/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07d_RecallReplacementAndSkill",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P07.PIE.T07e_AttackDuringAutoReturn",
-      "scenarioId": "T07e_AttackDuringAutoReturn",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIEAttackDuringAutoReturnTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07e_AttackDuringAutoReturn",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P07.PIE.T07g_DirectInteractionPriority",
-      "scenarioId": "T07g_DirectInteractionPriority",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIEDirectInteractionPriorityTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07g_DirectInteractionPriority",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P07.PIE.T07h_InteractionCancellation",
-      "scenarioId": "T07h_InteractionCancellation",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIEInteractionCancellationTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07h_InteractionCancellation",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P07.PIE.T07i_SkillGuardInteractCrossover",
-      "scenarioId": "T07i_SkillGuardInteractCrossover",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIESkillGuardInteractCrossoverTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand",
-        "/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07i_SkillGuardInteractCrossover",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
       "nativeId": "BornToEndure.PetAI.P07.SetupAssets",
       "scenarioId": null,
       "owner": "Pet",
@@ -2090,192 +1741,6 @@
       "expectedOutcome": "Pass"
     },
     {
-      "nativeId": "BornToEndure.PetAI.P08.PIE.T08a_SelectionAndSkillKeys",
-      "scenarioId": "T08a_SelectionAndSkillKeys",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIESelectionAndSkillKeysTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08a_SelectionAndSkillKeys",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P08.PIE.T08b_GuardMarkerLifecycle",
-      "scenarioId": "T08b_GuardMarkerLifecycle",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIEGuardMarkerLifecycleTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08b_GuardMarkerLifecycle",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P08.PIE.T08c_InputIsolationAndHUD",
-      "scenarioId": "T08c_InputIsolationAndHUD",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIEInputIsolationAndHUDTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08c_InputIsolationAndHUD",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P08.PIE.T08d_FixtureReuseAndCleanupLatch",
-      "scenarioId": "T08d_FixtureReuseAndCleanupLatch",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIEFixtureReuseAndCleanupLatchTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08d_FixtureReuseAndCleanupLatch",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P08.PIE.T08f_BatchAbortCleanup",
-      "scenarioId": "T08f_BatchAbortCleanup",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIEBatchAbortCleanupTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08f_BatchAbortCleanup",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
-      "nativeId": "BornToEndure.PetAI.P08.PIE.T08g_FocusAttackIndependence",
-      "scenarioId": "T08g_FocusAttackIndependence",
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "legacyScenarioAlias",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIEFocusAttackIndependenceTest::RunTest",
-      "requiredAssets": [
-        "/Game/Tests/PetAI/L_PetCommands",
-        "/Game/Data/Pets/DA_Pet_AI_Pilot",
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/AI/Pet/ST_PetCommand"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "single PIE",
-      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "fallbackAssets": [
-        "/Game/Data/DataTableRow/DT_WeaponItem"
-      ],
-      "requiredActorLabels": [],
-      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08g_FocusAttackIndependence",
-      "parityVerified": true,
-      "q05Disposition": "retireWrapperInQ05"
-    },
-    {
       "nativeId": "BornToEndure.PetAI.P08.SetupAssets",
       "scenarioId": null,
       "owner": "Pet",
@@ -2369,30 +1834,6 @@
       "expectedOutcome": "Pass"
     },
     {
-      "nativeId": "BornToEndure.PetAI.P08.T08eh.PetTestBatchController",
-      "scenarioId": null,
-      "owner": "Pet",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "retain",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/PetAIInputAndQATests.cpp#FPetP08PetTestBatchAndEligibilityTests::RunTest",
-      "requiredAssets": [
-        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
-        "/Game/Data/DataTableRow/DT_WeaponItem",
-        "/Game/Data/Pets/DA_Pet_Test_01"
-      ],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "isolated fixtures as required by test",
-      "rhi": "NullRHI verified in Q01/Q04 (BTEAutomationLogic)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "q05Disposition": "retireDashboardBatchPanelChecksInQ05; runner/native equivalence covered by T08d/T08f/Q01.PIE.LifecycleGuards/RunTests.ps1"
-    },
-    {
       "nativeId": "BornToEndure.PetAI.P08.T08g.FocusAttackIndependence",
       "scenarioId": null,
       "owner": "Pet",
@@ -2438,67 +1879,100 @@
       "expectedOutcome": "Pass"
     },
     {
-      "nativeId": "BornToEndure.QA.Foundation.DashboardFilter",
+      "nativeId": "BornToEndure.PetAI.Q05.RunnerStateContract",
       "scenarioId": null,
-      "owner": "GameQA",
+      "owner": "Pet AI",
       "module": "BornToEndurePetAITests",
       "migrationRole": "retain",
       "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/QA/GameQATestTypesTests.cpp#FGameQADashboardFilterTest::RunTest",
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetQ05RunnerStateContractTest::RunTest",
       "requiredAssets": [],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "fixtureEvidence": "worldless runner stage classification and aggregation",
       "sourceFlags": [
         "EditorContext",
         "EngineFilter"
       ],
       "requiredEnvironment": "worldless",
-      "rhi": "NullRHI verified in Q04 (BTEAutomationLogic)",
+      "rhi": "None required",
       "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "q05Disposition": "retireDashboardPresentationChecks; keepOrRelocateAnyRetainedStateInvariants"
-    },
-    {
-      "nativeId": "BornToEndure.QA.Foundation.DashboardPresentedState",
-      "scenarioId": null,
-      "owner": "GameQA",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "retain",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/QA/GameQATestTypesTests.cpp#FGameQADashboardPresentedStateTest::RunTest",
-      "requiredAssets": [],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "worldless",
-      "rhi": "NullRHI verified in Q04 (BTEAutomationLogic)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "q05Disposition": "retireDashboardPresentationChecks; keepOrRelocateAnyRetainedStateInvariants"
-    },
-    {
-      "nativeId": "BornToEndure.QA.Foundation.StateContract",
-      "scenarioId": null,
-      "owner": "GameQA",
-      "module": "BornToEndurePetAITests",
-      "migrationRole": "retain",
-      "contractRevision": 1,
-      "assertionRef": "Source/BornToEndurePetAITests/QA/GameQATestTypesTests.cpp#FGameQAStateContractTest::RunTest",
-      "requiredAssets": [],
-      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
-      "sourceFlags": [
-        "EditorContext",
-        "EngineFilter"
-      ],
-      "requiredEnvironment": "worldless",
-      "rhi": "NullRHI verified in Q04 (BTEAutomationLogic)",
-      "manualObligations": [],
-      "expectedOutcome": "Pass",
-      "q05Disposition": "retireDashboardPresentationChecks; keepOrRelocateAnyRetainedStateInvariants"
+      "expectedOutcome": "Pass"
     }
   ],
   "functional": [
+    {
+      "nativeId": "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Waves",
+      "scenarioId": "Waves",
+      "actorLabel": "FT_EnemyCombat_Waves",
+      "actorObjectPath": "/Game/Tests/Enemies/L_EnemyCombat.L_EnemyCombat:PersistentLevel.FT_EnemyCombat_Waves",
+      "owner": "Enemies and status effects / BornToEndurePetAITests",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/Tests/EnemyCombatFunctionalTest.h#AEnemyCombatFunctionalTest",
+      "behavior": "director, pursuit, navigation and pool generation",
+      "requiredAssets": [
+        "/Game/Tests/Enemies/L_EnemyCombat"
+      ],
+      "requiredEnvironment": "single PIE with gameplay GameMode and navigation",
+      "rhi": "NormalRHI",
+      "manualObligations": [
+        "Rendered gait and cue quality remain attended checks"
+      ],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Contact",
+      "scenarioId": "Contact",
+      "actorLabel": "FT_EnemyCombat_Contact",
+      "actorObjectPath": "/Game/Tests/Enemies/L_EnemyCombat.L_EnemyCombat:PersistentLevel.FT_EnemyCombat_Contact",
+      "owner": "Enemies and status effects / BornToEndurePetAITests",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/Tests/EnemyCombatFunctionalTest.h#AEnemyCombatFunctionalTest",
+      "behavior": "pursuit, overlap, contact gating and combat life transitions",
+      "requiredAssets": [
+        "/Game/Tests/Enemies/L_EnemyCombat"
+      ],
+      "requiredEnvironment": "single PIE with gameplay GameMode and navigation",
+      "rhi": "NormalRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Chain",
+      "scenarioId": "Chain",
+      "actorLabel": "FT_EnemyCombat_Chain",
+      "actorObjectPath": "/Game/Tests/Enemies/L_EnemyCombat.L_EnemyCombat:PersistentLevel.FT_EnemyCombat_Chain",
+      "owner": "Enemies and status effects / BornToEndurePetAITests",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/Tests/EnemyCombatFunctionalTest.h#AEnemyCombatFunctionalTest",
+      "behavior": "physical projectile, Pet skill, persistent area and explicit damage chain",
+      "requiredAssets": [
+        "/Game/Tests/Enemies/L_EnemyCombat"
+      ],
+      "requiredEnvironment": "single PIE with gameplay GameMode and navigation",
+      "rhi": "NormalRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Rewards",
+      "scenarioId": "Rewards",
+      "actorLabel": "FT_EnemyCombat_Rewards",
+      "actorObjectPath": "/Game/Tests/Enemies/L_EnemyCombat.L_EnemyCombat:PersistentLevel.FT_EnemyCombat_Rewards",
+      "owner": "Enemies and status effects / BornToEndurePetAITests",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/Tests/EnemyCombatFunctionalTest.h#AEnemyCombatFunctionalTest",
+      "behavior": "lethal attribution, exact payout, bonus pickup and teardown",
+      "requiredAssets": [
+        "/Game/Tests/Enemies/L_EnemyCombat"
+      ],
+      "requiredEnvironment": "single PIE with gameplay GameMode and navigation",
+      "rhi": "NormalRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
     {
       "nativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T03b",
       "scenarioId": "T03b_IdleDowned",
@@ -2551,9 +2025,9 @@
       "identityEvidence": "saved TestNamesEditor, loaded actor properties and native Automation List",
       "owner": "Pet AI / BornToEndurePetAITests",
       "migrationRole": "canonicalCandidate",
-      "contractRevision": 1,
+      "contractRevision": 3,
       "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetAIWorldScenarioRunner::TickReturnScenario",
-      "behavior": "Follow, Guard, Recall and Return",
+      "behavior": "Follow, Guard, Recall and Return. Guard reassignment starts combat when entering the newest anchor radius, before center arrival.",
       "requiredAssets": [
         "/Game/Tests/PetAI/L_PetCommands",
         "/Game/Tests/PetAI/BP_FT_PetCommands",
@@ -3547,6 +3021,91 @@
       "legacyAlias": "BornToEndure.PetAI.P08.PIE.T08g_FocusAttackIndependence",
       "parityVerified": true
     }
+,
+    {
+      "nativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08c_EnhancedInputRoute",
+      "scenarioId": "T08c_EnhancedInputRoute",
+      "actorLabel": "FT_PetCommands_T08c_EnhancedInputRoute",
+      "actorObjectPath": "/Game/Tests/PetAI/L_PetCommands.L_PetCommands:PersistentLevel.FT_PetCommands_T08c_EnhancedInputRoute",
+      "identityEvidence": "P09 map placement and native discovery",
+      "owner": "Pet AI / BornToEndurePetAITests",
+      "migrationRole": "canonicalCandidate",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetAIWorldScenarioRunner::TickEnhancedInputRouteScenario",
+      "behavior": "LocalPlayer Enhanced Input to slot selection and command delivery",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Tests/PetAI/BP_FT_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand",
+        "/Game/Bluepinrts/BP_PlayerCharacter",
+        "/Game/EnhacedInput/IMC_PlayerInputMappingContext"
+      ],
+      "requiredActorLabels": [],
+      "requiredEnvironment": "single PIE with GameInstance and navigation",
+      "rhi": "NormalRHI (default)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "transientFixtureTypes": [],
+      "editorReadback": {
+        "actorClass": "PetCommandsFunctionalTest",
+        "pilotDataAsset": "/Game/Data/Pets/DA_Pet_AI_Pilot.DA_Pet_AI_Pilot",
+        "timeLimitSeconds": 30.0,
+        "preparationTimeLimitSeconds": 15.0,
+        "enabled": true,
+        "editorOnly": false,
+        "anchorLocationCm": {
+          "x": 0,
+          "y": 0,
+          "z": 120
+        }
+      }
+    },
+    {
+      "nativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T09b_FourPetStateTreeIntegration",
+      "scenarioId": "T09b_FourPetStateTreeIntegration",
+      "actorLabel": "FT_PetCommands_T09b_FourPetStateTreeIntegration",
+      "actorObjectPath": "/Game/Tests/PetAI/L_PetCommands.L_PetCommands:PersistentLevel.FT_PetCommands_T09b_FourPetStateTreeIntegration",
+      "identityEvidence": "P09 map placement and native discovery",
+      "owner": "Pet AI / BornToEndurePetAITests",
+      "migrationRole": "canonicalCandidate",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetAIWorldScenarioRunner::TickFourPetIntegrationScenario",
+      "behavior": "Four StateTree Pets, independent targets, group Recall, replacement and Reset",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Tests/PetAI/BP_FT_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "requiredActorLabels": [],
+      "requiredEnvironment": "single PIE with GameInstance and navigation",
+      "rhi": "NormalRHI (default)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "transientFixtureTypes": [],
+      "editorReadback": {
+        "actorClass": "PetCommandsFunctionalTest",
+        "pilotDataAsset": "/Game/Data/Pets/DA_Pet_AI_Pilot.DA_Pet_AI_Pilot",
+        "timeLimitSeconds": 45.0,
+        "preparationTimeLimitSeconds": 15.0,
+        "enabled": true,
+        "editorOnly": false,
+        "anchorLocationCm": {
+          "x": 0,
+          "y": 0,
+          "z": 120
+        }
+      }
+    }
   ],
   "openItems": [],
   "editorDiscovery": {
@@ -3563,16 +3122,35 @@
     "perLeafRuntimeFlags": "not exposed by Automation List; source flags and active local Editor discovery recorded"
   },
   "baselineScope": "P08+Q01 reconciled Q02 execution manifest (97 automation registrations, 24 L_PetCommands functional actors, 92 eligible Full leaves, 6 asset-authoring exclusions, 23 parity-only legacy aliases).",
-  "priorInventoryRevision": "Q00-P07-2026-12-07",
+  "priorInventoryRevision": "Q02-P08-2026-12-07",
   "excludedAssetAuthoringIds": [
     "BornToEndure.Pet.P03.SetupAssets",
     "BornToEndure.PetAI.P04.SetupAssets",
     "BornToEndure.PetAI.P05.SetupAssets",
     "BornToEndure.PetAI.P06.SetupAssets",
     "BornToEndure.PetAI.P07.SetupAssets",
-    "BornToEndure.PetAI.P08.SetupAssets"
+    "BornToEndure.PetAI.P08.SetupAssets",
+    "BornToEndure.PetAI.P09.SetupAssets"
   ],
   "profiles": {
+    "EnemyDensity": {
+      "description": "Separately selected enemy density lifecycle scenario",
+      "routine": false,
+      "children": [
+        {
+          "childId": "EnemyDensity",
+          "group": "BTEEnemyDensity",
+          "defaultRhi": "NormalRHI",
+          "allowedRhis": ["NormalRHI"],
+          "requiredEnvironment": "single PIE with gameplay GameMode and navigation",
+          "map": "/Game/Tests/Enemies/L_EnemyCombat",
+          "discoveryTimeoutSeconds": 120,
+          "executionTimeoutSeconds": 90,
+          "drainTimeoutSeconds": 30,
+          "expectedIds": ["BornToEndure.Enemy.Density"]
+        }
+      ]
+    },
     "Quick": {
       "description": "Cheap stable reducer leaves (CommandPolicy T01a..T01e, T01m)",
       "routine": true,
@@ -3663,7 +3241,14 @@
             "expectedIds": [
               "BornToEndure.Pet.P03.DamageLifecycle",
               "BornToEndure.Pet.P03.ProjectilePool",
-              "BornToEndure.Pet.P07.HitResult"
+              "BornToEndure.Pet.P07.HitResult",
+              "BornToEndure.Pet.P07.WeaponAreaDamage",
+              "BornToEndure.Pet.P07.WeaponAttackLease",
+              "BornToEndure.Pet.P07.WeaponEffectDispatch",
+              "BornToEndure.Combat.Receiver",
+              "BornToEndure.Combat.Periodic",
+              "BornToEndure.Combat.DerivedLimits",
+              "BornToEndure.Combat.Extension"
             ]
           }
         ]
@@ -3710,7 +3295,7 @@
       ]
     },
     "Functional": {
-      "description": "Canonical named Functional Test actors in /Game/Tests/PetAI/L_PetCommands",
+      "description": "Canonical named Pet and Enemy Functional Test actors",
       "routine": true,
       "children": [
         {
@@ -3750,7 +3335,28 @@
             "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08c_InputIsolationAndHUD",
             "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08d_FixtureReuseAndCleanupLatch",
             "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08f_BatchAbortCleanup",
-            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08g_FocusAttackIndependence"
+            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08g_FocusAttackIndependence",
+            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08c_EnhancedInputRoute",
+            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T09b_FourPetStateTreeIntegration"
+          ]
+        },
+        {
+          "childId": "FunctionalL_EnemyCombat",
+          "group": "BTEEnemyFunctional",
+          "defaultRhi": "NormalRHI",
+          "allowedRhis": [
+            "NormalRHI"
+          ],
+          "requiredEnvironment": "single PIE with gameplay GameMode and navigation",
+          "map": "/Game/Tests/Enemies/L_EnemyCombat",
+          "discoveryTimeoutSeconds": 120,
+          "executionTimeoutSeconds": 360,
+          "drainTimeoutSeconds": 30,
+          "expectedIds": [
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Waves",
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Contact",
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Chain",
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Rewards"
           ]
         }
       ]
@@ -3773,6 +3379,14 @@
           "executionTimeoutSeconds": 300,
           "drainTimeoutSeconds": 30,
           "expectedIds": [
+            "BornToEndure.Combat.Receiver",
+            "BornToEndure.Combat.Periodic",
+            "BornToEndure.Combat.DerivedLimits",
+            "BornToEndure.Combat.Extension",
+            "BornToEndure.Enemy.WavePolicy",
+            "BornToEndure.Enemy.Lifecycle",
+            "BornToEndure.Enemy.Settlement",
+            "BornToEndure.Enemy.Content",
             "BornToEndure.Pet.ActiveSkill.Definition",
             "BornToEndure.Pet.CommandDispatch.T02a",
             "BornToEndure.Pet.CommandDispatch.T02b",
@@ -3835,11 +3449,8 @@
             "BornToEndure.PetAI.P08.T08a.SelectionAndSkillDispatch",
             "BornToEndure.PetAI.P08.T08b.GuardMarkerLifecycle",
             "BornToEndure.PetAI.P08.T08c.InputIsolationAndAssets",
-            "BornToEndure.PetAI.P08.T08eh.PetTestBatchController",
             "BornToEndure.PetAI.P08.T08g.FocusAttackIndependence",
-            "BornToEndure.QA.Foundation.DashboardFilter",
-            "BornToEndure.QA.Foundation.DashboardPresentedState",
-            "BornToEndure.QA.Foundation.StateContract"
+            "BornToEndure.PetAI.Q05.RunnerStateContract"
           ]
         },
         {
@@ -3896,13 +3507,34 @@
             "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08c_InputIsolationAndHUD",
             "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08d_FixtureReuseAndCleanupLatch",
             "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08f_BatchAbortCleanup",
-            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08g_FocusAttackIndependence"
+            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08g_FocusAttackIndependence",
+            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08c_EnhancedInputRoute",
+            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T09b_FourPetStateTreeIntegration"
+          ]
+        },
+        {
+          "childId": "FunctionalL_EnemyCombat",
+          "group": "BTEEnemyFunctional",
+          "defaultRhi": "NormalRHI",
+          "allowedRhis": [
+            "NormalRHI"
+          ],
+          "requiredEnvironment": "single PIE with gameplay GameMode and navigation",
+          "map": "/Game/Tests/Enemies/L_EnemyCombat",
+          "discoveryTimeoutSeconds": 120,
+          "executionTimeoutSeconds": 360,
+          "drainTimeoutSeconds": 30,
+          "expectedIds": [
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Waves",
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Contact",
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Chain",
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Rewards"
           ]
         }
       ]
     },
     "Full": {
-      "description": "Union of all 92 eligible project regression leaves executed serially per compatible environment",
+      "description": "Union of all 93 eligible project regression leaves executed serially per compatible environment",
       "routine": true,
       "children": [
         {
@@ -3919,6 +3551,14 @@
           "executionTimeoutSeconds": 300,
           "drainTimeoutSeconds": 30,
           "expectedIds": [
+            "BornToEndure.Combat.Receiver",
+            "BornToEndure.Combat.Periodic",
+            "BornToEndure.Combat.DerivedLimits",
+            "BornToEndure.Combat.Extension",
+            "BornToEndure.Enemy.WavePolicy",
+            "BornToEndure.Enemy.Lifecycle",
+            "BornToEndure.Enemy.Settlement",
+            "BornToEndure.Enemy.Content",
             "BornToEndure.Pet.ActiveSkill.Definition",
             "BornToEndure.Pet.CommandDispatch.T02a",
             "BornToEndure.Pet.CommandDispatch.T02b",
@@ -3981,11 +3621,8 @@
             "BornToEndure.PetAI.P08.T08a.SelectionAndSkillDispatch",
             "BornToEndure.PetAI.P08.T08b.GuardMarkerLifecycle",
             "BornToEndure.PetAI.P08.T08c.InputIsolationAndAssets",
-            "BornToEndure.PetAI.P08.T08eh.PetTestBatchController",
             "BornToEndure.PetAI.P08.T08g.FocusAttackIndependence",
-            "BornToEndure.QA.Foundation.DashboardFilter",
-            "BornToEndure.QA.Foundation.DashboardPresentedState",
-            "BornToEndure.QA.Foundation.StateContract"
+            "BornToEndure.PetAI.Q05.RunnerStateContract"
           ]
         },
         {
@@ -4042,57 +3679,869 @@
             "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08c_InputIsolationAndHUD",
             "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08d_FixtureReuseAndCleanupLatch",
             "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08f_BatchAbortCleanup",
-            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08g_FocusAttackIndependence"
+            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08g_FocusAttackIndependence",
+            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08c_EnhancedInputRoute",
+            "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T09b_FourPetStateTreeIntegration"
           ]
-        }
-      ]
-    },
-    "LegacyWrappers": {
-      "description": "Opt-in legacy PIE wrapper parity group; excluded from routine Regression and Full",
-      "routine": false,
-      "children": [
+        },
         {
-          "childId": "LegacyWrappers",
-          "group": "BTELegacyWrappers",
-          "defaultRhi": "NullRHI",
+          "childId": "FunctionalL_EnemyCombat",
+          "group": "BTEEnemyFunctional",
+          "defaultRhi": "NormalRHI",
           "allowedRhis": [
-            "NullRHI",
             "NormalRHI"
           ],
-          "requiredEnvironment": "single PIE",
-          "map": "/Game/Maps/PetTest",
+          "requiredEnvironment": "single PIE with gameplay GameMode and navigation",
+          "map": "/Game/Tests/Enemies/L_EnemyCombat",
           "discoveryTimeoutSeconds": 120,
           "executionTimeoutSeconds": 360,
           "drainTimeoutSeconds": 30,
           "expectedIds": [
-            "BornToEndure.PetAI.P04.PIE.Boundary",
-            "BornToEndure.PetAI.P04.PIE.Return",
-            "BornToEndure.PetAI.P04.PIE.Roam",
-            "BornToEndure.PetAI.P04.PIE.Terrain",
-            "BornToEndure.PetAI.P05.PIE.FreeRoam",
-            "BornToEndure.PetAI.P05.PIE.GuardCombat",
-            "BornToEndure.PetAI.P05.PIE.TargetRetention",
-            "BornToEndure.PetAI.P06.PIE.T06b_CastProtection",
-            "BornToEndure.PetAI.P06.PIE.T06e_StopSkillTactics",
-            "BornToEndure.PetAI.P06.PIE.T06g_SkillApproachInvalidation",
-            "BornToEndure.PetAI.P07.PIE.T07a_DirectAttackTactics",
-            "BornToEndure.PetAI.P07.PIE.T07b_GuardDirectAttackBatch",
-            "BornToEndure.PetAI.P07.PIE.T07d_RecallReplacementAndSkill",
-            "BornToEndure.PetAI.P07.PIE.T07e_AttackDuringAutoReturn",
-            "BornToEndure.PetAI.P07.PIE.T07g_DirectInteractionPriority",
-            "BornToEndure.PetAI.P07.PIE.T07h_InteractionCancellation",
-            "BornToEndure.PetAI.P07.PIE.T07i_SkillGuardInteractCrossover",
-            "BornToEndure.PetAI.P08.PIE.T08a_SelectionAndSkillKeys",
-            "BornToEndure.PetAI.P08.PIE.T08b_GuardMarkerLifecycle",
-            "BornToEndure.PetAI.P08.PIE.T08c_InputIsolationAndHUD",
-            "BornToEndure.PetAI.P08.PIE.T08d_FixtureReuseAndCleanupLatch",
-            "BornToEndure.PetAI.P08.PIE.T08f_BatchAbortCleanup",
-            "BornToEndure.PetAI.P08.PIE.T08g_FocusAttackIndependence"
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Waves",
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Contact",
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Chain",
+            "Project.Functional Tests.Tests.Enemies.L_EnemyCombat.FT_EnemyCombat_Rewards"
           ]
         }
       ]
     }
   },
   "parityRevision": "Q04-P08-2026-12-08",
-  "parityBaselineNote": "Q04 parity verified on Q02-P08-2026-12-07 (P08/Pilot DA baseline; P09 production DA migration remains PLANNED). inventoryRevision stays Q02-P08-2026-12-07 until Q05 executes retirement."
+  "parityBaselineNote": "Q04 parity was verified on Q02-P08-2026-12-07 (P08/Pilot DA baseline). Q05 retires the matched wrapper aliases and dashboard-only checks. The P09 production DA migration remains planned.",
+  "retiredAutomation": [
+    {
+      "nativeId": "BornToEndure.PetAI.P04.PIE.Boundary",
+      "scenarioId": "T04a_BoundaryHysteresis",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP04PIEBoundaryTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI passedWithWarnings (5 startup warnings); NormalRHI hit 10.00s cold-preload timeout when executed first (historical, pre-change; actor TimeLimit raised to 15.0 by user on 2026-12-08; cold standalone NormalRHI passed in 20261207T174111916Z-ExplicitTests-21226afc, 11.329s)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T04_Boundary",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P04.PIE.Return",
+      "scenarioId": "T04_FollowGuardRecall",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP04PIEReturnTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T04_Return",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P04.PIE.Roam",
+      "scenarioId": "T04f_RoamProvider",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP04PIERoamTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T04_Roam",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P04.PIE.Terrain",
+      "scenarioId": "T04cd_DisconnectedAndOffset",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP04PIETerrainTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [
+        "PetAI_P04Fixture_IslandA",
+        "PetAI_P04Fixture_IslandB",
+        "PetAI_P04Fixture_NarrowLedge"
+      ],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T04_Terrain",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P05.PIE.FreeRoam",
+      "scenarioId": "T05e_FreeRoamCombat",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP05PIEFreeRoamTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T05e_FreeRoam",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P05.PIE.GuardCombat",
+      "scenarioId": "T05b_GuardCombatAndStop",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP05PIEGuardCombatTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T05b_GuardCombat",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P05.PIE.TargetRetention",
+      "scenarioId": "T05a_TargetRetention",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP05PIETargetRetentionTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T05a_TargetRetention",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P06.PIE.T06b_CastProtection",
+      "scenarioId": "T06b_CastProtection",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP06PIECastProtectionTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand",
+        "/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T06b_CastProtection",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P06.PIE.T06e_StopSkillTactics",
+      "scenarioId": "T06e_StopSkillTactics",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP06PIEStopSkillTacticsTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand",
+        "/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T06e_StopSkillTactics",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P06.PIE.T06g_SkillApproachInvalidation",
+      "scenarioId": "T06g_SkillApproachInvalidation",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP06PIESkillApproachInvalidationTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand",
+        "/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T06g_SkillApproachInvalidation",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P07.PIE.T07a_DirectAttackTactics",
+      "scenarioId": "T07a_DirectAttackTactics",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIEDirectAttackTacticsTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07a_DirectAttackTactics",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P07.PIE.T07b_GuardDirectAttackBatch",
+      "scenarioId": "T07b_GuardDirectAttackBatch",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIEGuardDirectAttackBatchTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07b_GuardDirectAttackBatch",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P07.PIE.T07d_RecallReplacementAndSkill",
+      "scenarioId": "T07d_RecallReplacementAndSkill",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIERecallReplacementAndSkillTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand",
+        "/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07d_RecallReplacementAndSkill",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P07.PIE.T07e_AttackDuringAutoReturn",
+      "scenarioId": "T07e_AttackDuringAutoReturn",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIEAttackDuringAutoReturnTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07e_AttackDuringAutoReturn",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P07.PIE.T07g_DirectInteractionPriority",
+      "scenarioId": "T07g_DirectInteractionPriority",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIEDirectInteractionPriorityTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07g_DirectInteractionPriority",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P07.PIE.T07h_InteractionCancellation",
+      "scenarioId": "T07h_InteractionCancellation",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIEInteractionCancellationTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07h_InteractionCancellation",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P07.PIE.T07i_SkillGuardInteractCrossover",
+      "scenarioId": "T07i_SkillGuardInteractCrossover",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP07PIESkillGuardInteractCrossoverTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand",
+        "/Game/Data/Pets/ActiveSkills/Test/DA_Skill_TestPowerShot"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T07i_SkillGuardInteractCrossover",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P08.PIE.T08a_SelectionAndSkillKeys",
+      "scenarioId": "T08a_SelectionAndSkillKeys",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIESelectionAndSkillKeysTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08a_SelectionAndSkillKeys",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P08.PIE.T08b_GuardMarkerLifecycle",
+      "scenarioId": "T08b_GuardMarkerLifecycle",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIEGuardMarkerLifecycleTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08b_GuardMarkerLifecycle",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P08.PIE.T08c_InputIsolationAndHUD",
+      "scenarioId": "T08c_InputIsolationAndHUD",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIEInputIsolationAndHUDTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08c_InputIsolationAndHUD",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P08.PIE.T08d_FixtureReuseAndCleanupLatch",
+      "scenarioId": "T08d_FixtureReuseAndCleanupLatch",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIEFixtureReuseAndCleanupLatchTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08d_FixtureReuseAndCleanupLatch",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P08.PIE.T08f_BatchAbortCleanup",
+      "scenarioId": "T08f_BatchAbortCleanup",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIEBatchAbortCleanupTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08f_BatchAbortCleanup",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P08.PIE.T08g_FocusAttackIndependence",
+      "scenarioId": "T08g_FocusAttackIndependence",
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "legacyScenarioAlias",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIWorldScenario.cpp#FPetP08PIEFocusAttackIndependenceTest::RunTest",
+      "requiredAssets": [
+        "/Game/Tests/PetAI/L_PetCommands",
+        "/Game/Data/Pets/DA_Pet_AI_Pilot",
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/AI/Pet/ST_PetCommand"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "single PIE",
+      "rhi": "NullRHI and NormalRHI passedWithWarnings (5 startup warnings; assertions/cleanup identical to canonical)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "fallbackAssets": [
+        "/Game/Data/DataTableRow/DT_WeaponItem"
+      ],
+      "requiredActorLabels": [],
+      "canonicalNativeId": "Project.Functional Tests.Tests.PetAI.L_PetCommands.FT_PetCommands_T08g_FocusAttackIndependence",
+      "parityVerified": true,
+      "q05Disposition": "retireWrapperInQ05",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.PetAI.P08.T08eh.PetTestBatchController",
+      "scenarioId": null,
+      "owner": "Pet",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "retain",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/PetAIInputAndQATests.cpp#FPetP08PetTestBatchAndEligibilityTests::RunTest",
+      "requiredAssets": [
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/Data/DataTableRow/DT_WeaponItem",
+        "/Game/Data/Pets/DA_Pet_Test_01"
+      ],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI verified in Q01/Q04 (BTEAutomationLogic)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "q05Disposition": "retireDashboardBatchPanelChecksInQ05; runner/native equivalence covered by T08d/T08f/Q01.PIE.LifecycleGuards/RunTests.ps1",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.QA.Foundation.DashboardFilter",
+      "scenarioId": null,
+      "owner": "GameQA",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "retain",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/QA/GameQATestTypesTests.cpp#FGameQADashboardFilterTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "worldless",
+      "rhi": "NullRHI verified in Q04 (BTEAutomationLogic)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "q05Disposition": "retireDashboardPresentationChecks; keepOrRelocateAnyRetainedStateInvariants",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.QA.Foundation.DashboardPresentedState",
+      "scenarioId": null,
+      "owner": "GameQA",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "retain",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/QA/GameQATestTypesTests.cpp#FGameQADashboardPresentedStateTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "worldless",
+      "rhi": "NullRHI verified in Q04 (BTEAutomationLogic)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "q05Disposition": "retireDashboardPresentationChecks; keepOrRelocateAnyRetainedStateInvariants",
+      "retiredIn": "Q05"
+    },
+    {
+      "nativeId": "BornToEndure.QA.Foundation.StateContract",
+      "scenarioId": null,
+      "owner": "GameQA",
+      "module": "BornToEndurePetAITests",
+      "migrationRole": "retain",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndurePetAITests/QA/GameQATestTypesTests.cpp#FGameQAStateContractTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "source references; follow assertionRef for test-owned or data-driven fixtures",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "worldless",
+      "rhi": "NullRHI verified in Q04 (BTEAutomationLogic)",
+      "manualObligations": [],
+      "expectedOutcome": "Pass",
+      "q05Disposition": "retireDashboardPresentationChecks; keepOrRelocateAnyRetainedStateInvariants",
+      "retiredIn": "Q05",
+      "replacementNativeId": "BornToEndure.PetAI.Q05.RunnerStateContract"
+    }
+  ]
 }

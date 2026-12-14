@@ -1,4 +1,8 @@
-﻿#include "Subsystem/EffectSubsystem.h"
+﻿/**
+ * @file EffectSubsystem.cpp
+ * @brief 월드의 사운드와 나이아가라 연출 참조를 관리하고 재생합니다.
+ */
+#include "Subsystem/EffectSubsystem.h"
 
 #include "Data/SoundDataAsset.h"
 #include "Data/NiagaraDataAsset.h"
@@ -12,6 +16,17 @@
 #include "NiagaraSystem.h"
 
 DEFINE_LOG_CATEGORY(LogEffectSubsystem);
+
+bool UEffectSubsystem::IsCueLoaded(const FPrimaryAssetId& Id) const
+{
+	const UObject* Asset = Id.IsValid() ? UAssetManager::Get().GetPrimaryAssetObject(Id) : nullptr;
+	if (const USoundDataAsset* Sound = Cast<USoundDataAsset>(Asset))
+	{
+		return IsValid(Sound->Sound);
+	}
+	const UNiagaraDataAsset* Niagara = Cast<UNiagaraDataAsset>(Asset);
+	return Niagara && IsValid(Niagara->Niagara);
+}
 
 void UEffectSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -88,18 +103,21 @@ void UEffectSubsystem::UnloadEffectAssets(FPrimaryAssetId PrimaryAssetId)
 
 void UEffectSubsystem::SpawnSoundAtLocation(FName SoundName, FVector SoundSpawnLocation)
 {
+	if (!AreCombatCuesEnabled(GetWorld()))
+	{
+		return;
+	}
+
 	// 설정한 ID "SoundDataAsset" + 에셋 파일명
 	FPrimaryAssetType AssetType(FName(TEXT("SoundDataAsset")));
 	FPrimaryAssetId AssetId(AssetType, SoundName);
 
 	// 에셋 매니저 참조
 	UAssetManager& AssetManager = UAssetManager::Get();
-	USoundDataAsset* LoadedData = Cast<USoundDataAsset>(AssetManager.GetPrimaryAssetObject(AssetId));
-
-	// 이미 메모리에 로드되어 있는지 체크 후 재생
-	if (LoadedData && LoadedData->Sound)
+	// 로드된 에셋도 완료 콜백과 같은 경로로 재생
+	if (IsValid(AssetManager.GetPrimaryAssetObject(AssetId)))
 	{
-		UGameplayStatics::PlaySoundAtLocation(this, LoadedData->Sound, SoundSpawnLocation);
+		OnSoundLoaded(AssetId, SoundSpawnLocation);
 		return;
 	}
 
@@ -128,11 +146,17 @@ void UEffectSubsystem::SpawnSoundAtLocation(FName SoundName, FVector SoundSpawnL
 
 void UEffectSubsystem::OnSoundLoaded(FPrimaryAssetId LoadedAssetId, FVector Location)
 {
+	if (!AreCombatCuesEnabled(GetWorld()))
+	{
+		return;
+	}
+
 	UAssetManager& AssetManager = UAssetManager::Get();
 	USoundDataAsset* LoadedData = Cast<USoundDataAsset>(AssetManager.GetPrimaryAssetObject(LoadedAssetId));
-	if (LoadedData && LoadedData->Sound)
+	// 즉시 재생과 비동기 완료에 동일한 데이터 배율 적용
+	if (IsValid(LoadedData) && IsValid(LoadedData->Sound))
 	{
-		UGameplayStatics::PlaySoundAtLocation(this, LoadedData->Sound, Location);
+		UGameplayStatics::PlaySoundAtLocation(this, LoadedData->Sound, Location, LoadedData->VolumeMultiplier);
 	}
 	else
 	{
@@ -142,6 +166,11 @@ void UEffectSubsystem::OnSoundLoaded(FPrimaryAssetId LoadedAssetId, FVector Loca
 
 void UEffectSubsystem::SpawnNiagaraAtLocation(FName NiagaraName, FVector NiagaraSpawnLocation)
 {
+	if (!AreCombatCuesEnabled(GetWorld()))
+	{
+		return;
+	}
+
 	// 설정한 ID "NiagaraDataAsset" + 에셋 파일명
 	FPrimaryAssetType AssetType(FName(TEXT("NiagaraDataAsset")));
 	FPrimaryAssetId AssetId(AssetType, NiagaraName);
@@ -190,6 +219,11 @@ void UEffectSubsystem::SpawnNiagaraAtLocation(FName NiagaraName, FVector Niagara
 
 void UEffectSubsystem::OnNiagaraLoaded(FPrimaryAssetId LoadedAssetId, FVector Location)
 {
+	if (!AreCombatCuesEnabled(GetWorld()))
+	{
+		return;
+	}
+
 	UAssetManager& AssetManager = UAssetManager::Get();
 	UNiagaraDataAsset* LoadedData = Cast<UNiagaraDataAsset>(AssetManager.GetPrimaryAssetObject(LoadedAssetId));
 	if (LoadedData && LoadedData->Niagara)

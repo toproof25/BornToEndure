@@ -37,6 +37,15 @@ struct FWaveDifficultyValues
 
 	UPROPERTY(BlueprintReadOnly)
 	float ExpMultiplier = 1.0f;
+
+	UPROPERTY(BlueprintReadOnly)
+	float AttackMultiplier = 1.0f;
+
+	UPROPERTY(BlueprintReadOnly)
+	float DefenseMultiplier = 1.0f;
+
+	UPROPERTY(BlueprintReadOnly)
+	float SpeedMultiplier = 1.0f;
 };
 
 UCLASS()
@@ -51,12 +60,19 @@ public:
 
 	void StartWave();
 	void EndWave();
-	bool SkipToNextWave(); /// 디버그용 함수
+	bool SkipToNextWave();
+	bool CanSkipToNextWave() const;
+	const FGuid& GetEnemyRewardRunId() const { return EnemyRewardRunId; }
+	bool RegisterEnemyRewardRecipient(class UPlayerExperienceComponent& Experience);
+
+	/** 현재 요청의 준비가 끝났을 때 웨이브 시작 조건을 다시 확인합니다. */
+	void OnEnemyWavePrepared(const AEnemySpawnDirector& Director);
 
 	void SetSpawnEnemies();
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
 
@@ -76,11 +92,31 @@ private:
 
 	FWaveDifficultyValues CurrentDifficulty;
 
+	UPROPERTY(Transient)
 	TObjectPtr<AEnemySpawnDirector> EnemySpawnDirector;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Wave|Difficulty", meta = (AllowPrivateAccess = "true"))
+	FCurveTableRowHandle AttackCurve;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Wave|Difficulty", meta = (AllowPrivateAccess = "true"))
+	FCurveTableRowHandle DefenseCurve;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Wave|Difficulty", meta = (AllowPrivateAccess = "true"))
+	FCurveTableRowHandle SpeedCurve;
+
+	TWeakObjectPtr<class UPlayerHealthComponent> BoundPlayerHealth;
+	FGuid EnemyRewardRunId;
+	TWeakObjectPtr<class UPlayerExperienceComponent> EnemyRewardRecipient;
+	bool bWarmupComplete = false;
+	bool bWaveActive = false;
+
+	void PrepareWave(bool bSkipWarmup);
+	void AdvanceWave(bool bSkipWarmup);
+	void TryStartPreparedWave();
 
 	FTimerHandle WaveTimerHandle;
 
-	void UpdateWaveDifficulty(int32 Wave);
+	bool UpdateWaveDifficulty(bool bRequireAllCurves);
 
 public:
 

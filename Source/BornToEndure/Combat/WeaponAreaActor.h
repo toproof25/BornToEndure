@@ -13,6 +13,7 @@
 #include "WeaponAreaActor.generated.h"
 
 class UNiagaraComponent;
+struct FCombatDeliveryLifetime;
 
 struct FWeaponAreaDebugState
 {
@@ -55,6 +56,7 @@ private:
 
 	FCombatAttackSpec AttackSnapshot;
 	TSharedPtr<const FWeaponEffectAssetLease> AssetLease;
+	TSharedPtr<const FCombatDeliveryLifetime> DeliveryLifetime;
 	FAreaTickResult LastTickResult;
 
 	FGuid AreaInstanceId;

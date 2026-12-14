@@ -12,11 +12,14 @@
 #include "Data/PetFireWeaponItemDataAsset.h"
 #include "Engine/DataTable.h"
 #include "FunctionalTest.h"
+#include "InputCoreTypes.h"
+#include "Component/PetManagerComponent.h"
 #include "UI/PlayerHUDWidget.h"
 #include "UObject/StrongObjectPtr.h"
 #include "PetAIWorldScenario.generated.h"
 
 class APawn;
+class APlayerController;
 class ADefaultPlayerController;
 class FAutomationTestBase;
 class APetCompanionCharacter;
@@ -24,6 +27,7 @@ class APetCompanionAIController;
 class UPetActiveSkillDataAsset;
 class UPetManagerComponent;
 class UStateTree;
+class UInputMappingContext;
 
 enum class EPetAIScenarioStage : uint8
 {
@@ -53,6 +57,8 @@ enum class EPetAIScenarioStage : uint8
 	VerifyFixtureReuseAndCleanupLatch,
 	VerifyBatchAbortCleanup,
 	VerifyFocusAttackIndependence,
+	VerifyEnhancedInputRoute,
+	VerifyFourPetIntegration,
 	VerifyDowned,
 	PreparingZeroHP,
 	Cleanup,
@@ -63,7 +69,7 @@ enum class EPetAIScenarioStage : uint8
 	Skipped
 };
 
-/** Functional Test의 한 실행에 대한 읽기 전용 UI 표시 데이터입니다. 시간 단위는 초입니다. */
+/** Functional Test의 한 실행에 대한 읽기 전용 진단 정보입니다. 시간 단위는 초입니다. */
 struct FPetAIScenarioStatus
 {
 	EPetAIScenarioStage Stage = EPetAIScenarioStage::Waiting;
@@ -88,7 +94,7 @@ struct BORNTOENDUREPETAITESTS_API FPetAIScenarioResult
 };
 
 /**
- * 격리 월드·FunctionalTest·후속 ImGui 진입점이 공유하는 Pet AI 시나리오 실행기입니다.
+ * 네이티브 Functional Test와 격리 시험에서 사용하는 Pet AI 시나리오 실행기입니다.
  * 중복 실행 ID를 거부하고 완료·실패·Timeout·월드 종료에서 생성한 액터와 핸들을 정리합니다.
  */
 class BORNTOENDUREPETAITESTS_API FPetAIWorldScenarioRunner
@@ -101,10 +107,6 @@ public:
 
 	/** 검증된 단일 PIE 월드에서 기존 실행 ID로 시나리오를 시작합니다. */
 	bool StartScenario(UWorld* InWorld, UPetBaseDataAsset* InPilotData,
-		const FVector& InAnchorLocation, FString& OutError);
-
-	/** PetTest PIE 월드에서 안전 분류 시나리오를 직접 실행합니다. */
-	bool StartScenarioInPetTest(UWorld* InWorld, UPetBaseDataAsset* InPilotData,
 		const FVector& InAnchorLocation, FString& OutError);
 
 	/** 매 프레임 조건·경과 시간·Timeout을 평가하고 완료 여부를 반환합니다. */
@@ -144,8 +146,7 @@ private:
 		TWeakObjectPtr<APetCompanionCharacter> Pet;
 	};
 
-	bool StartScenarioInternal(UWorld* InWorld, UPetBaseDataAsset* InPilotData,
-		const FVector& InAnchorLocation, bool bAllowPetTestWorld, FString& OutError);
+	FPetAIScenarioResult PassAndCleanup(const FString& InSummary);
 	bool RequestPetSpawn(UPetManagerComponent& ActiveManager, UPetBaseDataAsset& Data);
 	FPetAIScenarioResult FailAndCleanup(const FString& Reason, EPetAIScenarioStage TerminalStage = EPetAIScenarioStage::Failed);
 	FPetAIScenarioResult TickReturnScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
@@ -171,6 +172,37 @@ private:
 	FPetAIScenarioResult TickFixtureReuseAndCleanupLatchScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 	FPetAIScenarioResult TickBatchAbortCleanupScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
 	FPetAIScenarioResult TickFocusAttackIndependenceScenario(APetCompanionCharacter& Pet, APetCompanionAIController& AI);
+
+	FPetAIScenarioResult TickEnhancedInputRouteScenario(UPetManagerComponent& ActiveManager);
+	FPetAIScenarioResult TickFourPetIntegrationScenario(UPetManagerComponent& ActiveManager);
+	bool ReleaseEnhancedInputFixture();
+
+	struct FEnhancedInputFixture
+	{
+		TWeakObjectPtr<APlayerController> PreviousController;
+		TWeakObjectPtr<UInputMappingContext> AddedContext;
+		FDelegateHandle SelectionHandle;
+		FDelegateHandle DispatchHandle;
+		TArray<TArray<FPetCommandDispatchResult>> Dispatches;
+		FKey HeldKey;
+		int32 SelectionChanges = 0;
+	};
+
+	struct FFourPetIntegrationFixture
+	{
+		TArray<FPetCommandResult> RemovedPetResults;
+		TArray<FPetCommandResult> ReplacementResults;
+		FDelegateHandle RemovedHandle;
+		FDelegateHandle ReplacementHandle;
+		FPetCommandExecution RemovedExecution;
+		uint64 RemovedLife = 0;
+		float RemovedTargetHealth = 0.f;
+		float ReplacementHealth = 0.f;
+		TArray<FPetCommandState> Survivors;
+	};
+
+	FEnhancedInputFixture EnhancedInput;
+	FFourPetIntegrationFixture Integration;
 
 	FGuid ExecutionId;
 	FName ScenarioId = NAME_None;
@@ -203,14 +235,17 @@ private:
 	TSet<FGuid> ObservedReturningPets;
 	TMap<FGuid, uint64> BaselineRevisions;
 	float StepObservedAt = 0.f;
-	float FreeStopObservedAt = 0.f;
-	FVector FreeStopLocation = FVector::ZeroVector;
+	float StationaryObservedAt = 0.f;
+	FVector StationaryStartLocation = FVector::ZeroVector;
 	FVector FixtureIslandALocation = FVector::ZeroVector;
 	FVector FixtureIslandBLocation = FVector::ZeroVector;
 	FVector FixtureNarrowLedgeLocation = FVector::ZeroVector;
 	uint32 ImmediateMoveId = 0;
 	bool bInjectedStaleMove = false;
 	bool bShiftedFollowAnchor = false;
+	uint32 ReplacedGuardMoveId = 0;
+	uint32 GuardEntryMoveId = 0;
+	bool bObservedGuardEntry = false;
 	bool bObservedGuardReturn = false;
 	bool bObservedRecoveredReturn = false;
 	bool bObservedInFlightInsideArrival = false;
@@ -284,17 +319,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PetAI|Test")
 	TSoftObjectPtr<UPetBaseDataAsset> PilotPetDataAsset;
 
-	/** 현재 실행 단계와 마지막 결과를 반환합니다. 새 시험이 시작되면 이전 결과를 교체합니다. */
-	FPetAIScenarioStatus GetScenarioStatus() const;
-
-	/** ImGui 등 외부 제어에서 실행 중인 시나리오를 안전하게 중단합니다. */
-	void RequestAbort(const FString& Reason);
-
-	/** ImGui의 이름 지정 요청을 한 번 허용합니다. PrepareTest에서 소비합니다. */
-	void AuthorizeDashboardRun();
-
-	/** 실행 대기 상태로 초기화합니다(외부 진단 기록은 유지). */
-	void ResetRunnerState();
 
 protected:
 	virtual bool IsEditorOnlyLoadedInPIE() const override;
@@ -309,6 +333,7 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+	void RequestAbort(const FString& Reason);
 	bool CanRunFromCurrentEntry(FString& OutReason) const;
 	const TCHAR* GetAttemptRoute() const;
 	void OnAutomationTestEnded(FAutomationTestBase* Test);
@@ -321,8 +346,6 @@ private:
 	FAutomationTestBase* OwningAutomationTest = nullptr;
 	FDelegateHandle AutomationTestEndHandle;
 	bool bPIEBeganUnderAutomation = false;
-	bool bDashboardRunAuthorized = false;
-	bool bDashboardAttempt = false;
 };
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -337,6 +360,7 @@ struct FPetP08InputTestAccess
 	static void SetForceImGuiCapture(ADefaultPlayerController& PC, bool bCapture);
 	static void SetPetDetailVisible(UPlayerHUDWidget& HUD, bool bVisible);
 	static void SetForceLevelUpOpen(UPlayerHUDWidget& HUD, bool bOpen);
-	static bool VerifyPlayerCharacterBindings(const APlayerCharacter& PlayerCDO, FAutomationTestBase& Test);
+	static bool VerifyPlayerCharacterBindings(const APlayerCharacter& PlayerCDO, const UInputMappingContext& MappingContext,
+		FAutomationTestBase& Test);
 };
 #endif

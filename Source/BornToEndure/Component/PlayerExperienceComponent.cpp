@@ -5,6 +5,9 @@
 
 #include "Component/PlayerExperienceComponent.h"
 #include "Character/Enemy/BaseEnemyCharacter.h"
+#include "Actors/EnemyGoldPickup.h"
+#include "Engine/StaticMesh.h"
+#include "Subsystem/ObjectPoolSubsystem.h"
 #include "Data/GameTypes.h"
 #include "PlayerState/CombatPlayerState.h"
 
@@ -25,6 +28,15 @@ void UPlayerExperienceComponent::BeginPlay()
 	//OnLevelUpDelegate.Broadcast(Level);
 }
 
+void UPlayerExperienceComponent::EndPlay(const EEndPlayReason::Type Reason)
+{
+	bEnemyRewardRunOpen = false;
+	OpenEnemyRewards.Reset();
+	CommittedEnemyRewards.Reset();
+	ClearEnemyBonuses();
+	Super::EndPlay(Reason);
+}
+
 void UPlayerExperienceComponent::RegisterEnemyPayload(ABaseEnemyCharacter* Enemy)
 {
 	if (!Enemy)
@@ -39,12 +51,204 @@ void UPlayerExperienceComponent::RegisterEnemyPayload(ABaseEnemyCharacter* Enemy
 	UE_LOG(LogPlayerExperienceComponent, Log, TEXT("Registered enemy payload: %s"), *Enemy->GetName());
 }
 
+void UPlayerExperienceComponent::BeginEnemyRewardRun(const FGuid& RunId)
+{
+	if (!RunId.IsValid() || RunId == EnemyRewardRun)
+	{
+		return;
+	}
+	ClearEnemyBonuses();
+	EnemyRewardRun = RunId;
+	bEnemyRewardRunOpen = true;
+	LastSpawnSequence = 0;
+	OpenEnemyRewards.Reset();
+	CommittedEnemyRewards.Reset();
+}
+
+void UPlayerExperienceComponent::EndEnemyRewardRun(const FGuid& RunId)
+{
+	if (RunId == EnemyRewardRun)
+	{
+		bEnemyRewardRunOpen = false;
+		OpenEnemyRewards.Reset();
+		ClearEnemyBonuses();
+	}
+}
+
+uint64 UPlayerExperienceComponent::OpenEnemyReward(const FGuid& RunId)
+{
+	if (!bEnemyRewardRunOpen || RunId != EnemyRewardRun || LastSpawnSequence == MAX_uint64)
+	{
+		return 0;
+	}
+	OpenEnemyRewards.Add(++LastSpawnSequence);
+	return LastSpawnSequence;
+}
+
+void UPlayerExperienceComponent::DiscardEnemyReward(const FGuid& RunId, uint64 SpawnSequence)
+{
+	if (RunId == EnemyRewardRun)
+	{
+		OpenEnemyRewards.Remove(SpawnSequence);
+	}
+}
+
+bool UPlayerExperienceComponent::StageEnemyReward(const FEnemyRewardPayload& Payload)
+{
+	if (!bEnemyRewardRunOpen || Payload.RunId != EnemyRewardRun || OpenEnemyRewards.Remove(Payload.SpawnSequence) != 1)
+	{
+		return false;
+	}
+	CommittedEnemyRewards.Add(Payload.SpawnSequence, Payload);
+	return true;
+}
+
+bool UPlayerExperienceComponent::TrySettleEnemyReward(const FEnemyRewardPayload& Payload)
+{
+	const FEnemyRewardPayload* Staged = Payload.RunId == EnemyRewardRun
+		? CommittedEnemyRewards.Find(Payload.SpawnSequence) : nullptr;
+	if (!Staged || !CanApplyEnemyReward(*Staged))
+	{
+		return false;
+	}
+
+	// 외부 구독과 안전망 호출은 같은 확정 키를 한 번만 소비
+	FEnemyRewardPayload Commit;
+	CommittedEnemyRewards.RemoveAndCopyValue(Payload.SpawnSequence, Commit);
+	ApplyEnemyReward(Commit);
+	if (IsValid(this) && bEnemyRewardRunOpen && EnemyRewardRun == Commit.RunId && Commit.BonusGold > 0)
+	{
+		OpenEnemyBonus(Commit);
+	}
+	return true;
+}
+
+void UPlayerExperienceComponent::OpenEnemyBonus(const FEnemyRewardPayload& Commit)
+{
+	UWorld* World = GetWorld();
+	UObjectPoolSubsystem* Pool = World && !World->bIsTearingDown ? World->GetSubsystem<UObjectPoolSubsystem>() : nullptr;
+	int32 ActivePickups = 0;
+	for (const auto& Entry : PendingEnemyBonuses)
+	{
+		ActivePickups += Entry.Value.Pickup.IsValid() ? 1 : 0;
+	}
+
+	PendingEnemyBonuses.Add(Commit.SpawnSequence, {Commit.BonusGold, nullptr});
+	if (!Pool || ActivePickups >= MaxEnemyBonusPickups || !FMath::IsFinite(EnemyBonusLifetime) || EnemyBonusLifetime <= 0.f)
+	{
+		TryClaimEnemyBonus(Commit.RunId, Commit.SpawnSequence);
+		return;
+	}
+	if (!bOwnsBonusPool)
+	{
+		Pool->InitializePoolForClass(AEnemyGoldPickup::StaticClass(), 4);
+		if (!IsValid(this) || !bEnemyRewardRunOpen || EnemyRewardRun != Commit.RunId)
+		{
+			Pool->RemovePoolActor(AEnemyGoldPickup::StaticClass());
+			return;
+		}
+		bOwnsBonusPool = true;
+	}
+	AEnemyGoldPickup* Pickup = Cast<AEnemyGoldPickup>(Pool->RequestPoolActor(AEnemyGoldPickup::StaticClass()));
+	if (!IsValid(Pickup))
+	{
+		TryClaimEnemyBonus(Commit.RunId, Commit.SpawnSequence);
+		return;
+	}
+
+	FPendingEnemyBonus* Bonus = bEnemyRewardRunOpen && EnemyRewardRun == Commit.RunId
+		? PendingEnemyBonuses.Find(Commit.SpawnSequence) : nullptr;
+	if (!Bonus)
+	{
+		Pool->ReturnPoolActor(Pickup);
+		return;
+	}
+	// 위치와 청구 소유자를 모두 게시한 뒤 Overlap을 허용
+	Bonus->Pickup = Pickup;
+	Pickup->Open(*this, Commit.RunId, Commit.SpawnSequence, Commit.DeathLocation,
+		Commit.BonusGoldMesh.Get(), EnemyBonusLifetime);
+}
+
+bool UPlayerExperienceComponent::TryClaimEnemyBonus(const FGuid& RunId, uint64 SpawnSequence)
+{
+	FPendingEnemyBonus* Bonus = bEnemyRewardRunOpen && RunId == EnemyRewardRun
+		? PendingEnemyBonuses.Find(SpawnSequence) : nullptr;
+	if (!Bonus)
+	{
+		return false;
+	}
+
+	// 재진입 전에 수집 액터와 지급 키를 분리
+	Bonus->Pickup.Reset();
+	Bonus->bMatured = true;
+	FEnemyRewardPayload Credit;
+	Credit.GoldReward = Bonus->Gold;
+	if (!CanApplyEnemyReward(Credit))
+	{
+		return false;
+	}
+	PendingEnemyBonuses.Remove(SpawnSequence);
+	CurrentGold += Credit.GoldReward;
+	if (bGoldPurchaseInProgress)
+	{
+		bGoldNotificationPending = true;
+	}
+	else
+	{
+		OnGoldChanged.Broadcast(CurrentGold);
+	}
+	return true;
+}
+
+void UPlayerExperienceComponent::ClearEnemyBonuses()
+{
+	TMap<uint64, FPendingEnemyBonus> Retiring = MoveTemp(PendingEnemyBonuses);
+	if (UWorld* World = GetWorld())
+	{
+		if (UObjectPoolSubsystem* Pool = World->GetSubsystem<UObjectPoolSubsystem>())
+		{
+			for (const auto& Entry : Retiring)
+			{
+				if (AEnemyGoldPickup* Pickup = Entry.Value.Pickup.Get())
+				{
+					Pool->ReturnPoolActor(Pickup);
+				}
+			}
+			if (bOwnsBonusPool)
+			{
+				Pool->RemovePoolActor(AEnemyGoldPickup::StaticClass());
+			}
+		}
+	}
+	bOwnsBonusPool = false;
+}
+
 void UPlayerExperienceComponent::OnEnemyKilledHandler(const FEnemyRewardPayload& Payload)
 {
-	CurrentEXP += Payload.ExpReward;
-	OnChangeExpDelegate.Broadcast(CurrentEXP, MaxExpForLevelUp);
+	if (Payload.RunId.IsValid())
+	{
+		TrySettleEnemyReward(Payload);
+	}
+	else if (CanApplyEnemyReward(Payload))
+	{
+		ApplyEnemyReward(Payload); // 직접 호출하는 레거시 테스트와 배치 수신자
+	}
+}
 
+bool UPlayerExperienceComponent::CanApplyEnemyReward(const FEnemyRewardPayload& Payload) const
+{
+	return Payload.GoldReward >= 0
+		&& static_cast<int64>(CurrentGold) + Payload.GoldReward + ReservedPurchaseGold <= MAX_int32
+		&& FMath::IsFinite(Payload.ExpReward) && Payload.ExpReward >= 0.f
+		&& FMath::IsFinite(CurrentEXP + Payload.ExpReward);
+}
+
+void UPlayerExperienceComponent::ApplyEnemyReward(const FEnemyRewardPayload& Payload)
+{
+	// 경험치와 골드를 확정한 뒤 기존 순서로 진행도와 상점 알림 전달
+	CurrentEXP += Payload.ExpReward;
 	CurrentGold += Payload.GoldReward;
+	OnChangeExpDelegate.Broadcast(CurrentEXP, MaxExpForLevelUp);
 	if (bGoldPurchaseInProgress)
 	{
 		bGoldNotificationPending = true;
@@ -56,7 +260,7 @@ void UPlayerExperienceComponent::OnEnemyKilledHandler(const FEnemyRewardPayload&
 
 	ApplyLevelUpIfEligible();
 
-	UE_LOG(LogPlayerExperienceComponent, Log, TEXT("Enemy killed! Gained %f XP and %d Gold. Total XP: %f, Total Gold: %d"),
+	UE_LOG(LogPlayerExperienceComponent, Log, TEXT("[UPlayerExperienceComponent] 처치 보상 경험치=%.2f 골드=%d 합계 경험치=%.2f 골드=%d"),
 		Payload.ExpReward, Payload.GoldReward, CurrentEXP, CurrentGold);
 
 	if (TObjectPtr<ACombatPlayerState> PS = Cast<ACombatPlayerState>(GetOwner()))
@@ -131,6 +335,45 @@ bool UPlayerExperienceComponent::TryAddDebugGold(int32 Amount)
 }
 #endif
 
+void UPlayerExperienceComponent::RetryDeferredEnemyRewards()
+{
+	if (bRetryingEnemyRewards || !EnemyRewardRun.IsValid())
+	{
+		return;
+	}
+
+	// 잔액이 줄어든 경우에만 보류된 확정 지급을 안정된 순서로 재시도
+	TGuardValue<bool> RetryGuard(bRetryingEnemyRewards, true);
+	const FGuid Run = EnemyRewardRun;
+	TArray<uint64> Sequences;
+	CommittedEnemyRewards.GetKeys(Sequences);
+	Sequences.Sort();
+	for (const uint64 Sequence : Sequences)
+	{
+		FEnemyRewardPayload Identity;
+		Identity.RunId = Run;
+		Identity.SpawnSequence = Sequence;
+		TrySettleEnemyReward(Identity);
+	}
+
+	Sequences.Reset();
+	if (EnemyRewardRun == Run)
+	{
+		for (const auto& Entry : PendingEnemyBonuses)
+		{
+			if (Entry.Value.bMatured)
+			{
+				Sequences.Add(Entry.Key);
+			}
+		}
+	}
+	Sequences.Sort();
+	for (const uint64 Sequence : Sequences)
+	{
+		TryClaimEnemyBonus(Run, Sequence);
+	}
+}
+
 bool UPlayerExperienceComponent::TrySpendGold(int32 Amount)
 {
 	if (bGoldPurchaseInProgress || Amount < 0 || CurrentGold < Amount)
@@ -141,6 +384,7 @@ bool UPlayerExperienceComponent::TrySpendGold(int32 Amount)
 	CurrentGold -= Amount;
 
 	OnGoldChanged.Broadcast(CurrentGold);
+	RetryDeferredEnemyRewards();
 
 	return true;
 }
@@ -159,6 +403,7 @@ bool UPlayerExperienceComponent::TrySpendGoldForPurchase(int32 Amount, TFunction
 	{
 		TGuardValue<bool> PurchaseGuard(bGoldPurchaseInProgress, true);
 		CurrentGold -= Amount;
+		TGuardValue<int32> ReservedRefund(ReservedPurchaseGold, Amount);
 		bCommitted = CommitPurchase();
 		if (!bCommitted)
 		{
@@ -172,6 +417,10 @@ bool UPlayerExperienceComponent::TrySpendGoldForPurchase(int32 Amount, TFunction
 	if (bNotify)
 	{
 		OnGoldChanged.Broadcast(CurrentGold);
+	}
+	if (bCommitted)
+	{
+		RetryDeferredEnemyRewards();
 	}
 	return bCommitted;
 }

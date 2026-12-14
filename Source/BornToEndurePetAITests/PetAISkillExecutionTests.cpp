@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file PetAISkillExecutionTests.cpp
  * @brief P06 액티브 스킬 적격성, 0초·지연 시전 수명, 교체 격리, Stop 정책 및 공격 재개를 검증합니다.
  */
@@ -17,12 +17,14 @@
 #include "Containers/Ticker.h"
 #include "Core/BornToEndureGameModeBase.h"
 #include "Data/CombatTypes.h"
+#include "Data/CombatStatusEffectDataAsset.h"
 #include "Data/DataTableRow/EnemyDataRow.h"
 #include "Data/DataTableRow/WeaponItemDataRow.h"
 #include "Data/PetActiveSkillDataAsset.h"
 #include "Data/PetActiveSkillEffectTypes.h"
 #include "Data/PetBaseDataAsset.h"
 #include "Data/PetFireWeaponItemDataAsset.h"
+#include "Data/WeaponEffectDataAsset.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/DataTable.h"
 #include "Engine/Engine.h"
@@ -30,9 +32,11 @@
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Item/Weapon/BaseWeapon.h"
+#include "NiagaraSystem.h"
 #include "PetAIWorldScenario.h"
 #include "StateTree.h"
 #include "Subsystem/ItemPoolSubsystem.h"
+#include "Tests/CombatExtensionFixture.h"
 #include "TimerManager.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
@@ -532,28 +536,51 @@ bool FPetP06T06aFocusAndAutoSkillTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	OwnerPlayerSkill->Target = EPetActiveSkillTarget::OwnerPlayer;
+	const FSoftObjectPath MissingDependency(TEXT("/Game/Tests/Enemies/MissingSkillDependency.MissingSkillDependency"));
+	UPetActiveSkillDataAsset* RequiredSkill = Fixture->MakeSkillCopy(
+		P06PowerShotPath, TEXT("P02_RequiredDependency"), 0.f, 0.4f, 600.f);
+	auto* OptionalPayload = EnemySkill->Effects[0].GetMutablePtr<FPetSkillProjectileEffect>();
+	auto* RequiredPayload = RequiredSkill && RequiredSkill->Effects.Num() == 1
+		? RequiredSkill->Effects[0].GetMutablePtr<FPetSkillProjectileEffect>() : nullptr;
+	if (!TestNotNull(TEXT("선택 의존성 스킬 발사체"), OptionalPayload)
+		|| !TestNotNull(TEXT("필수 의존성 스킬 발사체"), RequiredPayload))
+	{
+		return false;
+	}
+	OptionalPayload->Niagara = TSoftObjectPtr<UNiagaraSystem>(MissingDependency);
+	const auto RequiredDefinition = MakeShared<TStrongObjectPtr<UStatusWeaponEffectDataAsset>>(NewObject<UStatusWeaponEffectDataAsset>());
+	RequiredDefinition->Get()->StatusDefinition = TSoftObjectPtr<UCombatStatusEffectDataAsset>(MissingDependency);
+	FWeaponEffectBinding& RequiredBinding = RequiredPayload->OnHitEffects.AddDefaulted_GetRef();
+	RequiredBinding.BindingId = TEXT("RequiredDependency");
+	RequiredBinding.EffectId = RequiredBinding.BindingId;
+	RequiredBinding.EffectDefinition = RequiredDefinition->Get();
 
-	TSharedPtr<uint64> Seq = MakeShared<uint64>(1);
 	TSharedPtr<int32> CastEndedCount = MakeShared<int32>(0);
 	Fixture->CastHandle = Combat->OnActiveSkillCastEnded.AddLambda([CastEndedCount](const FPetActiveSkillCastResult&)
 	{
 		++(*CastEndedCount);
 	});
+	if (!TestTrue(TEXT("시험 Pet 슬롯 선택"), Fixture->Manager->SelectPetSlot(1)))
+	{
+		return false;
+	}
+	const auto Submit = [this, Fixture](const FPetCommand& Command)
+	{
+		const TArray<FPetCommandDispatchResult> Receipts = Fixture->Manager->DispatchSelected(Command);
+		TestEqual(TEXT("선택 Pet 단일 명령 영수증"), Receipts.Num(), 1);
+		return Receipts.Num() == 1 ? Receipts[0].Result : FPetCommandResult{};
+	};
 
 	FPetCommand StopCmd;
-	StopCmd.PetId = Pet->GetPetInstanceId();
-	StopCmd.OrderSequence = (*Seq)++;
 	StopCmd.Kind = EPetCommandKind::SetStop;
 	StopCmd.bEnabled = true;
-	Pet->ReceivePetCommand(StopCmd);
+	Submit(StopCmd);
 
 	// D02 완료 후 자율 AutoSkill 개입을 막아 수동 교체 검증만 격리
 	FPetCommand AutoOff;
-	AutoOff.PetId = Pet->GetPetInstanceId();
-	AutoOff.OrderSequence = (*Seq)++;
 	AutoOff.Kind = EPetCommandKind::SetAutoSkill;
 	AutoOff.bEnabled = false;
-	Pet->ReceivePetCommand(AutoOff);
+	Submit(AutoOff);
 
 	// 초기 시너지 비동기 로드 완료 대기 후 오버라이드 적용
 	const double InitDeadline = FPlatformTime::Seconds() + 0.25;
@@ -574,7 +601,7 @@ bool FPetP06T06aFocusAndAutoSkillTest::RunTest(const FString& Parameters)
 		return WaitSkillStep(Fixture, TEXT("P06_T06a_Enemy"), Deadline1);
 	}));
 
-	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, EnemyA, OwnerPlayerSkill, HealSkill, Seq, CastEndedCount]()
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, EnemyA, OwnerPlayerSkill, HealSkill, Submit, CastEndedCount, MissingDependency]()
 	{
 		APetCompanionCharacter* P = Fixture->Pet.Get();
 		UPetCombatComponent* C = P->GetCombatComponent();
@@ -583,19 +610,13 @@ bool FPetP06T06aFocusAndAutoSkillTest::RunTest(const FString& Parameters)
 			return true;
 		}
 
-		auto MakeCmd = [P, Seq](EPetCommandKind Kind)
-		{
-			FPetCommand Cmd;
-			Cmd.PetId = P->GetPetInstanceId();
-			Cmd.OrderSequence = (*Seq)++;
-			Cmd.Kind = Kind;
-			return Cmd;
-		};
+		TestNull(TEXT("선택 Niagara 참조는 해소되지 않음"), MissingDependency.ResolveObject());
 
 		// 1. 미지정 Focus → InvalidTarget
-		FPetCommand UnsetCmd = MakeCmd(EPetCommandKind::EnemySkill);
+		FPetCommand UnsetCmd;
+		UnsetCmd.Kind = EPetCommandKind::EnemySkill;
 		UnsetCmd.SkillId = TEXT("P06_T06a_Enemy");
-		const FPetCommandResult UnsetRes = P->ReceivePetCommand(UnsetCmd);
+		const FPetCommandResult UnsetRes = Submit(UnsetCmd);
 		TestEqual(TEXT("미지정 Focus 거부"), UnsetRes.Outcome, EPetCommandOutcome::Rejected);
 		TestEqual(TEXT("미지정 Focus 사유 InvalidTarget"), UnsetRes.Reason, EPetCommandReason::InvalidTarget);
 
@@ -614,37 +635,34 @@ bool FPetP06T06aFocusAndAutoSkillTest::RunTest(const FString& Parameters)
 			Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 		}
 
-		FPetCommand StaleCmd = MakeCmd(EPetCommandKind::EnemySkill);
+		FPetCommand StaleCmd = UnsetCmd;
 		StaleCmd.Enemy = StaleRef;
 		StaleCmd.SkillId = TEXT("P06_T06a_Enemy");
-		const FPetCommandResult StaleRes = P->ReceivePetCommand(StaleCmd);
+		const FPetCommandResult StaleRes = Submit(StaleCmd);
 		TestEqual(TEXT("재활성화 적 거부"), StaleRes.Outcome, EPetCommandOutcome::Rejected);
 		TestEqual(TEXT("재활성화 적 사유 TargetLost"), StaleRes.Reason, EPetCommandReason::TargetLost);
 
 		// 3. 유효 적 스냅샷 → 수락 및 1회 시전, 쿨다운 중 재요청 거부
-		FPetCommand ValidCmd = MakeCmd(EPetCommandKind::EnemySkill);
+		FPetCommand ValidCmd = UnsetCmd;
 		ValidCmd.Enemy = FCombatTargetRef::Capture(EnemyA);
 		ValidCmd.SkillId = TEXT("P06_T06a_Enemy");
-		const FPetCommandResult ValidRes = P->ReceivePetCommand(ValidCmd);
+		const FPetCommandResult ValidRes = Submit(ValidCmd);
 		TestEqual(TEXT("유효 적 스킬 수락"), ValidRes.Outcome, EPetCommandOutcome::Accepted);
 		Fixture->TickWorld(0.05f, 4);
 		TestEqual(TEXT("유효 적 스킬 1회 시전 완료"), *CastEndedCount, 1);
 		TestTrue(TEXT("시전 후 쿨다운 시작"), C->GetActiveSkillCooldownRemaining() > 0.f);
 
-		FPetCommand CooldownCmd = MakeCmd(EPetCommandKind::EnemySkill);
-		CooldownCmd.Enemy = FCombatTargetRef::Capture(EnemyA);
-		CooldownCmd.SkillId = TEXT("P06_T06a_Enemy");
-		const FPetCommandResult CooldownRes = P->ReceivePetCommand(CooldownCmd);
+		const FPetCommandResult CooldownRes = Submit(ValidCmd);
 		TestEqual(TEXT("쿨다운 중 재요청 거부"), CooldownRes.Outcome, EPetCommandOutcome::Rejected);
 		TestEqual(TEXT("쿨다운 중 거부 사유 SkillUnavailable"), CooldownRes.Reason, EPetCommandReason::SkillUnavailable);
 
 		// 4. OwnerPlayer 대상 스킬 거부
 		Fixture->TickWorld(0.1f, 6);
 		C->SetActiveSkillOverride(OwnerPlayerSkill, TEXT("T06a_OwnerPlayer"));
-		FPetCommand OwnerCmd = MakeCmd(EPetCommandKind::EnemySkill);
+		FPetCommand OwnerCmd = ValidCmd;
 		OwnerCmd.Enemy = FCombatTargetRef::Capture(EnemyA);
 		OwnerCmd.SkillId = TEXT("P06_T06a_OwnerPlayer");
-		const FPetCommandResult OwnerRes = P->ReceivePetCommand(OwnerCmd);
+		const FPetCommandResult OwnerRes = Submit(OwnerCmd);
 		TestEqual(TEXT("OwnerPlayer 스킬 거부"), OwnerRes.Outcome, EPetCommandOutcome::Rejected);
 		TestEqual(TEXT("OwnerPlayer 거부 사유 SkillUnavailable"), OwnerRes.Reason, EPetCommandReason::SkillUnavailable);
 
@@ -659,7 +677,7 @@ bool FPetP06T06aFocusAndAutoSkillTest::RunTest(const FString& Parameters)
 		return WaitSkillStep(Fixture, TEXT("P06_T06a_Heal"), Deadline2);
 	}));
 
-	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, EnemySkill, Seq, CastEndedCount]()
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, EnemySkill, Submit, CastEndedCount]()
 	{
 		APetCompanionCharacter* P = Fixture->Pet.Get();
 		UPetCombatComponent* C = P->GetCombatComponent();
@@ -668,39 +686,34 @@ bool FPetP06T06aFocusAndAutoSkillTest::RunTest(const FString& Parameters)
 			return true;
 		}
 
-		auto MakeCmd = [P, Seq](EPetCommandKind Kind)
-		{
-			FPetCommand Cmd;
-			Cmd.PetId = P->GetPetInstanceId();
-			Cmd.OrderSequence = (*Seq)++;
-			Cmd.Kind = Kind;
-			return Cmd;
-		};
-
 		// 만피 보장 후 Self 회복 거부 → 부상 적용 후 수락 및 1회 시전
 		P->Heal(9999.f);
-		FPetCommand HealFullCmd = MakeCmd(EPetCommandKind::SupportSkill);
+		FPetCommand HealFullCmd;
+		HealFullCmd.Kind = EPetCommandKind::SupportSkill;
 		HealFullCmd.SkillId = TEXT("P06_T06a_Heal");
-		const FPetCommandResult FullRes = P->ReceivePetCommand(HealFullCmd);
+		const FPetCommandResult FullRes = Submit(HealFullCmd);
 		TestEqual(TEXT("만피 Self 회복 거부"), FullRes.Outcome, EPetCommandOutcome::Rejected);
 		TestEqual(TEXT("만피 Self 회복 사유 SkillUnavailable"), FullRes.Reason, EPetCommandReason::SkillUnavailable);
 
-		P->GetStatComponent()->ApplyHealthDamage(20.f);
+		const float BeforeInjury = P->GetStatComponent()->GetCurrentHealth();
+		const float Injury = P->TakeDamage(20.f, FDamageEvent(), nullptr, nullptr);
+		TestTrue(TEXT("공통 피해 경로에서 부상 반영"),
+			Injury > 0.f && P->IsPetAlive() && P->GetStatComponent()->GetCurrentHealth() == BeforeInjury - Injury);
 		const int32 BeforeHeal = *CastEndedCount;
-		FPetCommand HealInjuredCmd = MakeCmd(EPetCommandKind::SupportSkill);
-		HealInjuredCmd.SkillId = TEXT("P06_T06a_Heal");
-		const FPetCommandResult InjuredRes = P->ReceivePetCommand(HealInjuredCmd);
+		const FPetCommandResult InjuredRes = Submit(HealFullCmd);
 		TestEqual(TEXT("부상 시 Self 회복 수락"), InjuredRes.Outcome, EPetCommandOutcome::Accepted);
 		Fixture->TickWorld(0.05f, 4);
 		TestEqual(TEXT("부상 시 Self 회복 1회 시전"), *CastEndedCount, BeforeHeal + 1);
 
 		// 6. AutoSkill 쿨다운 만료 재평가
-		FPetCommand UnstopCmd = MakeCmd(EPetCommandKind::SetStop);
+		FPetCommand UnstopCmd;
+		UnstopCmd.Kind = EPetCommandKind::SetStop;
 		UnstopCmd.bEnabled = false;
-		P->ReceivePetCommand(UnstopCmd);
-		FPetCommand AutoOnCmd = MakeCmd(EPetCommandKind::SetAutoSkill);
+		Submit(UnstopCmd);
+		FPetCommand AutoOnCmd;
+		AutoOnCmd.Kind = EPetCommandKind::SetAutoSkill;
 		AutoOnCmd.bEnabled = true;
-		P->ReceivePetCommand(AutoOnCmd);
+		Submit(AutoOnCmd);
 
 		const int32 BeforeAuto = *CastEndedCount;
 		Fixture->TickWorld(0.05f, 10);
@@ -717,11 +730,53 @@ bool FPetP06T06aFocusAndAutoSkillTest::RunTest(const FString& Parameters)
 		return WaitSkillStep(Fixture, TEXT("P06_T06a_Enemy"), Deadline3);
 	}));
 
-	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, CastEndedCount]()
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, CastEndedCount, RequiredSkill, Submit, AutoOff]()
 	{
 		const int32 BeforeSwitch = *CastEndedCount;
 		Fixture->TickWorld(0.05f, 12);
 		TestTrue(TEXT("유효 스킬 교체 후 AutoSkill 재평가 시전"), *CastEndedCount >= BeforeSwitch + 1);
+		Submit(AutoOff);
+		Fixture->TickWorld(0.05f, 12);
+		Fixture->Pet->GetCombatComponent()->SetActiveSkillOverride(RequiredSkill, TEXT("P02_Required"));
+		return true;
+	}));
+
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, EnemySkill, RequiredDefinition, Submit, Deadline = 0.0]() mutable
+	{
+		UPetCombatComponent* C = Fixture->Pet->GetCombatComponent();
+		if (Deadline == 0.0)
+		{
+			Deadline = FPlatformTime::Seconds() + 3.0;
+		}
+		if (C->IsActiveSkillLoading() && FPlatformTime::Seconds() < Deadline)
+		{
+			Fixture->TickWorld(0.02f, 1);
+			return false;
+		}
+		TestFalse(TEXT("필수 의존성 후보 로드 종료"), C->IsActiveSkillLoading());
+		TestTrue(TEXT("필수 의존성 미해소"), RequiredDefinition->Get()->StatusDefinition.Get() == nullptr);
+		TestTrue(TEXT("필수 후보 실패 후 직전 스킬과 준비 상태 유지"),
+			!C->IsActiveSkillLoadFailed() && Fixture->IsSkillReady(EnemySkill->SkillId) && C->GetEffectiveActiveSkill() == EnemySkill);
+
+		// 실제 Manager 발령에서 독립 수신자를 지원하고 일반 Actor는 거부
+		const FVector Origin = Fixture->Pet->GetActorLocation();
+		ACombatExtensionReceiver* Receiver = Fixture->World->SpawnActor<ACombatExtensionReceiver>(
+			Origin + FVector(0.f, 240.f, 0.f), FRotator::ZeroRotator);
+		AActor* Prop = Fixture->World->SpawnActor<AActor>();
+		if (TestNotNull(TEXT("명령용 독립 수신자"), Receiver) && TestNotNull(TEXT("명령 거부 대조 Actor"), Prop))
+		{
+			FPetCommand Command;
+			Command.Kind = EPetCommandKind::Attack;
+			Command.Enemy.Actor = Prop;
+			TestEqual(TEXT("일반 Actor 공격 명령 거부"), Submit(Command).Reason, EPetCommandReason::UnsupportedTarget);
+			Command.Enemy = FCombatTargetRef::Capture(Receiver);
+			TestEqual(TEXT("독립 수신자 공격 도달"), Submit(Command).Outcome, EPetCommandOutcome::Accepted);
+			Command.Kind = EPetCommandKind::EnemySkill;
+			Command.SkillId = EnemySkill->SkillId;
+			const FPetCommandResult SkillReceipt = Submit(Command);
+			TestEqual(TEXT("독립 수신자 스킬 도달"), SkillReceipt.Outcome, EPetCommandOutcome::Accepted);
+			TestEqual(TEXT("독립 수신자 스킬 거부 사유 없음"), SkillReceipt.Reason, EPetCommandReason::None);
+		}
 		Fixture->Shutdown();
 		return true;
 	}));
