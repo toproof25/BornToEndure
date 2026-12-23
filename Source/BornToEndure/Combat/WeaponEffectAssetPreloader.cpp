@@ -5,15 +5,12 @@
 #include "Combat/WeaponEffectAssetPreloader.h"
 
 #include "Async/Async.h"
-#include "Data/NiagaraDataAsset.h"
+#include "Data/CombatStatusEffectDataAsset.h"
 #include "Data/PetFireWeaponItemDataAsset.h"
-#include "Data/SoundDataAsset.h"
 #include "Data/WeaponEffectDataAsset.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StreamableManager.h"
-#include "NiagaraSystem.h"
-#include "Sound/SoundBase.h"
 #include "Item/Projectile/BaseProjectile.h"
 #include "Item/Weapon/BaseWeapon.h"
 
@@ -189,12 +186,39 @@ void FWeaponEffectAssetPreloader::OnBatchLoaded(TArray<FSoftObjectPath> Batch)
 				{
 					AddPrimaryAsset(Id);
 				}
+
+				// 발사체 DA 선택 연출 오버라이드 경로 수집
+				const FProjectilePresentationOverrides& Presentation = FireWeapon->ProjectilePresentation;
+				for (const FSoftObjectPath& OptPath : {
+					Presentation.MeshOverride.ToSoftObjectPath(),
+					Presentation.TravelNiagaraOverride.ToSoftObjectPath(),
+					Presentation.TravelSoundOverride.ToSoftObjectPath(),
+					Presentation.HitNiagaraOverride.ToSoftObjectPath(),
+					Presentation.HitSoundOverride.ToSoftObjectPath()})
+				{
+					if (!OptPath.IsNull())
+					{
+						OptionalPaths.AddUnique(OptPath);
+					}
+				}
 			}
 		}
 		else if (const UWeaponEffectDataAsset* Effect = Cast<UWeaponEffectDataAsset>(Loaded))
 		{
 			AddEffectBindings(Effect->OnHitEffects);
 			Effect->AppendRequiredAssetPaths(PendingPaths);
+			Effect->AppendOptionalAssetPaths(OptionalPaths);
+		}
+		else if (const UCombatStatusEffectDataAsset* Status = Cast<UCombatStatusEffectDataAsset>(Loaded))
+		{
+			if (!Status->ApplyNiagara.IsNull())
+			{
+				OptionalPaths.AddUnique(Status->ApplyNiagara.ToSoftObjectPath());
+			}
+			if (!Status->ApplySound.IsNull())
+			{
+				OptionalPaths.AddUnique(Status->ApplySound.ToSoftObjectPath());
+			}
 		}
 	}
 	LoadNextBatch();
@@ -221,13 +245,10 @@ void FWeaponEffectAssetPreloader::AddPrimaryAsset(const FPrimaryAssetId& Id)
 		return;
 	}
 	const FSoftObjectPath Path = UAssetManager::Get().GetPrimaryAssetPath(Id);
-	if (Path.IsNull())
+	if (!Path.IsNull())
 	{
-		DiscoveryError = FString::Printf(TEXT("효과 AssetId 경로 누락: %s"), *Id.ToString());
-		return;
+		OptionalPaths.AddUnique(Path);
 	}
-	PendingPaths.Add(Path);
-	EffectAssetTypes.Add(Path, Id.PrimaryAssetType);
 }
 
 void FWeaponEffectAssetPreloader::ValidateAndFinish(FString Error)
@@ -249,20 +270,39 @@ void FWeaponEffectAssetPreloader::ValidateAndFinish(FString Error)
 			Error = FString::Join(Errors, TEXT(" / "));
 		}
 	}
-	if (Error.IsEmpty())
+	if (Error.IsEmpty() && !bRequestedOptional)
 	{
-		for (const auto& [Path, Type] : EffectAssetTypes)
+		// 필수 준비를 통과한 다음 선택 연출만 별도로 요청
+		bRequestedOptional = true;
+		TArray<FSoftObjectPath> Batch;
+		for (const FSoftObjectPath& Path : OptionalPaths)
 		{
-			const UObject* EffectAsset = Path.ResolveObject();
-			const USoundDataAsset* Sound = Cast<USoundDataAsset>(EffectAsset);
-			const UNiagaraDataAsset* Niagara = Cast<UNiagaraDataAsset>(EffectAsset);
-			if ((Type == FPrimaryAssetType(TEXT("SoundDataAsset")) && Sound && IsValid(Sound->Sound))
-				|| (Type == FPrimaryAssetType(TEXT("NiagaraDataAsset")) && Niagara && IsValid(Niagara->Niagara)))
+			if (Batch.Num() + VisitedPaths.Num() >= MaxPreparationPaths)
 			{
-				continue;
+				break;
 			}
-			Error = FString::Printf(TEXT("FX 리소스 무효: %s"), *Path.ToString());
-			break;
+			if (!Path.IsNull() && !VisitedPaths.Contains(Path))
+			{
+				Batch.AddUnique(Path);
+			}
+		}
+		if (!Batch.IsEmpty())
+		{
+			const TWeakPtr<FWeaponEffectAssetPreloader> WeakWork = AsShared();
+			const TSharedPtr<FStreamableHandle> Handle = UAssetManager::GetStreamableManager().RequestAsyncLoad(
+				MoveTemp(Batch), FStreamableDelegate::CreateLambda([WeakWork]()
+				{
+					if (const TSharedPtr<FWeaponEffectAssetPreloader> Active = WeakWork.Pin())
+					{
+						Active->ValidateAndFinish();
+					}
+				}), FStreamableManager::DefaultAsyncLoadPriority, false, true);
+			if (Handle)
+			{
+				LoadHandles.Add(Handle);
+				Handle->StartStalledHandle();
+				return;
+			}
 		}
 	}
 

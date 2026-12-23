@@ -12,6 +12,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
+#include "Subsystem/EffectSubsystem.h"
 #include "Sound/SoundBase.h"
 
 APetSkillHealingAreaActor::APetSkillHealingAreaActor()
@@ -42,6 +43,10 @@ bool APetSkillHealingAreaActor::InitializeArea(APetCompanionCharacter& Source, c
 	GetWorldTimerManager().SetTimer(HealTimer, this, &APetSkillHealingAreaActor::ProcessHealTick, IntervalSeconds, false);
 
 	// 장판 연출과 시전 완료 사운드
+	if (!UEffectSubsystem::AreCombatCuesEnabled(World))
+	{
+		return true;
+	}
 	if (UNiagaraSystem* Niagara = Effect.Niagara.Get())
 	{
 		AreaFx = UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, Niagara, Center);

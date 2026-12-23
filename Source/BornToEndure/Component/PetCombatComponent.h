@@ -25,6 +25,42 @@ class UPetActiveSkillDataAsset;
 class APetSkillHealingAreaActor;
 class FPetActiveSkillAssetPreloader;
 
+/** 전투 대상의 적격성 평가 결과입니다. 일반 피해 가능 액터와 적 대상을 분리합니다. */
+UENUM(BlueprintType)
+enum class EPetTargetEligibility : uint8
+{
+	Eligible = 0,
+	UnsupportedTarget,
+	InvalidOrDestroyed,
+	StaleGeneration,
+	NotCombatReady,
+	WrongWorld,
+	CannotBeDamaged
+};
+
+/** 액티브 스킬 시전 종료 사유입니다. */
+UENUM(BlueprintType)
+enum class EPetActiveSkillCastEndReason : uint8
+{
+	Completed = 0,
+	EffectFailed,
+	TargetLost,
+	Cancelled,
+	InvalidState
+};
+
+/** 액티브 스킬 시전 1건의 세대별 종료 결과입니다. */
+struct BORNTOENDURE_API FPetActiveSkillCastResult
+{
+	uint32 CastGeneration = 0;
+	FName SkillId = NAME_None;
+	EPetActiveSkillCastEndReason EndReason = EPetActiveSkillCastEndReason::InvalidState;
+	bool bWasSynchronous = false;
+};
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnActiveSkillCastEnded, const FPetActiveSkillCastResult&);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnEffectiveActiveSkillChanged, const UPetActiveSkillDataAsset*, uint32);
+
 struct FPetActiveSkillDebugInfo
 {
 	FName DefaultSkillId = NAME_None;
@@ -126,11 +162,36 @@ public:
 	void SetActiveSkillOverride(TSoftObjectPtr<UPetActiveSkillDataAsset> Skill, FName SourceId);
 	bool CanUseActiveSkill(const FCombatTargetRef& Target) const;
 	bool TryUseActiveSkill(const FCombatTargetRef& Target);
+	/**
+	 * 액티브 스킬 시전을 시작하고 세대 번호와 0초 동기 완료 결과를 반환합니다.
+	 * @param Target 고정 세대 대상 참조
+	 * @param OutCastGeneration 승인 시 증가된 시전 세대 번호
+	 * @param OutImmediateResult 0초 동기 완료 시 즉시 확정된 종료 결과
+	 * @return 시전 시작 승인 여부
+	 */
+	bool TryUseActiveSkillWithGeneration(const FCombatTargetRef& Target, uint32& OutCastGeneration,
+		TOptional<FPetActiveSkillCastResult>& OutImmediateResult);
 	void CancelActiveSkill();
 	void ClearActiveSkillEffects();
 	float GetActiveSkillCooldownRemaining() const;
 	FName GetDefaultActiveSkillId() const;
 	FPetActiveSkillDebugInfo GetActiveSkillDebugInfo() const;
+
+	const UPetActiveSkillDataAsset* GetEffectiveActiveSkill() const { return EffectiveActiveSkill.Get(); }
+	uint32 GetEffectiveActiveSkillLoadGeneration() const { return ActiveSkillLoadGeneration; }
+	bool IsActiveSkillLoading() const { return ActiveSkillLoadRequest.IsValid(); }
+	/** 후보 준비가 실패했고 사용할 수 있는 스킬이 없음을 나타냅니다. */
+	bool IsActiveSkillLoadFailed() const { return bActiveSkillLoadFailed; }
+	bool IsCastingActiveSkill() const { return ActiveSkillCast.IsSet(); }
+	uint32 GetActiveSkillCastGeneration() const { return ActiveSkillCastGeneration; }
+	bool HasActiveTimedEffectForSkill(FName SkillId) const;
+	/** 사거리 조건을 제외하고 현재 스킬 대상 적격성(적/Self 조건)을 검사합니다. */
+	bool IsActiveSkillTargetEligibleIgnoringRange(const UPetActiveSkillDataAsset& Skill, const FCombatTargetRef& Target) const;
+
+	/** 시전 정리 직후 1회 발행되는 세대별 시전 종료 알림입니다. */
+	FOnActiveSkillCastEnded OnActiveSkillCastEnded;
+	/** 유효 스킬 교체·해제 또는 스킬 준비 불가 확정 시 발행합니다. 유지된 스킬에는 발행하지 않습니다. */
+	FOnEffectiveActiveSkillChanged OnEffectiveActiveSkillChanged;
 
 	void StartAttack();
 	void StopAttack();
@@ -147,6 +208,8 @@ public:
 private:
 
 	void CompleteActiveSkillCast(uint32 ExpectedGeneration);
+	TOptional<FPetActiveSkillCastResult> CompleteActiveSkillCastInternal(uint32 ExpectedGeneration, bool bWasSynchronous);
+	void FinalizeActiveSkillCastEnd(const FPetActiveSkillCastResult& Result);
 	void RefreshActiveSkillLoad();
 	void ExpireTimedSkillEffect(FName SkillId, FGuid SourceId);
 	bool HasGuaranteedHitEffects() const;
@@ -245,14 +308,39 @@ private:
 
 public:
 
+	/**
+	 * 대상 참조의 세대·월드·전투 준비·피해 허용 여부를 사거리와 분리해 판정합니다.
+	 * @return ABaseEnemyCharacter가 아닌 일반 액터는 UnsupportedTarget을 반환합니다.
+	 */
+	static EPetTargetEligibility EvaluateCombatTargetEligibility(const FCombatTargetRef& TargetRef, const UWorld* World);
+
+	/** 고정된 세대 참조가 현재 월드에서 공격 가능한 적이며 XY 사거리 안에 있는지 검사합니다. */
+	bool IsValidAttackTargetRef(const FCombatTargetRef& TargetRef) const;
+
+	/** StateTree Attacking Leaf가 고정 세대 대상과 토큰으로 일반 공격 발사 권한을 부여합니다. */
+	bool GrantNormalAttackAuthority(const FCombatTargetRef& TargetRef, uint64 AuthorityToken);
+
+	/**
+	 * 일반 공격 발사 권한을 회수하고 타이머·대상·Focus를 정리합니다.
+	 * @param ExpectedToken 0이면 무조건 회수하고, 0이 아니면 현재 활성 토큰과 일치할 때만 회수합니다.
+	 */
+	void RevokeNormalAttackAuthority(uint64 ExpectedToken = 0);
+
+	/** 현재 유효한 일반 공격 발사 권한 보유 여부를 반환합니다. */
+	bool HasNormalAttackAuthority() const { return bHasNormalAttackAuthority; }
+
 	/** 현재 월드의 준비된 적이며 피해 허용·최종 2D 사거리 안에 있는지 검사합니다. */
 	bool IsValidAttackTarget(AActor* Target) const;
 	void SetAttackTarget(AActor* NewTarget);
 	void ClearAttackTarget();
-	AActor* GetCurrentTarget() const { return CurrentTarget.Get(); }
+	AActor* GetCurrentTarget() const;
 
 private:
 
+	FCombatTargetRef CurrentTargetRef;
 	TWeakObjectPtr<AActor> CurrentTarget;
+	bool bHasNormalAttackAuthority = false;
+	uint64 NormalAttackAuthorityToken = 0;
+	bool bOwnsGameplayFocus = false;
 
 };

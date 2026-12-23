@@ -105,11 +105,11 @@ EDataValidationResult UPetActiveSkillDataAsset::IsDataValid(FDataValidationConte
 			Context.AddError(FText::FromString(TEXT("생성 가능한 스킬 전용 발사체 클래스를 지정해야 합니다.")));
 			return EDataValidationResult::Invalid;
 		}
-		return UWeaponEffectDataAsset::ValidateBindings(*this, Projectile->OnHitEffects, {}, Context);
+		return UWeaponEffectDataAsset::ValidateBindings(*this, Projectile->OnHitEffects, {}, Context, false);
 	}
 	if (const auto* AreaDamage = Effect.GetPtr<FPetSkillAreaDamageEffect>())
 	{
-		return UWeaponEffectDataAsset::ValidateBindings(*this, AreaDamage->OnHitEffects, {}, Context);
+		return UWeaponEffectDataAsset::ValidateBindings(*this, AreaDamage->OnHitEffects, {}, Context, false);
 	}
 	return EDataValidationResult::Valid;
 }

@@ -1,6 +1,6 @@
 ﻿/**
 * @file SpawnEnemyDataRow.h
-* @brief DT_SpawnEnemyDataTable의 행을 구성하는 DaraRow
+* @brief DT_SpawnEnemyDataTable의 행을 구성하는 DataRow
 */
 
 #pragma once
@@ -37,6 +37,10 @@ struct FSpawnEnemyDataRow : public FTableRowBase
 
 	UPROPERTY(EditAnywhere)
 	TArray<FEnemySpawnEntry> Enemies;
+
+	/** 마지막 콘텐츠 행 지정. 반복 중에도 실제 웨이브 번호는 증가합니다. */
+	UPROPERTY(EditAnywhere)
+	bool bFinalWave = false;
 
 };
 

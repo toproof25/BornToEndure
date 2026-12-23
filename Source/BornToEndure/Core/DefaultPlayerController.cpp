@@ -1,13 +1,15 @@
 ﻿/**
  * @file DefaultPlayerController.cpp
- * @brief 플레이어 입력과 상점 구매 및 UI 전환을 처리합니다.
+ * @brief 플레이어 입력, Pet 명령 대상의 Focus 스냅샷과 상점 및 UI를 처리합니다.
  */
 
 #include "Core/DefaultPlayerController.h"
 #include "UI/ItemStoreWidget.h"
 
 #include "EnhancedInputSubsystems.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Kismet/GameplayStatics.h"
+#include "NavigationSystem.h"
 
 #include "UI/LevelUpRewardWidget.h"
 #include "UI/PlayerHUDWidget.h"
@@ -15,17 +17,74 @@
 
 #include "Data/GameTypes.h"
 #include "Data/DataTableRow/ItemDataRow.h"
+#include "Data/PetActiveSkillDataAsset.h"
 #include "Subsystem/ItemPoolSubsystem.h"
 #include "PlayerState/CombatPlayerState.h"
 
 #include "Component/PlayerExperienceComponent.h"
 #include "Component/PlayerHealthComponent.h"
+#include "Component/PetCombatComponent.h"
 #include "Component/PetManagerComponent.h"
 #include "Component/PetItemComponent.h"
 
 #include "Character/Pet/PetCompanionCharacter.h"
+#include "Combat/CombatReceiver.h"
 #include "Character/Player/PlayerCharacter.h"
 
+#if !UE_BUILD_SHIPPING
+#include "imgui.h"
+#endif
+
+
+TOptional<FPetCommandFocus> ADefaultPlayerController::SetFocusTarget(AActor* Target)
+{
+	if (!GetWorld() || !IsValid(Target) || Target->IsActorBeingDestroyed() || Target->GetWorld() != GetWorld())
+	{
+		return {};
+	}
+
+	// Enemy는 선택 시점의 전투 세대까지 고정
+	FPetCommandFocus Focus;
+	Focus.Actor = Target;
+	if (ICombatReceiver::GetSide(Target) == ECombatSide::Enemy)
+	{
+		Focus.Enemy = FCombatTargetRef::Capture(Target);
+		if (!Focus.Enemy.IsCurrent())
+		{
+			return {};
+		}
+	}
+
+	PetCommandFocus = Focus;
+	if (!IsActorBeingDestroyed() && GetWorld() && !GetWorld()->bIsTearingDown)
+	{
+		OnPetCommandFocusChanged.Broadcast(PetCommandFocus);
+	}
+	return Focus;
+}
+
+void ADefaultPlayerController::ClearFocusTarget()
+{
+	const bool bWasSet = PetCommandFocus.IsSet();
+	PetCommandFocus.Reset();
+	if (bWasSet && !IsActorBeingDestroyed() && GetWorld() && !GetWorld()->bIsTearingDown)
+	{
+		OnPetCommandFocusChanged.Broadcast(PetCommandFocus);
+	}
+}
+
+TOptional<FPetCommandFocus> ADefaultPlayerController::CaptureFocusTarget() const
+{
+	const AActor* Target = PetCommandFocus.IsSet() ? PetCommandFocus->Actor.Get() : nullptr;
+	if (!GetWorld() || !IsValid(Target) || Target->IsActorBeingDestroyed() || Target->GetWorld() != GetWorld()
+		|| (PetCommandFocus->Enemy.Actor.IsValid() && (!PetCommandFocus->Enemy.IsCurrent()
+			|| ICombatReceiver::GetSide(Target) != ECombatSide::Enemy)))
+	{
+		return {};
+	}
+
+	return PetCommandFocus;
+}
 
 void ADefaultPlayerController::SetGameInputMode()
 {
@@ -48,7 +107,11 @@ void ADefaultPlayerController::SetUIInputMode(UUserWidget* WidgetToFocus, bool b
 	if (!WidgetToFocus) return;
 	
 	FInputModeUIOnly InputMode;
-	InputMode.SetWidgetToFocus(WidgetToFocus->TakeWidget());
+	const TSharedRef<SWidget> SlateWidget = WidgetToFocus->TakeWidget();
+	if (SlateWidget->SupportsKeyboardFocus())
+	{
+		InputMode.SetWidgetToFocus(SlateWidget);
+	}
 	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
 
 	SetInputMode(InputMode);
@@ -112,11 +175,527 @@ void ADefaultPlayerController::TravelToLobbyLevel()
 
 void ADefaultPlayerController::HandleTabToggleInput()
 {
-	if (bStoreOpen) return;
+	if (bStoreOpen || !PlayerHUDWidgetInstance)
+	{
+		return;
+	}
 	bool bIsPetDetailWidgetVisible = PlayerHUDWidgetInstance->TogglePetDetailWidget();
 	if (bIsPetDetailWidgetVisible) SetGameAndUIInputMode(PlayerHUDWidgetInstance, true, false, true);
 	else SetGameInputMode();
 	UE_LOG(LogTemp, Log, TEXT("[ADefaultPlayerController] TabToggle Input Handled: PetDetailWidget visibility toggled."));
+}
+
+bool ADefaultPlayerController::CanProcessGameplayPetCommands() const
+{
+	const UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || IsActorBeingDestroyed() || IsPaused() || bStoreOpen)
+	{
+		return false;
+	}
+
+	if (PlayerHUDWidgetInstance && (PlayerHUDWidgetInstance->IsPetDetailVisible() || PlayerHUDWidgetInstance->IsLevelUpRewardOpen()))
+	{
+		return false;
+	}
+
+	// Slate 편집 텍스트 위젯 포커스 중이면 단축키 소비 방지
+	if (FSlateApplication::IsInitialized())
+	{
+		const auto IsEditableTextWidget = [](const TSharedPtr<SWidget>& Widget) -> bool
+		{
+			if (!Widget.IsValid())
+			{
+				return false;
+			}
+			const FName Type = Widget->GetType();
+			return Type == TEXT("SEditableText")
+				|| Type == TEXT("SMultiLineEditableText")
+				|| Type == TEXT("SEditableTextBox");
+		};
+
+		const FSlateApplication& SlateApp = FSlateApplication::Get();
+		if (IsEditableTextWidget(SlateApp.GetKeyboardFocusedWidget())
+			|| IsEditableTextWidget(SlateApp.GetUserFocusedWidget(0)))
+		{
+			return false;
+		}
+	}
+
+#if !UE_BUILD_SHIPPING
+	if (ImGui::GetCurrentContext())
+	{
+		const ImGuiIO& IO = ImGui::GetIO();
+		if (IO.WantCaptureKeyboard || IO.WantTextInput)
+		{
+			return false;
+		}
+	}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+	if (bForceImGuiKeyboardCaptureForTest)
+	{
+		return false;
+	}
+#endif
+
+	return true;
+}
+
+UPetManagerComponent* ADefaultPlayerController::GetPetManagerComponent() const
+{
+	APawn* ControlledPawn = GetPawn();
+	return IsValid(ControlledPawn) && !ControlledPawn->IsActorBeingDestroyed()
+		? ControlledPawn->FindComponentByClass<UPetManagerComponent>()
+		: nullptr;
+}
+
+AActor* ADefaultPlayerController::TraceAimTargetActor() const
+{
+	const UWorld* World = GetWorld();
+	const APawn* ControlledPawn = GetPawn();
+	if (!World || !IsValid(ControlledPawn))
+	{
+		return nullptr;
+	}
+
+	FVector ViewLocation = FVector::ZeroVector;
+	FRotator ViewRotation = FRotator::ZeroRotator;
+	GetPlayerViewPoint(ViewLocation, ViewRotation);
+	const FVector TraceEnd = ViewLocation + (ViewRotation.Vector() * 5000.f);
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(PetCommandAimTrace), false, ControlledPawn);
+	if (const UPetManagerComponent* Manager = GetPetManagerComponent())
+	{
+		for (const APetCompanionCharacter* Pet : Manager->GetPetList())
+		{
+			if (IsValid(Pet))
+			{
+				Params.AddIgnoredActor(Pet);
+			}
+		}
+	}
+
+	// 적 전용 채널 우선 스윕 후 일반 가시 채널 확인
+	FHitResult HitResult;
+	const FCollisionShape AimSphere = FCollisionShape::MakeSphere(20.f);
+	if (World->SweepSingleByChannel(HitResult, ViewLocation, TraceEnd, FQuat::Identity, ECC_GameTraceChannel3, AimSphere, Params)
+		&& IsValid(HitResult.GetActor()))
+	{
+		return HitResult.GetActor();
+	}
+
+	if (World->LineTraceSingleByChannel(HitResult, ViewLocation, TraceEnd, ECC_Visibility, Params)
+		&& IsValid(HitResult.GetActor()))
+	{
+		return HitResult.GetActor();
+	}
+
+	return nullptr;
+}
+
+bool ADefaultPlayerController::TraceGuardTargetLocation(FVector& OutLocation) const
+{
+	const UWorld* World = GetWorld();
+	const APawn* ControlledPawn = GetPawn();
+	if (!World || !IsValid(ControlledPawn))
+	{
+		return false;
+	}
+
+	FVector ViewLocation = FVector::ZeroVector;
+	FRotator ViewRotation = FRotator::ZeroRotator;
+	GetPlayerViewPoint(ViewLocation, ViewRotation);
+	const FVector TraceEnd = ViewLocation + (ViewRotation.Vector() * 5000.f);
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(PetCommandGuardTrace), false, ControlledPawn);
+	if (const UPetManagerComponent* Manager = GetPetManagerComponent())
+	{
+		for (const APetCompanionCharacter* Pet : Manager->GetPetList())
+		{
+			if (IsValid(Pet))
+			{
+				Params.AddIgnoredActor(Pet);
+			}
+		}
+	}
+
+	FHitResult HitResult;
+	if (World->LineTraceSingleByChannel(HitResult, ViewLocation, TraceEnd, ECC_Visibility, Params) && HitResult.bBlockingHit)
+	{
+		OutLocation = HitResult.ImpactPoint;
+		return true;
+	}
+
+	OutLocation = ControlledPawn->GetActorLocation();
+	return true;
+}
+
+bool ADefaultPlayerController::HandlePetSelectSlotInput(int32 SlotNumber)
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return false;
+	}
+
+	UPetManagerComponent* Manager = GetPetManagerComponent();
+	return Manager ? Manager->SelectPetSlot(SlotNumber) : false;
+}
+
+bool ADefaultPlayerController::HandlePetSelectAllInput()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return false;
+	}
+
+	UPetManagerComponent* Manager = GetPetManagerComponent();
+	if (!Manager)
+	{
+		return false;
+	}
+
+	Manager->SelectAllPetSlots();
+	return Manager->IsAllSlotsSelected();
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::HandlePetTacticFollowInput()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	UPetManagerComponent* Manager = GetPetManagerComponent();
+	if (!Manager)
+	{
+		return {};
+	}
+
+	FPetCommand Command;
+	Command.Kind = EPetCommandKind::SetTactic;
+	Command.Tactic = EPetTactic::Follow;
+	return Manager->DispatchSelected(Command);
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::HandlePetTacticFreeInput()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	UPetManagerComponent* Manager = GetPetManagerComponent();
+	if (!Manager)
+	{
+		return {};
+	}
+
+	FPetCommand Command;
+	Command.Kind = EPetCommandKind::SetTactic;
+	Command.Tactic = EPetTactic::Free;
+	return Manager->DispatchSelected(Command);
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::HandlePetTacticGuardInput()
+{
+	FVector TargetPoint = FVector::ZeroVector;
+	if (!CanProcessGameplayPetCommands() || !TraceGuardTargetLocation(TargetPoint))
+	{
+		return {};
+	}
+
+	return TryIssuePetGuardAtLocation(TargetPoint);
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::TryIssuePetGuardAtLocation(const FVector& WorldPoint)
+{
+	if (!CanProcessGameplayPetCommands() || WorldPoint.ContainsNaN())
+	{
+		return {};
+	}
+
+	const UWorld* World = GetWorld();
+	UPetManagerComponent* Manager = GetPetManagerComponent();
+	const UNavigationSystemV1* NavSystem = World ? FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) : nullptr;
+	if (!Manager || !NavSystem)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] Guard 지점 검증 실패: Manager 또는 NavSystem 없음"));
+		return {};
+	}
+
+	// NavMesh 투영 실패 시 기존 Guard 전술·앵커·마커를 변경하지 않고 거부
+	FNavLocation ProjectedLocation;
+	const FVector QueryExtent(200.f, 200.f, 300.f);
+	if (!NavSystem->ProjectPointToNavigation(WorldPoint, ProjectedLocation, QueryExtent))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] Guard 지점 Nav 투영 실패: %s"), *WorldPoint.ToCompactString());
+		return {};
+	}
+
+	FPetCommand Command;
+	Command.Kind = EPetCommandKind::SetTactic;
+	Command.Tactic = EPetTactic::Guard;
+	Command.GuardLocation = ProjectedLocation.Location;
+	return Manager->DispatchSelected(Command);
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::HandlePetStopToggleInput()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	UPetManagerComponent* Manager = GetPetManagerComponent();
+	if (!Manager)
+	{
+		return {};
+	}
+
+	// 선택된 Pet 중 하나라도 정지 중이 아니면 Stop 켜기, 모두 정지 중이면 해제
+	bool bAnySelected = false;
+	bool bAllStopped = true;
+	for (int32 SlotNumber = 1; SlotNumber <= 4; ++SlotNumber)
+	{
+		if (!Manager->IsAllSlotsSelected() && Manager->GetSelectedSlot() != SlotNumber)
+		{
+			continue;
+		}
+		const APetCompanionCharacter* Pet = Manager->GetPetInSlot(SlotNumber);
+		if (IsValid(Pet))
+		{
+			bAnySelected = true;
+			bAllStopped &= Pet->GetCommandState().bStop;
+		}
+	}
+
+	FPetCommand Command;
+	Command.Kind = EPetCommandKind::SetStop;
+	Command.bEnabled = bAnySelected ? !bAllStopped : true;
+	return Manager->DispatchSelected(Command);
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::HandlePetAutoSkillToggleInput()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	UPetManagerComponent* Manager = GetPetManagerComponent();
+	if (!Manager)
+	{
+		return {};
+	}
+
+	// 선택된 Pet이 모두 AutoSkill ON이면 OFF로, 하나라도 OFF면 ON으로 전환
+	bool bAnySelected = false;
+	bool bAllAutoSkill = true;
+	for (int32 SlotNumber = 1; SlotNumber <= 4; ++SlotNumber)
+	{
+		if (!Manager->IsAllSlotsSelected() && Manager->GetSelectedSlot() != SlotNumber)
+		{
+			continue;
+		}
+		const APetCompanionCharacter* Pet = Manager->GetPetInSlot(SlotNumber);
+		if (IsValid(Pet))
+		{
+			bAnySelected = true;
+			bAllAutoSkill &= Pet->GetCommandState().bAutoSkill;
+		}
+	}
+
+	FPetCommand Command;
+	Command.Kind = EPetCommandKind::SetAutoSkill;
+	Command.bEnabled = bAnySelected ? !bAllAutoSkill : true;
+	return Manager->DispatchSelected(Command);
+}
+
+TOptional<FPetCommandFocus> ADefaultPlayerController::HandlePetSetFocusInput()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	return TryIssuePetFocusTarget(TraceAimTargetActor());
+}
+
+TOptional<FPetCommandFocus> ADefaultPlayerController::TryIssuePetFocusTarget(AActor* Target)
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	return SetFocusTarget(Target);
+}
+
+bool ADefaultPlayerController::HandlePetClearFocusInput()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return false;
+	}
+
+	ClearFocusTarget();
+	return true;
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::HandlePetAttackInput()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	if (CaptureFocusTarget().IsSet())
+	{
+		return TryIssuePetAttackFromCurrentFocus();
+	}
+
+	return TryIssuePetCombinedFocusAttack(TraceAimTargetActor());
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::TryIssuePetAttackFromCurrentFocus()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	UPetManagerComponent* Manager = GetPetManagerComponent();
+	if (!Manager)
+	{
+		return {};
+	}
+
+	FPetCommand Command;
+	Command.Kind = EPetCommandKind::Attack;
+	if (const TOptional<FPetCommandFocus> Focus = CaptureFocusTarget(); Focus.IsSet())
+	{
+		Command.Enemy = Focus->Enemy.IsCurrent() ? Focus->Enemy : FCombatTargetRef::Capture(Focus->Actor.Get());
+		if (!Command.Enemy.Actor.IsValid())
+		{
+			Command.Enemy.Actor = Focus->Actor;
+		}
+	}
+	return Manager->DispatchSelected(Command);
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::TryIssuePetCombinedFocusAttack(AActor* Target)
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	// 복합 명령은 신규 Focus 지정이 성공한 경우에만 새 스냅샷으로 공격 발령
+	const TOptional<FPetCommandFocus> NewFocus = SetFocusTarget(Target);
+	if (!NewFocus.IsSet())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] 복합 Focus+Attack 거부: Focus 지정 실패"));
+		return {};
+	}
+
+	return TryIssuePetAttackFromCurrentFocus();
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::HandlePetUseSkillInput()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	UPetManagerComponent* Manager = GetPetManagerComponent();
+	if (!Manager)
+	{
+		return {};
+	}
+
+	// 선택된 슬롯에서 사용 가능한 유효 스킬 메타(Enemy vs Support)를 우선 탐색
+	const UPetActiveSkillDataAsset* TemplateSkill = nullptr;
+	const UPetActiveSkillDataAsset* FallbackSkill = nullptr;
+	for (int32 SlotNumber = 1; SlotNumber <= 4; ++SlotNumber)
+	{
+		if (!Manager->IsAllSlotsSelected() && Manager->GetSelectedSlot() != SlotNumber)
+		{
+			continue;
+		}
+		const APetCompanionCharacter* Pet = Manager->GetPetInSlot(SlotNumber);
+		const UPetCombatComponent* Combat = IsValid(Pet) ? Pet->GetCombatComponent() : nullptr;
+		const UPetActiveSkillDataAsset* Skill = IsValid(Combat) ? Combat->GetEffectiveActiveSkill() : nullptr;
+		if (!IsValid(Skill))
+		{
+			continue;
+		}
+		if (!FallbackSkill)
+		{
+			FallbackSkill = Skill;
+		}
+		if (Pet->IsPetReady() && Pet->IsPetAlive() && Combat->GetActiveSkillCooldownRemaining() <= 0.f
+			&& !Combat->IsActiveSkillLoading() && !Combat->IsActiveSkillLoadFailed())
+		{
+			TemplateSkill = Skill;
+			break;
+		}
+	}
+
+	const UPetActiveSkillDataAsset* ResolvedSkill = TemplateSkill ? TemplateSkill : FallbackSkill;
+	FPetCommand Command;
+	Command.Kind = (ResolvedSkill && ResolvedSkill->Target == EPetActiveSkillTarget::Self)
+		? EPetCommandKind::SupportSkill
+		: EPetCommandKind::EnemySkill;
+	Command.SkillId = ResolvedSkill ? ResolvedSkill->SkillId : NAME_None;
+
+	if (const TOptional<FPetCommandFocus> Focus = CaptureFocusTarget(); Focus.IsSet())
+	{
+		Command.Enemy = Focus->Enemy.IsCurrent() ? Focus->Enemy : FCombatTargetRef::Capture(Focus->Actor.Get());
+		if (!Command.Enemy.Actor.IsValid())
+		{
+			Command.Enemy.Actor = Focus->Actor;
+		}
+	}
+
+	return Manager->DispatchSelected(Command);
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::HandlePetRecallInput()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	UPetManagerComponent* Manager = GetPetManagerComponent();
+	if (!Manager)
+	{
+		return {};
+	}
+
+	FPetCommand Command;
+	Command.Kind = EPetCommandKind::Recall;
+	return Manager->DispatchSelected(Command);
+}
+
+TArray<FPetCommandDispatchResult> ADefaultPlayerController::HandlePetResetInput()
+{
+	if (!CanProcessGameplayPetCommands())
+	{
+		return {};
+	}
+
+	UPetManagerComponent* Manager = GetPetManagerComponent();
+	if (!Manager)
+	{
+		return {};
+	}
+
+	FPetCommand Command;
+	Command.Kind = EPetCommandKind::Reset;
+	return Manager->DispatchSelected(Command);
 }
 
 void ADefaultPlayerController::HandleMerchantInteraction()
@@ -184,6 +763,7 @@ void ADefaultPlayerController::OnPossess(APawn* InPawn)
 void ADefaultPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	CloseItemStore(false);
+	OnPetCommandFocusChanged.Clear();
 	if (PlayerExpComp && PlayerHUDWidgetInstance)
 	{
 		PlayerExpComp->OnChangeExpDelegate.RemoveAll(PlayerHUDWidgetInstance);
@@ -195,6 +775,11 @@ void ADefaultPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void ADefaultPlayerController::SetUpDelegates()
 {
+	if (!GetLocalPlayer())
+	{
+		return;
+	}
+
 	if (!PlayerHUDWidgetInstance)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] PlayerHUDWidgetInstance is null. Cannot set up delegates."));
@@ -248,6 +833,11 @@ void ADefaultPlayerController::SetUpPlayerInputMode()
 
 void ADefaultPlayerController::SetUpPlayerHUDWidget()
 {
+	if (!GetLocalPlayer())
+	{
+		return;
+	}
+
 	// Player 메인 UI 적용
 	if (PlayerHUDWidgetClass)
 	{
@@ -262,9 +852,7 @@ void ADefaultPlayerController::SetUpPlayerHUDWidget()
 void ADefaultPlayerController::HandlePlayerDeath()
 {
 	CloseItemStore(false);
-	UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] Player has died. Handling death."));
-	// 플레이어가 죽었을 때 처리할 로직을 여기에 추가
-	// 예: 게임 오버 화면 표시, 리스폰 처리 등
+	UE_LOG(LogTemp, Display, TEXT("[ADefaultPlayerController] 플레이어 사망 처리"));
 }
 
 void ADefaultPlayerController::LevelUpHandler(int32 NewLevel)
@@ -283,7 +871,10 @@ void ADefaultPlayerController::LevelUpHandler(int32 NewLevel)
 	LevelUpData.RandomItemHandles = ItemPool->GetRandomItemData(3); /// 레벨업 보상으로 3개의 랜덤 아이템을 가져옴
 	UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] LevelUpHandler: 가져온 랜덤 아이템 개수 - %d"), LevelUpData.RandomItemHandles.Num());
 
-	PlayerHUDWidgetInstance->ShowLevelUpWidget(LevelUpData); /// PlayerHUDWidget에 레벨업 보상 창 활성화 요청
+	if (PlayerHUDWidgetInstance)
+	{
+		PlayerHUDWidgetInstance->ShowLevelUpWidget(LevelUpData); /// PlayerHUDWidget에 레벨업 보상 창 활성화 요청
+	}
 }
 
 void ADefaultPlayerController::RerollStoreItems()
@@ -294,7 +885,7 @@ void ADefaultPlayerController::RerollStoreItems()
 	}
 
 	UItemPoolSubsystem* Pool = GetGameInstance() ? GetGameInstance()->GetSubsystem<UItemPoolSubsystem>() : nullptr;
-	if (!Pool || !Pool->WeaponDataTable)
+	if (!Pool || (!Pool->WeaponDataTable && !Pool->StatDataTable))
 	{
 		CloseItemStore();
 		return;
@@ -303,27 +894,27 @@ void ADefaultPlayerController::RerollStoreItems()
 	CancelPendingStorePurchase();
 	TArray<FItemDataHandle> Offers;
 	TArray<int32> Prices;
-	StoreItemIDs.Empty();
+	StoreOffers.Empty();
 	StoreSold.Empty();
 
-	// 추첨한 무기 중 유효한 상품만 이번 상점 목록에 등록합니다.
-	for (const FItemDataHandle& Handle : Pool->GetRandomWeaponItemData(StoreOfferCount))
+	// 추첨한 무기·스탯 아이템 중 유효한 상품만 이번 상점 목록에 등록합니다.
+	for (const FItemDataHandle& Handle : Pool->GetRandomStoreItemData(StoreOfferCount))
 	{
-		const FWeaponItemDataRow* Row = Pool->GetWeaponItemDataRowByID(Handle.ItemRowName);
-		if (!Row || Handle.ItemType != EItemType::Weapon || Row->ItemCost < 0)
+		const FItemDataRow* Row = Pool->GetItemDataRowByID(Handle.ItemType, Handle.ItemRowName);
+		if (!Row || Row->ItemCost < 0)
 		{
 			continue;
 		}
 
 		Offers.Add(Handle);
 		Prices.Add(Row->ItemCost);
-		StoreItemIDs.Add(Handle.ItemRowName);
+		StoreOffers.Add(Handle);
 		StoreSold.Add(false);
 	}
 
 	if (Offers.IsEmpty())
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] 상점 상품 표시 실패: 무기 데이터가 없습니다."));
+		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] 상점 상품 표시 실패: 유효한 상품 데이터가 없습니다."));
 		CloseItemStore();
 		return;
 	}
@@ -331,17 +922,15 @@ void ADefaultPlayerController::RerollStoreItems()
 	// 구성한 상품 목록을 위젯에 전달합니다.
 	if (!ItemStoreWidgetInstance->DisplayOffers(Offers, Prices))
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] 상점 상품 표시 실패: !ItemStoreWidgetInstance->DisplayOffers(Offers, Prices) 무기 데이터와 위젯 클래스 설정을 확인하세요."));
+		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] 상점 상품 표시 실패: DisplayOffers 호출 실패"));
 		CloseItemStore();
 	}
-
-
 }
 
 void ADefaultPlayerController::PurchaseStoreItem(int32 Index)
 {
 	if (!bStoreOpen || bStorePurchaseInProgress || !PlayerExpComp ||
-		!StoreItemIDs.IsValidIndex(Index) || !StoreSold.IsValidIndex(Index) || StoreSold[Index])
+		!StoreOffers.IsValidIndex(Index) || !StoreSold.IsValidIndex(Index) || StoreSold[Index])
 	{
 		return;
 	}
@@ -354,14 +943,54 @@ void ADefaultPlayerController::PurchaseStoreItem(int32 Index)
 	}
 
 	UItemPoolSubsystem* Pool = GetGameInstance() ? GetGameInstance()->GetSubsystem<UItemPoolSubsystem>() : nullptr;
-	const FWeaponItemDataRow* Row = Pool ? Pool->GetWeaponItemDataRowByID(StoreItemIDs[Index]) : nullptr;
+	const FItemDataHandle Offer = StoreOffers[Index];
+
+	// 스탯 아이템은 대기 중인 무기 준비를 취소하고 동기 거래로 즉시 지급
+	if (Offer.ItemType == EItemType::Stat)
+	{
+		const FStatItemDataRow* StatRow = Pool ? Pool->GetStatItemDataRowByID(Offer.ItemRowName) : nullptr;
+		if (!StatRow || StatRow->ItemCost < 0 || PlayerExpComp->GetCurrentGold() < StatRow->ItemCost)
+		{
+			return;
+		}
+
+		CancelPendingStorePurchase();
+		UItemStoreWidget* ActiveStoreWidget = ItemStoreWidgetInstance.Get();
+		TGuardValue<bool> PurchaseGuard(bStorePurchaseInProgress, true);
+		const bool bPurchased = PlayerExpComp->TrySpendGoldForPurchase(StatRow->ItemCost, [&]()
+		{
+			StoreSold[Index] = true;
+			const bool bGranted = PetManager->TryGiveItemToPet(Pet, Offer);
+			if (!bGranted && bStoreOpen && ItemStoreWidgetInstance.Get() == ActiveStoreWidget && StoreSold.IsValidIndex(Index))
+			{
+				StoreSold[Index] = false;
+			}
+			return bGranted;
+		});
+		if (bPurchased && bStoreOpen && ItemStoreWidgetInstance.Get() == ActiveStoreWidget
+			&& StoreSold.IsValidIndex(Index) && StoreOffers.IsValidIndex(Index)
+			&& StoreOffers[Index].ItemType == EItemType::Stat && StoreOffers[Index].ItemRowName == Offer.ItemRowName)
+		{
+			ItemStoreWidgetInstance->MarkSold(Index);
+		}
+		UE_LOG(LogTemp, Display, TEXT("[ADefaultPlayerController] 상점 스탯 구매 행=%s 비용=%d 성공=%d"),
+			*Offer.ItemRowName.ToString(), StatRow->ItemCost, bPurchased);
+		return;
+	}
+
+	if (Offer.ItemType != EItemType::Weapon)
+	{
+		return;
+	}
+
+	const FWeaponItemDataRow* Row = Pool ? Pool->GetWeaponItemDataRowByID(Offer.ItemRowName) : nullptr;
 	if (!Row || Row->ItemCost < 0)
 	{
 		return;
 	}
 
 	// 준비 중 재클릭은 한 번만 처리하고 새 상품은 이전 요청을 대체
-	const FName RowName = StoreItemIDs[Index];
+	const FName RowName = Offer.ItemRowName;
 	UPetItemComponent* Item = Pet->GetItemComponent();
 	if (!IsValid(Item) || PlayerExpComp->GetCurrentGold() < Row->ItemCost)
 	{
@@ -413,7 +1042,8 @@ void ADefaultPlayerController::CompleteStorePurchase(FGuid RequestId, bool bPrep
 	const FWeaponItemDataRow* Row = Pool ? Pool->GetWeaponItemDataRowByID(Pending.RowName) : nullptr;
 	const int32 Index = Pending.Index;
 	const bool bCurrentOffer = bStoreOpen && Pending.StoreWidget.IsValid() && Pending.StoreWidget.Get() == ItemStoreWidgetInstance.Get()
-		&& StoreItemIDs.IsValidIndex(Index) && StoreSold.IsValidIndex(Index) && StoreItemIDs[Index] == Pending.RowName;
+		&& StoreOffers.IsValidIndex(Index) && StoreSold.IsValidIndex(Index)
+		&& StoreOffers[Index].ItemType == EItemType::Weapon && StoreOffers[Index].ItemRowName == Pending.RowName;
 	if (!bPrepared || bStorePurchaseInProgress || !bCurrentOffer || StoreSold[Index] || !Manager
 		|| !GetPawn() || GetPawn()->FindComponentByClass<UPetManagerComponent>() != Manager
 		|| !Pet || SelectedStorePet.Get() != Pet || !Manager->GetPetList().Contains(Pet)
@@ -442,7 +1072,8 @@ void ADefaultPlayerController::CompleteStorePurchase(FGuid RequestId, bool bPrep
 		return bGranted;
 	});
 	if (bPurchased && bStoreOpen && Pending.StoreWidget.IsValid() && Pending.StoreWidget.Get() == ItemStoreWidgetInstance.Get()
-		&& StoreSold.IsValidIndex(Index) && StoreItemIDs.IsValidIndex(Index) && StoreItemIDs[Index] == Pending.RowName)
+		&& StoreSold.IsValidIndex(Index) && StoreOffers.IsValidIndex(Index)
+		&& StoreOffers[Index].ItemType == EItemType::Weapon && StoreOffers[Index].ItemRowName == Pending.RowName)
 	{
 		ItemStoreWidgetInstance->MarkSold(Index);
 	}
@@ -480,7 +1111,7 @@ void ADefaultPlayerController::CloseItemStore(bool bRestoreInput)
 		ItemStoreWidgetInstance = nullptr;
 	}
 
-	StoreItemIDs.Empty();
+	StoreOffers.Empty();
 	StoreSold.Empty();
 	if (bWasOpen && bRestoreInput)
 	{

@@ -26,9 +26,10 @@ APetSkillProjectile::APetSkillProjectile()
 bool APetSkillProjectile::TryFireSkillProjectile(
 	const FPetSkillProjectileEffect& Effect, const FPetAttackInfo& AttackInfo, const FVector& Direction)
 {
-	// 발사체에 연결된 컴포넌트로 비행 연출 준비
+	// 발사체에 연결된 컴포넌트로 비행·적중 연출 준비
 	NiagaraComp->SetAsset(Effect.Niagara.Get());
 	AudioComp->SetSound(Effect.Sound.Get());
+	ApplyHitPresentationOverrides(Effect.HitNiagara.Get(), Effect.HitSound.Get());
 
 	return TryFireProjectile(Effect.ProjectileData, AttackInfo, Direction);
 }

@@ -1,137 +1,94 @@
 ﻿/**
  * @file EnemySpawner.cpp
- * @brief 풀에서 받은 적의 데이터와 위치 및 보상 등록을 마친 뒤 전투를 허용합니다.
+ * @brief 준비된 적을 이동 가능한 위치에 배치하고 보상 수신자를 등록합니다.
  */
 #include "Item/EnemySpawner.h"
-#include "Subsystem/ObjectPoolSubsystem.h"
-#include "NavigationSystem.h"
+
 #include "Character/Enemy/BaseEnemyCharacter.h"
-#include "TimerManager.h"
-#include "Kismet/GameplayStatics.h"
 #include "Component/PlayerExperienceComponent.h"
-#include "Character/Player/PlayerCharacter.h"
-#include "Engine/DataTable.h"
-#include "Data/DataTableRow/EnemyDataRow.h"
-#include "PlayerState/CombatPlayerState.h"
 #include "Core/BornToEndureGameModeBase.h"
+#include "Components/CapsuleComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "NavigationSystem.h"
+#include "PlayerState/CombatPlayerState.h"
+#include "Subsystem/ObjectPoolSubsystem.h"
 
 AEnemySpawner::AEnemySpawner()
 {
-    PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = false;
 }
 
-void AEnemySpawner::StartWeaveSpawning(const FEnemyDataRow* EnemyDataRow, const FWaveDifficultyValues& DifficultyValues)
-{
-	CachedEnemyDataRow = EnemyDataRow;
-	CurrentDifficulty = DifficultyValues;
-
-	UWorld* World = GetWorld();
-	if (!World) return;
-
-	// 스폰 시작
-	World->GetTimerManager().SetTimer(
-		SpawnTimerHandle,
-		this,
-		&AEnemySpawner::SpawnEnemy,
-		SpawnInterval,
-		true
-	);
-}
-
-void AEnemySpawner::StopWeaveSpawning()
+ABaseEnemyCharacter* AEnemySpawner::PrepareSpawn(TSubclassOf<AActor> SpawnClass, const FPrimaryAssetId& DefinitionId,
+	const FEnemyPreparedValues& Values, const TSharedPtr<FStreamableHandle>& AssetLease, int32 BonusSeed)
 {
 	UWorld* World = GetWorld();
-	if (!World) return;
-
-	// 스폰 중지
-	World->GetTimerManager().ClearTimer(SpawnTimerHandle);
-}
-
-void AEnemySpawner::EndPlay(const EEndPlayReason::Type EndPlayReason)
-{
-	GetWorldTimerManager().ClearTimer(SpawnTimerHandle);
-    Super::EndPlay(EndPlayReason);
-}
-
-void AEnemySpawner::SpawnEnemy()
-{
-    // 최대 적 수 초과 시 스킵
-    if (GetActiveEnemyCount() >= MaxActiveEnemies) return;
-
-    UWorld* World = GetWorld();
-    if (!World) return;
-    UObjectPoolSubsystem* Pool = World->GetSubsystem<UObjectPoolSubsystem>();
-    if (!Pool) return;
-
-    FVector SpawnLocation;
-    if (!GetRandomSpawnLocation(SpawnLocation)) return;
-
-	if (!CachedEnemyDataRow)
-	{
-		return;
-	}
+	UObjectPoolSubsystem* Pool = World ? World->GetSubsystem<UObjectPoolSubsystem>() : nullptr;
+	ABornToEndureGameModeBase* Mode = World ? World->GetAuthGameMode<ABornToEndureGameModeBase>() : nullptr;
 	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
-	ACombatPlayerState* PS = PC ? PC->GetPlayerState<ACombatPlayerState>() : nullptr;
-	UPlayerExperienceComponent* XP = PS ? PS->FindComponentByClass<UPlayerExperienceComponent>() : nullptr;
-	if (!XP)
+	ACombatPlayerState* State = PC ? PC->GetPlayerState<ACombatPlayerState>() : nullptr;
+	UPlayerExperienceComponent* Experience = State ? State->FindComponentByClass<UPlayerExperienceComponent>() : nullptr;
+	const ABaseEnemyCharacter* Defaults = Cast<ABaseEnemyCharacter>(SpawnClass.GetDefaultObject());
+	FVector Location;
+	if (!Pool || !Mode || !Experience || !Defaults || !FindSpawnLocation(*Defaults, Location))
 	{
-		return;
+		return nullptr;
 	}
-	AActor* Actor = Pool->RequestPoolActor(EnemyClass);
-	if (!Actor)
+
+	// 충돌이 꺼진 현재 풀 수명만 준비하고 실패 시 그대로 회수
+	ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(Pool->RequestPoolActor(SpawnClass));
+	if (!IsValid(Enemy))
 	{
-		return;
+		return nullptr;
 	}
-	ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(Actor);
-	if (!Enemy || !Enemy->TryInitializeEnemy(*CachedEnemyDataRow, CurrentDifficulty))
+	const uint32 Life = Enemy->GetActivationGeneration();
+	if (!Enemy->TryInitializePreparedEnemy(DefinitionId, Values, AssetLease, BonusSeed) || !IsValid(Enemy)
+		|| !Enemy->IsActiveEnemyGeneration(Life) || !IsValid(Experience)
+		|| !Enemy->SetActorLocationAndRotation(Location, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics)
+		|| !IsValid(Enemy) || !Enemy->IsActiveEnemyGeneration(Life))
 	{
-		Pool->ReturnPoolActor(Actor);
-		UE_LOG(LogTemp, Warning, TEXT("[AEnemySpawner] [P03][SpawnEnemy] 초기화 실패 후보 회수"));
-		return;
-	}
-	const uint32 SpawnGeneration = Enemy->GetActivationGeneration();
-	Enemy->SetOwningSpawner(this);
-	if (!Enemy->SetActorLocationAndRotation(SpawnLocation, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics))
-	{
-		Pool->ReturnPoolActor(Enemy);
-		return;
-	}
-	XP->RegisterEnemyPayload(Enemy);
-	if (!Enemy->MarkEnemyCombatReady())
-	{
-		if (Enemy->GetActivationGeneration() == SpawnGeneration)
+		if (IsValid(Enemy) && Enemy->IsActiveEnemyGeneration(Life))
 		{
 			Pool->ReturnPoolActor(Enemy);
 		}
-		return;
+		return nullptr;
 	}
-	UE_LOG(LogTemp, Display, TEXT("[AEnemySpawner] [P03][SpawnEnemy] 스폰 준비 완료 적=%s 세대=%u"), *Enemy->GetName(), SpawnGeneration);
-
+	Enemy->SetOwningSpawner(this);
+	if (!IsValid(Mode) || !Mode->RegisterEnemyRewardRecipient(*Experience)
+		|| !Enemy->RegisterPreparedReward(*Experience, Mode->GetEnemyRewardRunId()))
+	{
+		Pool->ReturnPoolActor(Enemy);
+		return nullptr;
+	}
+	return Enemy;
 }
 
-bool AEnemySpawner::GetRandomSpawnLocation(FVector& OutLocation) const
+bool AEnemySpawner::FindSpawnLocation(const ABaseEnemyCharacter& Defaults, FVector& OutLocation) const
 {
-    UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
-    if (!NavSys) return false;
+	UWorld* World = GetWorld();
+	UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	const UCapsuleComponent* Capsule = Defaults.GetCapsuleComponent();
+	if (!Navigation || !Capsule || !FMath::IsFinite(SpawnRadius) || SpawnRadius <= 0.f)
+	{
+		return false;
+	}
+	FNavLocation NavOrigin;
+	FNavLocation Floor;
+	if (!Navigation->ProjectPointToNavigation(GetActorLocation(), NavOrigin)
+		|| !Navigation->GetRandomReachablePointInRadius(NavOrigin.Location, SpawnRadius, Floor))
+	{
+		return false;
+	}
 
-    FNavLocation NavLocation;
-    const bool bFound = NavSys->GetRandomReachablePointInRadius(GetActorLocation(), SpawnRadius, NavLocation);
-
-    if (bFound)
-    {
-        OutLocation = NavLocation.Location;
-    }
-    return bFound;
-}
-
-int32 AEnemySpawner::GetActiveEnemyCount() const
-{
-    UWorld* World = GetWorld();
-    if (!World) return 0;
-    UObjectPoolSubsystem* Pool = World->GetSubsystem<UObjectPoolSubsystem>();
-    if (!Pool) return 0;
-
-    int32 Total, Active, Inactive;
-    Pool->GetPoolStats(EnemyClass, Total, Active, Inactive);
-    return Active;
+	const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+	const FVector Center = Floor.Location + FVector(0.0, 0.0, HalfHeight + 2.0);
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), HalfHeight);
+	// BP의 Custom 충돌도 포함하도록 실제 캡슐 채널과 응답 사용
+	const FCollisionQueryParams Query(SCENE_QUERY_STAT(EnemySpawnPlacement), false, this);
+	const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+	if (World->OverlapBlockingTestByChannel(Center, FQuat::Identity, Capsule->GetCollisionObjectType(), Shape, Query, Responses))
+	{
+		return false;
+	}
+	OutLocation = Center;
+	return true;
 }

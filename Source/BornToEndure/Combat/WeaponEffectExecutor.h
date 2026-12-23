@@ -4,17 +4,59 @@
  */
 #pragma once
 
-#include "Data/WeaponEffectTypes.h"
-#include "Data/CombatDamageEvent.h"
+#include "Combat/CombatHitResolver.h"
+#include "Data/CombatTypes.h"
 
 class UAreaWeaponEffectDataAsset;
-class UExplosionWeaponEffectDataAsset;
+class UNiagaraSystem;
+class USoundBase;
+class UWeaponEffectDataAsset;
 class UWorld;
-struct FCombatAttackSpec;
-struct FCombatDamageContext;
-struct FCombatHitRequest;
-struct FCombatHitResult;
-struct FRootAttackRuntimeState;
+struct FCombatStatusEffectSpec;
+
+/** 한 바인딩의 피격 정보와 공통 계약을 통과하는 후속 동작입니다. 실행 중에만 사용합니다. */
+class BORNTOENDURE_API FWeaponEffectExecution
+{
+public:
+	FWeaponEffectExecution(const FWeaponEffectExecution&) = delete;
+	FWeaponEffectExecution& operator=(const FWeaponEffectExecution&) = delete;
+
+	UWorld& GetWorld() const { return World; }
+	const FCombatHitResult& GetHit() const { return Hit; }
+	const FCombatDamageContext& GetSource() const { return Context; }
+	bool CanApplyStatus() const;
+	bool ApplyStatus(const FCombatStatusEffectSpec& Spec) const;
+
+	bool CanCreateChild(float DamageMultiplier) const;
+	/** 후보를 탐색하고 실제로 제출할 단일 자식 요청으로 수신 가능 여부를 검사합니다. */
+	bool PrepareOtherTarget(float RadiusCm, float DamageMultiplier);
+	/** 공통 발동 게이트를 통과한 후 준비한 요청을 최대 한 번 제출합니다. */
+	FCombatHitResult HitSelectedTarget();
+	void HitRadialTargets(float RadiusCm, float DamageMultiplier, bool bRequireClearPath,
+		float KnockbackSpeedCmPerSecond, UNiagaraSystem* Niagara, USoundBase* Sound);
+
+	bool PrepareArea(const UAreaWeaponEffectDataAsset& Area);
+	void ActivateArea(const UAreaWeaponEffectDataAsset& Area);
+
+private:
+	friend struct FWeaponEffectExecutor;
+	FWeaponEffectExecution(UWorld& InWorld, const FCombatHitRequest& InRequest, const FCombatAttackSpec& InAttack,
+		const FCombatHitResult& InHit, const FCombatDamageContext& InContext,
+		FRootAttackRuntimeState& InState, const UWeaponEffectDataAsset& InDefinition);
+
+	FCombatHitRequest MakeChildRequest(const FCombatTargetRef& Target, const FCombatAttackSpec& Child) const;
+	UWorld& World;
+	const FCombatHitRequest& Request;
+	const FCombatAttackSpec& Attack;
+	const FCombatHitResult& Hit;
+	const FCombatDamageContext& Context;
+	FRootAttackRuntimeState& State;
+	const UWeaponEffectDataAsset& Definition;
+	FCombatAttackSpec SelectedChild;
+	TOptional<FCombatHitRequest> SelectedRequest;
+	TOptional<FVector> AreaCenter;
+	bool bExecutionAuthorized = false;
+};
 
 struct FAreaTickResult
 {
@@ -38,14 +80,14 @@ struct BORNTOENDURE_API FWeaponEffectExecutor
 
 	/** 장판 스냅샷으로 독립 연쇄를 만들고 한 번의 구체 조회 결과에 피해를 적용합니다. */
 	static FAreaTickResult ExecuteAreaTick(UWorld& World, AActor& DamageCauser, const FVector& Center,
-		const UAreaWeaponEffectDataAsset& Area, const FCombatAttackSpec& Snapshot);
+		const UAreaWeaponEffectDataAsset& Area, const FCombatAttackSpec& Snapshot,
+		const TSharedPtr<const class FWeaponEffectAssetLease>& AssetLease);
 
 	/** 액티브 스킬의 단발 범위 피해를 대상별로 한 번 처리합니다. */
 	static FAreaTickResult ExecuteSkillAreaHit(UWorld& World, AActor& DamageCauser, const FVector& Center,
 		float RadiusCm, const FCombatAttackSpec& AttackSpec);
 
-private:
-	/** 한 번의 구체 조회로 폭발 대상을 모으고 공통 Resolver로 파생 피해를 적용합니다. */
-	static void ExecuteExplosion(UWorld& World, const FCombatHitRequest& Request, const FCombatAttackSpec& AttackSpec,
-		const FCombatDamageContext& Context, const UExplosionWeaponEffectDataAsset& Explosion, FRootAttackRuntimeState& State);
+	/** 정의에 명시된 적중 효과만 연결하고 부모의 공격 슬롯은 전달하지 않습니다. */
+	static FCombatAttackSpec MakeChildSpec(const FCombatAttackSpec& Parent, const FCombatDamageContext& Context,
+		const UWeaponEffectDataAsset& Definition, float Damage, ECombatAttackOrigin Origin);
 };

@@ -1,6 +1,6 @@
 ﻿/**
 * @file DefaultPlayerController.h
-* @brief 플레이어 입력과 상점 구매 및 UI를 조정합니다.
+* @brief 플레이어 입력, Pet 명령용 Focus와 상점 및 UI를 조정합니다.
 * 
 * - 플레이어 입력 처리 및 UI 관리
 */
@@ -9,6 +9,8 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "Component/PetManagerComponent.h"
+#include "Data/CombatDamageEvent.h"
 
 #include "DefaultPlayerController.generated.h"
 
@@ -22,12 +24,53 @@ class UPlayerExperienceComponent;
 class UPlayerHealthBarWidget;
 class UUserWidget;
 
+/** 표시용 Actor와 전투 세대를 캡처한 Pet 명령용 선택입니다. */
+struct FPetCommandFocus
+{
+	TWeakObjectPtr<AActor> Actor;
+	FCombatTargetRef Enemy;
+};
+
 UCLASS()
 class BORNTOENDURE_API ADefaultPlayerController : public APlayerController
 {
 	GENERATED_BODY()
 
 public:
+
+	/** 같은 월드의 유효한 대상을 선택합니다. 실패 시 현재 선택을 보존하고 빈 값을 반환합니다. */
+	TOptional<FPetCommandFocus> SetFocusTarget(AActor* Target);
+
+	void ClearFocusTarget();
+
+	/** 선택 당시 수명이 유지되는 경우에만 발령용 스냅샷을 반환합니다. */
+	TOptional<FPetCommandFocus> CaptureFocusTarget() const;
+
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnPetCommandFocusChanged, const TOptional<FPetCommandFocus>&);
+	FOnPetCommandFocusChanged OnPetCommandFocusChanged;
+
+	/** 상점·Pet 상세·레벨업 보상·일시정지·Slate 텍스트 입력·ImGui 캡처 중이면 게임플레이 Pet 명령을 차단합니다. */
+	bool CanProcessGameplayPetCommands() const;
+
+	bool HandlePetSelectSlotInput(int32 SlotNumber);
+	bool HandlePetSelectAllInput();
+	TArray<FPetCommandDispatchResult> HandlePetTacticFollowInput();
+	TArray<FPetCommandDispatchResult> HandlePetTacticFreeInput();
+	TArray<FPetCommandDispatchResult> HandlePetTacticGuardInput();
+	TArray<FPetCommandDispatchResult> TryIssuePetGuardAtLocation(const FVector& WorldPoint);
+	TArray<FPetCommandDispatchResult> HandlePetStopToggleInput();
+	TArray<FPetCommandDispatchResult> HandlePetAutoSkillToggleInput();
+	TOptional<FPetCommandFocus> HandlePetSetFocusInput();
+	TOptional<FPetCommandFocus> TryIssuePetFocusTarget(AActor* Target);
+	bool HandlePetClearFocusInput();
+	TArray<FPetCommandDispatchResult> HandlePetAttackInput();
+	TArray<FPetCommandDispatchResult> TryIssuePetAttackFromCurrentFocus();
+	TArray<FPetCommandDispatchResult> TryIssuePetCombinedFocusAttack(AActor* Target);
+	TArray<FPetCommandDispatchResult> HandlePetUseSkillInput();
+	TArray<FPetCommandDispatchResult> HandlePetRecallInput();
+	TArray<FPetCommandDispatchResult> HandlePetResetInput();
+
+	UPlayerHUDWidget* GetPlayerHUDWidget() const { return PlayerHUDWidgetInstance.Get(); }
 
 	void SetGameInputMode();
 	void SetUIInputMode(UUserWidget* WidgetToFocus, bool bInPauseGame = false);
@@ -75,6 +118,11 @@ public:
 	 */
 	void CloseItemStore(bool bRestoreInput = true);
 
+	bool IsItemStoreOpen() const { return bStoreOpen; }
+	const TArray<FItemDataHandle>& GetStoreOffers() const { return StoreOffers; }
+	const TArray<bool>& GetStoreSoldFlags() const { return StoreSold; }
+	APetCompanionCharacter* GetSelectedStorePet() const { return SelectedStorePet.Get(); }
+
 protected:
 
 	virtual void BeginPlay() override;
@@ -89,6 +137,17 @@ protected:
 	TSubclassOf<UPlayerHUDWidget> PlayerHUDWidgetClass;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FPetP08InputTestAccess;
+	bool bForceImGuiKeyboardCaptureForTest = false;
+#endif
+
+	UPetManagerComponent* GetPetManagerComponent() const;
+	AActor* TraceAimTargetActor() const;
+	bool TraceGuardTargetLocation(FVector& OutLocation) const;
+
+	TOptional<FPetCommandFocus> PetCommandFocus;
+
 	/** 전달 대상은 소유하지 않으며 구매 직전에 현재 보유 여부를 재검증합니다. */
 	TWeakObjectPtr<APetCompanionCharacter> SelectedStorePet;
 
@@ -98,8 +157,8 @@ private:
 	UPROPERTY()
 	TObjectPtr<UItemStoreWidget> ItemStoreWidgetInstance;
 
-	/** 상품 ID와 품절 상태는 같은 인덱스로 대응합니다. */
-	TArray<FName> StoreItemIDs;
+	/** 상품 핸들과 품절 상태는 같은 인덱스로 대응합니다. */
+	TArray<FItemDataHandle> StoreOffers;
 	TArray<bool> StoreSold;
 
 	bool bStoreOpen = false;

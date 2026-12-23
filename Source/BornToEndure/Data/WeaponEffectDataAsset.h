@@ -12,6 +12,7 @@ class FDataValidationContext;
 class UCombatStatusEffectDataAsset;
 class UNiagaraSystem;
 class USoundBase;
+class FWeaponEffectExecution;
 
 UCLASS(Abstract, BlueprintType)
 class BORNTOENDURE_API UWeaponEffectDataAsset : public UDataAsset
@@ -24,12 +25,20 @@ public:
 	TArray<FWeaponEffectBinding> OnHitEffects;
 
 	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const;
+	virtual bool SupportsScope(EWeaponProcScope Scope) const;
 	virtual bool CanCreateHit() const;
 	virtual void AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const;
+	virtual void AppendOptionalAssetPaths(TArray<FSoftObjectPath>& OutPaths) const;
+	virtual void ValidateParameters(TArray<FString>& Errors, bool bAllowEditorLoad) const;
+
+	/** 피해 확정 전에 UObject 변경이나 외부 콜백 없이 유효한 후보값을 계산합니다. */
+	virtual float ModifyDamage(float Damage) const;
+	virtual bool PrepareOnHit(FWeaponEffectExecution& Execution) const;
+	virtual void ExecuteOnHit(FWeaponEffectExecution& Execution) const;
 
 	/** 로드 완료된 효과 그래프의 설정을 검증합니다. 이 함수는 애셋을 로드하지 않습니다. */
 	static bool ValidateLoadedBindings(const UObject& Owner, TConstArrayView<FWeaponEffectBinding> OnHitEffects,
-		TConstArrayView<FWeaponEffectBinding> EventEffects, TArray<FString>& OutErrors);
+		TConstArrayView<FWeaponEffectBinding> EventEffects, TArray<FString>& OutErrors, bool bHasCooldownOwner = true);
 
 #if WITH_EDITOR
 	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
@@ -39,7 +48,7 @@ public:
 		const UObject& Owner,
 		TConstArrayView<FWeaponEffectBinding> OnHitEffects,
 		TConstArrayView<FWeaponEffectBinding> EventEffects,
-		FDataValidationContext& Context);
+		FDataValidationContext& Context, bool bHasCooldownOwner = true);
 #endif
 };
 
@@ -54,6 +63,8 @@ public:
 	float DamageMultiplier = 1.f;
 
 	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const override;
+	void ValidateParameters(TArray<FString>& Errors, bool bAllowEditorLoad) const override;
+	float ModifyDamage(float Damage) const override;
 };
 
 UCLASS(BlueprintType)
@@ -67,6 +78,10 @@ public:
 
 	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const override;
 	virtual void AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
+	virtual void AppendOptionalAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
+	void ValidateParameters(TArray<FString>& Errors, bool bAllowEditorLoad) const override;
+	bool PrepareOnHit(FWeaponEffectExecution& Execution) const override;
+	void ExecuteOnHit(FWeaponEffectExecution& Execution) const override;
 };
 
 UCLASS(BlueprintType)
@@ -99,10 +114,13 @@ public:
 	TSoftObjectPtr<USoundBase> ExplosionSound;
 
 	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const override;
+	bool SupportsScope(EWeaponProcScope Scope) const override;
 	virtual bool CanCreateHit() const override;
 
-	/** 비어 있지 않은 연출 참조는 무기 준비 단계의 비동기 로드 대상입니다. */
-	virtual void AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
+	void AppendOptionalAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
+	void ValidateParameters(TArray<FString>& Errors, bool bAllowEditorLoad) const override;
+	bool PrepareOnHit(FWeaponEffectExecution& Execution) const override;
+	void ExecuteOnHit(FWeaponEffectExecution& Execution) const override;
 
 	/** 반경과 배율은 유한한 양수, 넉백 속도는 유한한 0 이상이어야 합니다. */
 	bool HasValidParameters() const;
@@ -133,9 +151,16 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Presentation")
 	TSoftObjectPtr<UNiagaraSystem> AreaNiagara;
 
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Presentation")
+	TSoftObjectPtr<USoundBase> AreaSound;
+
 	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const override;
+	bool SupportsScope(EWeaponProcScope Scope) const override;
 	virtual bool CanCreateHit() const override;
-	virtual void AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
+	void AppendOptionalAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
+	void ValidateParameters(TArray<FString>& Errors, bool bAllowEditorLoad) const override;
+	bool PrepareOnHit(FWeaponEffectExecution& Execution) const override;
+	void ExecuteOnHit(FWeaponEffectExecution& Execution) const override;
 
 	/** 피해·반경·수명·주기·상한을 검증하고 수명이 정수 개의 주기로 나뉘는지 확인합니다. */
 	bool HasValidParameters() const;

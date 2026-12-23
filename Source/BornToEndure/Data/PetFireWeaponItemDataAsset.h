@@ -27,5 +27,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data|Projectile")
 	FProjectileData ProjectileData;
 
+	/** 비어 있지 않은 항목만 발사체 BP 기본 연출을 덮어씁니다. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data|Projectile|Presentation")
+	FProjectilePresentationOverrides ProjectilePresentation;
+
 
 };

@@ -5,11 +5,24 @@
 
 void UPlayerExpBarWidget::InitializeWidget(UPlayerExperienceComponent* InPlayerExperienceComponent)
 {
-	if (!InPlayerExperienceComponent) return;
+	if (PlayerExperienceComp)
+	{
+		PlayerExperienceComp->OnChangeExpDelegate.RemoveAll(this);
+		PlayerExperienceComp->OnLevelUpDelegate.RemoveAll(this);
+	}
 
 	PlayerExperienceComp = InPlayerExperienceComponent;
+	if (!PlayerExperienceComp)
+	{
+		return;
+	}
+
 	PlayerExperienceComp->OnChangeExpDelegate.AddDynamic(this, &UPlayerExpBarWidget::UpdateExpBar);
 	PlayerExperienceComp->OnLevelUpDelegate.AddDynamic(this, &UPlayerExpBarWidget::UpdateLevelText);
+
+	// BeginPlay 시점 브로드캐스트 누락을 보완하기 위해 현재 값 즉시 반영
+	UpdateExpBar(PlayerExperienceComp->GetCurrentEXP(), PlayerExperienceComp->GetMaxExpForLevelUpFloat());
+	UpdateLevelText(PlayerExperienceComp->GetCurrentLevel());
 }
 
 void UPlayerExpBarWidget::NativeDestruct()

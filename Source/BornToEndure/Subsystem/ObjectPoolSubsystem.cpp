@@ -7,6 +7,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Interface/Poolable.h"
+#include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Item/Projectile/BaseProjectile.h"
 
 DEFINE_LOG_CATEGORY(LogObjectPoolSubsystem);
@@ -65,6 +66,16 @@ void UObjectPoolSubsystem::InitializePoolForClass(TSubclassOf<AActor> ActorClass
 		*ClassKey->GetName(), Before, GetPoolUseCount(ActorClass), Pool.Num());
 }
 
+bool UObjectPoolSubsystem::IsAvailableForReuse(const AActor* Actor)
+{
+	if (!IsValid(Actor) || Actor->IsActorBeingDestroyed() || !Actor->IsHidden())
+	{
+		return false;
+	}
+	const ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(Actor);
+	return !Enemy || (!Enemy->IsPoolTransitionBlocked() && !Enemy->bEnemyActive);
+}
+
 AActor* UObjectPoolSubsystem::RequestPoolActor(TSubclassOf<AActor> ActorClass)
 {
     if (ActorClass == nullptr || RetiringPoolClasses.Contains(ActorClass))
@@ -86,11 +97,15 @@ AActor* UObjectPoolSubsystem::RequestPoolActor(TSubclassOf<AActor> ActorClass)
     // 요청한 발사체 중 비활성화된 발사체를 활성화 하고 반환
     for (AActor* PoolActor : *PoolPtr)
     {
-        if (IsValid(PoolActor) && PoolActor->IsHidden())
+        if (IsAvailableForReuse(PoolActor))
         {
             if (IPoolable* Poolable = Cast<IPoolable>(PoolActor))
             {
 				Poolable->Execute_ActivateActor(PoolActor);
+				if (!IsValid(PoolActor) || PoolActor->IsActorBeingDestroyed())
+				{
+					return nullptr;
+				}
                 UE_LOG(LogObjectPoolSubsystem, Display, TEXT("Requested UObjectPoolSubsystem from Pool: %s"), *ClassKey->GetName());
                 return PoolActor;
             }
@@ -106,7 +121,14 @@ AActor* UObjectPoolSubsystem::RequestPoolActor(TSubclassOf<AActor> ActorClass)
     AActor* PoolActor = World->SpawnActor<AActor>(ClassKey, FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
     if (PoolActor)
     {
-        PoolPtr->Add(PoolActor);
+		// 스폰 콜백이 클래스 풀을 제거하거나 변경한 경우 원래 배열 포인터는 무효입니다.
+		TArray<AActor*>* CurrentPool = ActorPools.Find(ClassKey);
+		if (!CurrentPool || RetiringPoolClasses.Contains(ClassKey))
+		{
+			PoolActor->Destroy();
+			return nullptr;
+		}
+		CurrentPool->Add(PoolActor);
 
         // 풀 크기 갱신
         int32* SizePtr = PoolSizes.Find(ClassKey);
@@ -133,7 +155,21 @@ AActor* UObjectPoolSubsystem::RequestPoolActor(TSubclassOf<AActor> ActorClass)
 
 void UObjectPoolSubsystem::ReturnPoolActor(AActor* PoolActor)
 {
-	if (!IsValid(PoolActor) || PoolActor->IsActorBeingDestroyed() || PoolActor->IsHidden()) { return; }
+	if (!IsValid(PoolActor) || PoolActor->IsActorBeingDestroyed())
+	{
+		return;
+	}
+	if (ABaseEnemyCharacter* Enemy = Cast<ABaseEnemyCharacter>(PoolActor))
+	{
+		if (Enemy->DeferPoolReturn() || Enemy->bPoolTransitionInProgress || !Enemy->bEnemyActive)
+		{
+			return;
+		}
+	}
+	else if (PoolActor->IsHidden())
+	{
+		return;
+	}
 	const TSubclassOf<AActor> Class = PoolActor->GetClass();
 	if (PoolActor->GetClass()->ImplementsInterface(UPoolable::StaticClass()))
 	{
@@ -217,7 +253,7 @@ void UObjectPoolSubsystem::GetPoolStats(TSubclassOf<AActor> ActorClass, int32& O
         for (AActor* Projectile : *PoolPtr)
         {
             // IsHidden()이 true면 풀에서 대기 중, false면 월드에서 날아가고 있는 상태
-            if (Projectile && Projectile->IsHidden())
+            if (IsAvailableForReuse(Projectile))
             {
                 OutInactive++;
             }

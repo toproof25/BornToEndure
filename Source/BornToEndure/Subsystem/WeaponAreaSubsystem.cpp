@@ -35,9 +35,9 @@ void UWeaponAreaSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
-bool UWeaponAreaSubsystem::CanReserveArea(FGuid SourcePetId, const UAreaWeaponEffectDataAsset& Area) const
+bool UWeaponAreaSubsystem::CanReserveArea(FGuid SourceInstanceId, const UAreaWeaponEffectDataAsset& Area) const
 {
-	if (!SourcePetId.IsValid() || GetWorld()->bIsTearingDown || ActiveAreas.Num() >= MaxActiveAreaActorsWorld)
+	if (!SourceInstanceId.IsValid() || GetWorld()->bIsTearingDown || ActiveAreas.Num() >= MaxActiveAreaActorsWorld)
 	{
 		return false;
 	}
@@ -46,7 +46,7 @@ bool UWeaponAreaSubsystem::CanReserveArea(FGuid SourcePetId, const UAreaWeaponEf
 	int32 SourceCount = 0;
 	for (const TPair<FGuid, FWeaponAreaSlot>& Entry : ActiveAreas)
 	{
-		if (Entry.Value.SourcePetId == SourcePetId && Entry.Value.EffectId == EffectId)
+		if (Entry.Value.SourceInstanceId == SourceInstanceId && Entry.Value.EffectId == EffectId)
 		{
 			++SourceCount;
 		}
@@ -57,16 +57,16 @@ bool UWeaponAreaSubsystem::CanReserveArea(FGuid SourcePetId, const UAreaWeaponEf
 bool UWeaponAreaSubsystem::TryActivateArea(const FVector& Center, const UAreaWeaponEffectDataAsset& Area,
 	const FCombatAttackSpec& Snapshot, TSharedPtr<const FWeaponEffectAssetLease> AssetLease)
 {
-	const FGuid SourcePetId = Snapshot.DamageContext.SourcePetInstanceId;
+	const FGuid SourceInstanceId = Snapshot.DamageContext.GetSourceInstanceId();
 	UObjectPoolSubsystem* Pool = GetWorld()->GetSubsystem<UObjectPoolSubsystem>();
-	if (!Pool || !CanReserveArea(SourcePetId, Area))
+	if (!Pool || !CanReserveArea(SourceInstanceId, Area))
 	{
 		return false;
 	}
 
 	// 풀 획득 전에 슬롯을 예약해 재진입에도 상한 적용
 	const FGuid AreaId = FGuid::NewGuid();
-	ActiveAreas.Add(AreaId, FWeaponAreaSlot{SourcePetId, FSoftObjectPath(&Area), {}, 0});
+	ActiveAreas.Add(AreaId, FWeaponAreaSlot{SourceInstanceId, FSoftObjectPath(&Area), {}, 0});
 	AWeaponAreaActor* Actor = Cast<AWeaponAreaActor>(Pool->RequestPoolActor(AWeaponAreaActor::StaticClass()));
 	FWeaponAreaSlot* Slot = ActiveAreas.Find(AreaId);
 	if (!IsValid(Actor) || !Slot)

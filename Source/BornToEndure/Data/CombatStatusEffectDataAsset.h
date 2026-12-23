@@ -9,6 +9,9 @@
 #include "Data/CombatStatusEffectTypes.h"
 #include "CombatStatusEffectDataAsset.generated.h"
 
+class UNiagaraSystem;
+class USoundBase;
+
 UCLASS(BlueprintType)
 class BORNTOENDURE_API UCombatStatusEffectDataAsset : public UDataAsset
 {
@@ -23,6 +26,13 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
 	FCombatStatusEffectSpec EffectSpec;
+
+	/** 상태이상 적용 시 재생할 선택적 연출입니다. 비어 있으면 생략합니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Presentation")
+	TSoftObjectPtr<UNiagaraSystem> ApplyNiagara;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Presentation")
+	TSoftObjectPtr<USoundBase> ApplySound;
 
 	/** 공격 설정에 복사할 수 있는 정의인지 검사합니다. */
 	bool IsEffectSpecValid() const

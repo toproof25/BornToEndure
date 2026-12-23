@@ -12,12 +12,22 @@ FCombatCascadeBudget::FCombatCascadeBudget(FGuid InCascadeId, const FCombatCasca
 
 bool FCombatCascadeBudget::TryBeginDerivedSpec(int32 EffectDepth)
 {
-	if (EffectDepth <= 0 || EffectDepth > Limits.MaxCascadeDepth || DerivedSpecCount >= Limits.MaxDerivedAttackSpecsPerCascade)
+	if (!CanBeginDerivedSpec(EffectDepth))
 	{
 		return false;
 	}
 	++DerivedSpecCount;
 	return true;
+}
+
+bool FCombatCascadeBudget::CanBeginDerivedSpec(int32 EffectDepth) const
+{
+	return EffectDepth > 0 && IsDepthSupported(EffectDepth) && DerivedSpecCount < Limits.MaxDerivedAttackSpecsPerCascade;
+}
+
+bool FCombatCascadeBudget::IsDepthSupported(int32 EffectDepth) const
+{
+	return EffectDepth >= 0 && EffectDepth <= FMath::Min(Limits.MaxCascadeDepth, FCombatCascadeLimits::SupportedDepth);
 }
 
 bool FCombatCascadeBudget::TryConsumeHitRequest(bool bDerivedHit)

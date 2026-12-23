@@ -6,6 +6,7 @@
 
 #include "Character/Enemy/BaseEnemyCharacter.h"
 #include "Character/Pet/PetCompanionCharacter.h"
+#include "Combat/CombatDamageMath.h"
 #include "Combat/WeaponEffectAssetPreloader.h"
 #include "Combat/WeaponAreaActor.h"
 #include "Component/PetCombatComponent.h"
@@ -614,6 +615,7 @@ bool FWeaponAttackLeaseTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
+	Fixture->Weapon->AttackElement = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Lightning"));
 
 	TStrongObjectPtr<UPetFireWeaponItemDataAsset> FireWeaponFixture =
 		InstallEffectlessWeaponFixture(*Fixture->Items->WeaponDataTable, TEXT("Weapon_Fire_01"));
@@ -661,7 +663,7 @@ bool FWeaponAttackLeaseTest::RunTest(const FString& Parameters)
 			}
 
 			// 실제 무기 발사와 동일 스냅샷으로 만든 두 번째 전달체
-			Combat->SetAttackTarget(Enemy);
+			TestTrue(TEXT("시험 발사 권한"), Combat->GrantNormalAttackAuthority(FCombatTargetRef::Capture(Enemy), 1));
 			Combat->StopAttack();
 			Combat->OnAttack(Enemy->GetActorLocation());
 			ABaseProjectile* First = nullptr;
@@ -683,6 +685,8 @@ bool FWeaponAttackLeaseTest::RunTest(const FString& Parameters)
 				return;
 			}
 			const FPetAttackInfo& Snapshot = First->GetCurrentAttackInfo();
+			TestEqual(TEXT("등록된 Lightning을 실제 발사에 유지"),
+				Snapshot.AttackSpec.DamageContext.Element.GetTagName(), FName(TEXT("Combat.Element.Lightning")));
 			TWeakPtr<const FWeaponEffectAssetLease> Lease = Snapshot.AssetLease;
 			if (!TestTrue(TEXT("실제 공격의 효과 스냅샷과 상태"), Lease.IsValid() && Snapshot.RuntimeState.IsValid()
 				&& Snapshot.AttackSpec.OnHitEffects.Num() == 1 && Snapshot.AttackSpec.BeforeDamageEffects.Num() == 1)
@@ -866,7 +870,7 @@ bool FFireBurningMigrationTest::RunTest(const FString& Parameters)
 				return nullptr;
 			}
 			Enemy->SetActorLocation(Pet->GetActorLocation() + FVector(200.f, 0.f, 0.f));
-			Combat->SetAttackTarget(Enemy);
+			TestTrue(TEXT("시험 발사 권한"), Combat->GrantNormalAttackAuthority(FCombatTargetRef::Capture(Enemy), 1));
 			Combat->StopAttack();
 			Combat->OnAttack(Enemy->GetActorLocation());
 			Combat->ClearAttackTarget();
@@ -1314,7 +1318,7 @@ bool FOperatingWeaponStatusMigrationTest::RunTest(const FString& Parameters)
 		{
 			return true;
 		}
-		Combat->SetAttackTarget(Enemy);
+		TestTrue(TEXT("시험 발사 권한"), Combat->GrantNormalAttackAuthority(FCombatTargetRef::Capture(Enemy), 1));
 		Combat->StopAttack();
 		Combat->OnAttack(Enemy->GetActorLocation());
 		Combat->ClearAttackTarget();
@@ -1339,6 +1343,12 @@ bool FOperatingWeaponStatusMigrationTest::RunTest(const FString& Parameters)
 
 		const FPetAttackInfo Shot = Projectile->GetCurrentAttackInfo();
 		const bool bHasEffect = Case.Status != nullptr;
+		const FGameplayTag ExpectedElement = BTECombatDamage::IsElement(Data->AttackElement) ? Data->AttackElement
+			: FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Normal"));
+		AddInfo(FString::Printf(TEXT("WeaponRow=%s AuthoredElement=%s ReleasedElement=%s"),
+			*RowName.ToString(), *Data->AttackElement.ToString(), *Shot.AttackSpec.DamageContext.Element.ToString()));
+		TestEqual(TEXT("운영 무기 발사 속성 또는 유효하지 않은 설정의 Normal 기본값"),
+			Shot.AttackSpec.DamageContext.Element.GetTagName(), ExpectedElement.GetTagName());
 		if (!TestTrue(TEXT("발사 스냅샷의 적중 효과 수"), Shot.AttackSpec.OnHitEffects.Num() == (bHasEffect ? 1 : 0)
 			&& Shot.RuntimeState.IsValid() == bHasEffect))
 		{

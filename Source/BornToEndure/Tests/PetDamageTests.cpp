@@ -11,6 +11,7 @@
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
 #include "Engine/DataTable.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "TimerManager.h"
 #include "Components/PrimitiveComponent.h"
 #include "Character/Enemy/BaseEnemyCharacter.h"
@@ -45,7 +46,15 @@ bool FCombatElementTest::RunTest(const FString& Parameters)
 	FEnemyElementResistanceEntry WaterEntry {};
 	WaterEntry.ElementTag = Water;
 	WaterEntry.ResistanceValue = 0.9f;
-	Elements->InitializeElementResistance({ FireEntry, WaterEntry });
+	FEnemyElementResistanceEntry WindEntry {};
+	WindEntry.ElementTag = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Wind"));
+	WindEntry.ResistanceValue = 0.25f;
+	FEnemyElementResistanceEntry LightningEntry {};
+	LightningEntry.ElementTag = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Lightning"));
+	LightningEntry.ResistanceValue = 0.5f;
+	Elements->InitializeElementResistance({ FireEntry, WaterEntry, WindEntry, LightningEntry });
+	TestEqual(TEXT("Wind100 정확한 태그 저항"), Elements->CalculateDamageWithElementResistance(100.f, WindEntry.ElementTag), 75.f);
+	TestEqual(TEXT("Lightning100 정확한 태그 저항"), Elements->CalculateDamageWithElementResistance(100.f, LightningEntry.ElementTag), 50.f);
 	TestEqual(TEXT("Fire100 저항10퍼센트"), Elements->CalculateDamageWithElementResistance(100.f, Fire), 90.f);
 	TestTrue(TEXT("Water100 저항90퍼센트"), FMath::IsNearlyEqual(Elements->CalculateDamageWithElementResistance(100.f, Water), 10.f, 0.001f));
 	for (const FName Name : { FName(TEXT("Combat.Element.Normal")), FName(TEXT("Combat.Element.Poison")), FName(TEXT("Combat.Element.Bleed")) })
@@ -159,6 +168,52 @@ bool FPetDamageLifecycleTest::RunTest(const FString& Parameters)
 	Row.Health = std::numeric_limits<float>::quiet_NaN();
 	TestFalse(TEXT("불량 적 데이터 거부"), Enemy->TryInitializeEnemy(Row, FWaveDifficultyValues()));
 	TestFalse(TEXT("실패 후 준비 완료 거부"), Enemy->MarkEnemyCombatReady());
+
+#if WITH_EDITOR
+	// 수동 디버그 표적도 동일한 세대 검증과 피해 적용 경로 사용
+	ABaseEnemyCharacter* DebugTarget = ABaseEnemyCharacter::SpawnManualDebugTarget(*World, FVector(2000., 0., 0.));
+	if (!TestNotNull(TEXT("수동 테스트 적 생성"), DebugTarget))
+	{
+		return false;
+	}
+	TestEqual(TEXT("수동 테스트 적 시작 HP"), DebugTarget->GetManualDebugTargetHealth(), 99999.f);
+	TestNull(TEXT("수동 테스트 적 AI 미소유"), DebugTarget->GetController());
+	TestEqual(TEXT("수동 테스트 적 이동 중지"), static_cast<EMovementMode>(DebugTarget->GetCharacterMovement()->MovementMode),
+		MOVE_None);
+	XP->RegisterEnemyPayload(DebugTarget);
+	Context.Target = FCombatTargetRef::Capture(DebugTarget);
+	TestEqual(TEXT("수동 테스트 적 일반 공격 대상 적격"),
+		UPetCombatComponent::EvaluateCombatTargetEligibility(Context.Target, World), EPetTargetEligibility::Eligible);
+	const FVector AimPoint = DebugTarget->GetActorLocation();
+	FHitResult AimHit;
+	TestTrue(TEXT("수동 테스트 적 조준 스윕 감지"),
+		World->SweepSingleByChannel(AimHit, AimPoint - FVector(300., 0., 0.), AimPoint, FQuat::Identity,
+			ECC_GameTraceChannel3, FCollisionShape::MakeSphere(20.f)) && AimHit.GetActor() == DebugTarget);
+	Context.AttackId = FGuid::NewGuid();
+	const FCombatDamageEvent DebugHit(Context);
+	TestEqual(TEXT("수동 테스트 적 유효타"), DebugTarget->TakeDamage(5.f, DebugHit, nullptr, nullptr), 5.f);
+	TestEqual(TEXT("수동 테스트 적 중복 유효타 거부"), DebugTarget->TakeDamage(5.f, DebugHit, nullptr, nullptr), 0.f);
+	Context.AttackId = FGuid::NewGuid();
+	TestEqual(TEXT("수동 테스트 적 두 번째 유효타"),
+		DebugTarget->TakeDamage(5.f, FCombatDamageEvent(Context), nullptr, nullptr), 5.f);
+	TestEqual(TEXT("수동 테스트 적 피격 횟수"), DebugTarget->GetManualDebugTargetHitCount(), 2u);
+	TestEqual(TEXT("수동 테스트 적 피격 후 HP"), DebugTarget->GetManualDebugTargetHealth(), 99989.f);
+	TestTrue(TEXT("반복 피격 후 수동 테스트 적 대상 유지"), Context.Target.IsCurrent());
+	TestTrue(TEXT("반복 피격 후 수동 테스트 적 제자리"), DebugTarget->GetActorLocation().Equals(AimPoint));
+	// 일반 Pet 유효타로 처치해도 수동 표적은 진행도 지급 대상에서 제외
+	const int32 GoldBeforeManualKill = XP->GetCurrentGold();
+	const float ExpBeforeManualKill = XP->GetCurrentEXP();
+	Context.AttackId = FGuid::NewGuid();
+	TestEqual(TEXT("수동 테스트 적 치명타"),
+		DebugTarget->TakeDamage(100000.f, FCombatDamageEvent(Context), nullptr, nullptr), 99989.f);
+	TestFalse(TEXT("처치 후 수동 테스트 적 대상 무효"), Context.Target.IsCurrent());
+	TestEqual(TEXT("수동 테스트 적 처치 골드 유지"), XP->GetCurrentGold(), GoldBeforeManualKill);
+	TestEqual(TEXT("수동 테스트 적 처치 경험치 유지"), XP->GetCurrentEXP(), ExpBeforeManualKill);
+	if (IsValid(DebugTarget) && !DebugTarget->IsActorBeingDestroyed())
+	{
+		TestTrue(TEXT("수동 테스트 적 제거"), DebugTarget->Destroy());
+	}
+#endif
 	return true;
 }
 
@@ -391,7 +446,7 @@ bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 	Pool->ReturnPoolActor(Candidate);
 	const auto FireShot = [&]() -> ABaseProjectile*
 	{
-		Combat->SetAttackTarget(Enemy);
+		TestTrue(TEXT("시험 발사 권한"), Combat->GrantNormalAttackAuthority(FCombatTargetRef::Capture(Enemy), 1));
 		Combat->StopAttack();
 		Combat->OnAttack(Enemy->GetActorLocation());
 		if (const TArray<AActor*>* Actors = Pool->GetActorPools().Find(Bullet))
@@ -477,7 +532,7 @@ bool FPetProjectilePoolTest::RunTest(const FString& Parameters)
 		{
 			return false;
 		}
-		Combat->SetAttackTarget(Enemy);
+		TestTrue(TEXT("시험 발사 권한"), Combat->GrantNormalAttackAuthority(FCombatTargetRef::Capture(Enemy), 1));
 		Combat->StopAttack();
 		Combat->OnAttack(Enemy->GetActorLocation());
 		ABaseProjectile* Arrow = nullptr;

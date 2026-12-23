@@ -36,6 +36,16 @@ private:
 	TMap<FWeaponProcKey, double> ReadyAt;
 };
 
+/** 한 루트의 지연 공격 생성 한도와 장착 쿨다운 수명을 틱 사이에 유지합니다. */
+struct FCombatAttackContinuation
+{
+private:
+	friend struct FRootAttackRuntimeState;
+	TSharedPtr<FWeaponCooldownState> Cooldowns;
+	TWeakObjectPtr<UWorld> World;
+	int32 RemainingEmitters = 32;
+};
+
 struct BORNTOENDURE_API FRootAttackRuntimeState
 {
 	FRootAttackRuntimeState(FGuid CascadeId, int32 RandomSeed, const FCombatCascadeLimits& Limits);
@@ -51,6 +61,10 @@ struct BORNTOENDURE_API FRootAttackRuntimeState
 	/** 발사 시 장착 인스턴스의 쿨다운을 공유하고 게임 시간의 출처를 고정합니다. */
 	void BindWeaponCooldownState(TSharedPtr<FWeaponCooldownState> Cooldowns, UWorld* World);
 
+	bool CanReserveDelayedEmitter(const UWorld& World) const;
+	TSharedPtr<FCombatAttackContinuation> ReserveDelayedEmitter(UWorld& World);
+	bool RestoreContinuation(const TSharedPtr<FCombatAttackContinuation>& InContinuation, UWorld& World);
+
 	/** 0%와 100% 판정 및 캐시 조회에서 발생하지 않은 실제 난수 추첨 횟수입니다. */
 	int32 GetRngDrawCount() const;
 
@@ -58,6 +72,7 @@ private:
 	TMap<FWeaponProcKey, bool> ProcResults;
 	TSet<FWeaponProcKey> ExecutedEffects;
 	TSharedPtr<FWeaponCooldownState> WeaponCooldowns;
+	TSharedPtr<FCombatAttackContinuation> Continuation;
 	TWeakObjectPtr<UWorld> ProcWorld;
 	FRandomStream Random;
 	int32 RngDrawCount = 0;

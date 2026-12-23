@@ -30,7 +30,7 @@ public:
 	void Cancel();
 
 private:
-	void LoadBatch(TArray<FSoftObjectPath> Paths);
+	void LoadBatch(TArray<FSoftObjectPath> Paths, bool bOptional = false);
 	void OnBatchLoaded();
 	void Finish(FString Error);
 

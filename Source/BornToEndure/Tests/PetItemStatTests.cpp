@@ -330,7 +330,7 @@ bool FPetItemTransactionTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("P02 대상 데이터 준비"), Target->TryInitializeEnemy(TargetRow, FWaveDifficultyValues()));
 	Target->SetActorLocation(Pet->GetActorLocation() + FVector(200.f, 0.f, 0.f));
 	TestTrue(TEXT("P02 대상 전투 준비"), Target->MarkEnemyCombatReady());
-	Combat->SetAttackTarget(Target);
+	TestTrue(TEXT("시험 발사 권한"), Combat->GrantNormalAttackAuthority(FCombatTargetRef::Capture(Target), 1));
 	Combat->OnAttack(Target->GetActorLocation());
 	int32 Total = 0, Active = 0, Inactive = 0;
 	World->GetTimerManager().Tick(0.5f);
@@ -361,7 +361,7 @@ bool FPetItemTransactionTest::RunTest(const FString& Parameters)
 		}
 		Mod.Value = Rate;
 		Stats->ReplaceModifiersForSource(CritSource, MakeArrayView(&Mod, 1));
-		Combat->SetAttackTarget(Target);
+		TestTrue(TEXT("시험 발사 권한"), Combat->GrantNormalAttackAuthority(FCombatTargetRef::Capture(Target), 1));
 		Combat->StopAttack();
 		Combat->OnAttack(Target->GetActorLocation());
 		ABaseProjectile* Fired = nullptr;

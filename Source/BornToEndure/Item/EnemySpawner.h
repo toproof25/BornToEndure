@@ -4,7 +4,7 @@
  * @author toproof (kmnlmn123@gmail.com)
  * @date 2026-04-27
  * @details
- * - 에디터에서 설정한 EnemyClass를 일정 간격으로 스폰하고 풀링 시스템과 연동
+ * - 디렉터가 선택한 적의 배치와 풀 초기화만 담당
  */
 
 
@@ -12,12 +12,12 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
-#include "Data/DataTableRow/EnemyDataRow.h"
-#include "Core/BornToEndureGameModeBase.h"
+#include "UObject/PrimaryAssetId.h"
 
 #include "EnemySpawner.generated.h"
 
-class UDataTable;
+struct FEnemyPreparedValues;
+struct FStreamableHandle;
 class ABaseEnemyCharacter;
 
 UCLASS()
@@ -28,51 +28,26 @@ class BORNTOENDURE_API AEnemySpawner : public AActor
 public:	
 	AEnemySpawner();
 
-    //UPROPERTY(EditAnywhere, Category = "Spawner")
-    //TSoftObjectPtr<UDataTable> TestEnemyDataTable;
+	/** 배치와 준비만 진행합니다. 디렉터가 현재 활성 세대를 등록한 후 충돌을 켭니다. */
+	ABaseEnemyCharacter* PrepareSpawn(TSubclassOf<AActor> SpawnClass, const FPrimaryAssetId& DefinitionId,
+		const FEnemyPreparedValues& Values, const TSharedPtr<FStreamableHandle>& AssetLease, int32 BonusSeed);
 
-	void StartWeaveSpawning(const FEnemyDataRow* EnemyDataRow, const FWaveDifficultyValues& DifficultyValues);
-	void StopWeaveSpawning();
+private:
+	// 기존 배치 에셋이 보유한 필드. 클래스와 주기는 디렉터에서 결정.
+	UPROPERTY(EditAnywhere, Category = "Spawner")
+	TSubclassOf<AActor> EnemyClass;
 
-protected:
-    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	UPROPERTY(EditAnywhere, Category = "Spawner", meta = (ClampMin = "100.0"))
+	float SpawnRadius = 1500.f;
 
+	UPROPERTY(EditAnywhere, Category = "Spawner", meta = (ClampMin = "0.1"))
+	float SpawnInterval = 2.f;
 
-private: 
-    /** @brief 스폰할 적 클래스. 블루프린트에서 설정 */
-    UPROPERTY(EditAnywhere, Category = "Spawner")
-    TSubclassOf<AActor> EnemyClass;
+	UPROPERTY(EditAnywhere, Category = "Spawner")
+	int32 MaxActiveEnemies = 30;
 
-    /** @brief 스폰 반경 (cm). 스포너 위치 중심 */
-    UPROPERTY(EditAnywhere, Category = "Spawner", meta = (ClampMin = "100.0"))
-    float SpawnRadius = 1500.f;
+	UPROPERTY(EditAnywhere, Category = "Spawner")
+	int32 PoolSize = 50;
 
-    /** @brief 스폰 간격 (초) */
-    UPROPERTY(EditAnywhere, Category = "Spawner", meta = (ClampMin = "0.1"))
-    float SpawnInterval = 2.f;
-
-    /** @brief 한 번에 스폰할 최대 활성 적 수 */
-    UPROPERTY(EditAnywhere, Category = "Spawner")
-    int32 MaxActiveEnemies = 30;
-
-    /** @brief 초기 풀 크기 */
-    UPROPERTY(EditAnywhere, Category = "Spawner")
-    int32 PoolSize = 50;
-
-	TArray<TObjectPtr<ABaseEnemyCharacter>> EnemyPool; // 적 풀링 시스템
-
-    FTimerHandle SpawnTimerHandle;
-
-	const FEnemyDataRow* CachedEnemyDataRow; // 현재 스폰할 적 데이터 구조체
-
-	FWaveDifficultyValues CurrentDifficulty;
-
-    void SpawnEnemy();
-    bool GetRandomSpawnLocation(FVector& OutLocation) const;
-
-    /** @brief 현재 활성화된 적 수 반환 */
-    int32 GetActiveEnemyCount() const;
-
-	//TMap<FName, FEnemyDataRow> CachedEnemyDataMap; // 데이터 테이블에서 읽어온 적 데이터 맵
-
+	bool FindSpawnLocation(const ABaseEnemyCharacter& Defaults, FVector& OutLocation) const;
 };

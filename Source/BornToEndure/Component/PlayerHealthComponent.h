@@ -11,6 +11,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Data/CombatDamageEvent.h"
 
 #include "PlayerHealthComponent.generated.h"
 
@@ -49,6 +50,10 @@ protected:
 	virtual void BeginPlay() override;
 
 private:
+	friend class APlayerCharacter;
+
+	FCombatHitResult CommitCombatDamage(float Amount, const FCombatDamageContext& Context);
+	void NotifyCombatDamage(const FCombatHitResult& Result);
 
 	UPROPERTY(EditAnywhere, Category = "Health")
 	float MaxHealth = 100.f;

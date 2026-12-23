@@ -37,10 +37,11 @@ void AFireWeapon::OnAttack(const FPetAttackInfo& AtkInfo, const FVector& TargetL
 	const FVector Direction = (TargetLocation - Origin).GetSafeNormal();
 
 	// 발사체에 대한 소유자와 주체자 초기화
-	AttackProjectile->Owner = GetOwner();
+	AttackProjectile->SetOwner(GetOwner());
 	AttackProjectile->SetInstigator(Cast<APawn>(GetOwner()));
 	AttackProjectile->SetActorLocationAndRotation(Origin, Direction.Rotation(), false, nullptr, ETeleportType::TeleportPhysics);
 	AttackProjectile->SetActorScale3D(FVector(ProjectileData.ProjectileSize));
+	AttackProjectile->ApplyPresentationOverrides(ProjectilePresentation);
 	if (!AttackProjectile->TryFireProjectile(ProjectileData, AtkInfo, Direction))
 	{
 		PoolSubsystem->ReturnPoolActor(AttackProjectile);
@@ -89,6 +90,7 @@ void AFireWeapon::OnInitalizeWeapon(const UPetWeaponItemDataAsset& ItemData)
 	}
 	SetProjectileClass(FireData->ProjectileClass);
 	UpdateProjectileData(FireData->ProjectileData);
+	ProjectilePresentation = FireData->ProjectilePresentation;
 }
 
 

@@ -10,7 +10,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DataTable.h"
-#include "Engine/DataAsset.h"
+#include "UObject/PrimaryAssetId.h"
 #include "GameplayTagContainer.h"
 
 #include "EnemyDataRow.generated.h"
@@ -25,12 +25,12 @@ struct FEnemyElementResistanceEntry
 	FGameplayTag ElementTag;
 
 	UPROPERTY(EditAnywhere, Category = "Enemy Element Resistance")
-	float ResistanceValue;
+	float ResistanceValue = 0.f;
 };
 
 
 USTRUCT(BlueprintType)
-struct FEnemyDataRow : public FTableRowBase
+struct BORNTOENDURE_API FEnemyDataRow : public FTableRowBase
 {
 	GENERATED_BODY()
 
@@ -63,24 +63,56 @@ public:
 	FPrimaryAssetId EnemyPrimaryDataAsset;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy Data")
-	float Health;
+	float Health = 1.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy Data")
-	float AttackPower;
+	float AttackPower = 0.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy Data")
-	float DefensePower;
+	float DefensePower = 0.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy Data")
-	float MovementSpeed;
+	float MovementSpeed = 0.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy Data")
-	float RewardExp;
+	float RewardExp = 0.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy Data")
-	int32 RewardGold;
+	int32 RewardGold = 0;
 
 	UPROPERTY(EditAnywhere, Category = "Enemy Data")
 	TArray<FEnemyElementResistanceEntry> ElementResistances;
+
+	/** 접촉 공격 간격(초)과 캡슐 표면 기준 추가 사거리(cm). */
+	UPROPERTY(EditAnywhere, Category = "Enemy Data|Contact")
+	float ContactInterval = 3.f;
+
+	UPROPERTY(EditAnywhere, Category = "Enemy Data|Contact")
+	float ContactReach = 12.f;
+
+	/** 비워 둔 레거시 행은 Normal로 해석합니다. */
+	UPROPERTY(EditAnywhere, Category = "Enemy Data|Contact", meta = (Categories = "Combat.Element"))
+	FGameplayTag ContactElement;
+
+	UPROPERTY(EditAnywhere, Category = "Enemy Data|Enhancement")
+	float SwiftChance = 0.f;
+
+	UPROPERTY(EditAnywhere, Category = "Enemy Data|Enhancement")
+	float SwiftSpeedMultiplier = 1.25f;
+
+	UPROPERTY(EditAnywhere, Category = "Enemy Data|Enhancement")
+	float SwiftCooldownMultiplier = 0.8f;
+
+	UPROPERTY(EditAnywhere, Category = "Enemy Data|Enhancement")
+	float SwiftGoldMultiplier = 2.f;
+
+	UPROPERTY(EditAnywhere, Category = "Enemy Data|Reward")
+	float BonusGoldChance = 0.f;
+
+	UPROPERTY(EditAnywhere, Category = "Enemy Data|Reward")
+	int32 BonusGoldAmount = 0;
+
+	/** 웨이브에서 참조할 행과 게임플레이 입력을 검증합니다. */
+	bool ValidateForWave(FName RowName, FString& OutError) const;
 };
 

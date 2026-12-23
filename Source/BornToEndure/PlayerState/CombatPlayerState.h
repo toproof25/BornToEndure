@@ -47,6 +47,7 @@ public:
 
 
 private:
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Experience", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UPlayerExperienceComponent> PlayerExperienceComponent;
 
 

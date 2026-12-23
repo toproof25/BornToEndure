@@ -5,6 +5,7 @@
  * @brief 플레이어 조작과 초기화 및 로비에서 선택한 스타트 Pet 추가를 처리합니다.
  */
 #include "Character/Player/PlayerCharacter.h"
+#include "Combat/CombatHitResolver.h"
 
 #include "Core/BornToEndureGameInstance.h"
 #include "GameFramework/PlayerController.h"
@@ -64,7 +65,42 @@ APlayerCharacter::APlayerCharacter()
 
 float APlayerCharacter::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
-	return HealthComp->HealthTakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
+	return FCombatHitResolver::ReceiveDamage(*this, *this, DamageAmount, DamageEvent, EventInstigator, DamageCauser);
+}
+
+bool APlayerCharacter::IsCombatLifeReady() const
+{
+	return IsValid(HealthComp) && HealthComp->HasBegunPlay() && !HealthComp->GetIsDead()
+		&& HealthComp->GetCurrentHealth() > 0.f;
+}
+
+bool APlayerCharacter::CanWriteCombatHealth(const FCombatDamageContext&, AController*, AActor*) const
+{
+	return IsCombatLifeReady() && !HealthComp->GetIsInvincible();
+}
+
+bool APlayerCharacter::WasCombatGenerationKilled(uint32 Generation) const
+{
+	return Generation != 0 && LastKilledCombatGeneration == Generation;
+}
+
+FCombatHitResult APlayerCharacter::CommitCombatHit(float Amount, const FCombatDamageContext& Context,
+	const FDamageEvent&, AController*, AActor*)
+{
+	// HP와 해당 세대의 사망을 함께 확정한 뒤 기존 통지 발행
+	FCombatHitResult Result = HealthComp->CommitCombatDamage(Amount, Context);
+	if (Result.bKilled)
+	{
+		LastKilledCombatGeneration = Context.Target.ActivationGeneration;
+	}
+	HealthComp->NotifyCombatDamage(Result);
+	return Result;
+}
+
+void APlayerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	++CombatGeneration;
+	Super::EndPlay(EndPlayReason);
 }
 
 void APlayerCharacter::BeginPlay()
@@ -72,7 +108,10 @@ void APlayerCharacter::BeginPlay()
 	Super::BeginPlay();
 
 	StatComp = FindComponentByClass<UStatComponent>();
-	StatComp->RecalculateSpeed(GetCharacterMovement(), false);
+	if (StatComp)
+	{
+		StatComp->RecalculateSpeed(GetCharacterMovement(), false);
+	}
 
 	InteractionComp = FindComponentByClass<UInteractionComponent>();
 
@@ -142,8 +181,30 @@ void APlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 
 		Input->BindAction(PetDetailOpenAction, ETriggerEvent::Started, this, &APlayerCharacter::TabToggle);
 
+		const auto BindPetStarted = [this, Input](const UInputAction* Action, void (APlayerCharacter::*Handler)(const FInputActionValue&))
+		{
+			if (Action)
+			{
+				Input->BindAction(Action, ETriggerEvent::Started, this, Handler);
+			}
+		};
 
-		 
+		BindPetStarted(PetSelect1Action, &APlayerCharacter::OnPetSelect1Input);
+		BindPetStarted(PetSelect2Action, &APlayerCharacter::OnPetSelect2Input);
+		BindPetStarted(PetSelect3Action, &APlayerCharacter::OnPetSelect3Input);
+		BindPetStarted(PetSelect4Action, &APlayerCharacter::OnPetSelect4Input);
+		BindPetStarted(PetSelectAllAction, &APlayerCharacter::OnPetSelectAllInput);
+		BindPetStarted(PetFollowAction, &APlayerCharacter::OnPetFollowInput);
+		BindPetStarted(PetFreeAction, &APlayerCharacter::OnPetFreeInput);
+		BindPetStarted(PetGuardAction, &APlayerCharacter::OnPetGuardInput);
+		BindPetStarted(PetStopAction, &APlayerCharacter::OnPetStopInput);
+		BindPetStarted(PetAutoSkillAction, &APlayerCharacter::OnPetAutoSkillInput);
+		BindPetStarted(PetSetFocusAction, &APlayerCharacter::OnPetSetFocusInput);
+		BindPetStarted(PetClearFocusAction, &APlayerCharacter::OnPetClearFocusInput);
+		BindPetStarted(PetAttackAction, &APlayerCharacter::OnPetAttackInput);
+		BindPetStarted(PetRecallAction, &APlayerCharacter::OnPetRecallInput);
+		BindPetStarted(PetUseSkillAction, &APlayerCharacter::OnPetUseSkillInput);
+		BindPetStarted(PetResetAction, &APlayerCharacter::OnPetResetInput);
 
 		UE_LOG(LogTemp, Log, TEXT("Binding MoveAction to Moving function"));
 	}
@@ -261,5 +322,133 @@ void APlayerCharacter::TabToggle(const FInputActionValue& Value)
 		UE_LOG(LogTemp, Warning, TEXT("[APlayerCharacter] Controller is not ADefaultPlayerController"));
 	}
 	
+}
+
+void APlayerCharacter::OnPetSelect1Input(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetSelectSlotInput(1);
+	}
+}
+
+void APlayerCharacter::OnPetSelect2Input(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetSelectSlotInput(2);
+	}
+}
+
+void APlayerCharacter::OnPetSelect3Input(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetSelectSlotInput(3);
+	}
+}
+
+void APlayerCharacter::OnPetSelect4Input(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetSelectSlotInput(4);
+	}
+}
+
+void APlayerCharacter::OnPetSelectAllInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetSelectAllInput();
+	}
+}
+
+void APlayerCharacter::OnPetFollowInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetTacticFollowInput();
+	}
+}
+
+void APlayerCharacter::OnPetFreeInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetTacticFreeInput();
+	}
+}
+
+void APlayerCharacter::OnPetGuardInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetTacticGuardInput();
+	}
+}
+
+void APlayerCharacter::OnPetStopInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetStopToggleInput();
+	}
+}
+
+void APlayerCharacter::OnPetAutoSkillInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetAutoSkillToggleInput();
+	}
+}
+
+void APlayerCharacter::OnPetSetFocusInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetSetFocusInput();
+	}
+}
+
+void APlayerCharacter::OnPetClearFocusInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetClearFocusInput();
+	}
+}
+
+void APlayerCharacter::OnPetAttackInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetAttackInput();
+	}
+}
+
+void APlayerCharacter::OnPetRecallInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetRecallInput();
+	}
+}
+
+void APlayerCharacter::OnPetUseSkillInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetUseSkillInput();
+	}
+}
+
+void APlayerCharacter::OnPetResetInput(const FInputActionValue& Value)
+{
+	if (ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(Controller))
+	{
+		PC->HandlePetResetInput();
+	}
 }
 

@@ -11,10 +11,12 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Engine/CurveTable.h"
 #include "Data/GameTypes.h"
 #include "PlayerExperienceComponent.generated.h"
 
 class ABaseEnemyCharacter;
+class AEnemyGoldPickup;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogPlayerExperienceComponent, Log, All);
 
@@ -35,6 +37,7 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 public:	
 
@@ -55,6 +58,15 @@ public:
 	 */
 	UFUNCTION()
 	void OnEnemyKilledHandler(const FEnemyRewardPayload& Payload);
+
+	/** 런 단위로 키를 발급하고 확정된 사망만 지급합니다. */
+	void BeginEnemyRewardRun(const FGuid& RunId);
+	void EndEnemyRewardRun(const FGuid& RunId);
+	uint64 OpenEnemyReward(const FGuid& RunId);
+	void DiscardEnemyReward(const FGuid& RunId, uint64 SpawnSequence);
+	bool StageEnemyReward(const FEnemyRewardPayload& Payload);
+	bool TrySettleEnemyReward(const FEnemyRewardPayload& Payload);
+	bool TryClaimEnemyBonus(const FGuid& RunId, uint64 SpawnSequence);
 
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnChangeExp, float, NewExp, float, MaxExp);
 	FOnChangeExp OnChangeExpDelegate;
@@ -97,8 +109,44 @@ public:
 	bool TryAddDebugGold(int32 Amount);
 #endif
 
+	/** 지정 레벨의 레벨업 필요 경험치를 커브 테이블 또는 기본값에서 조회합니다. */
+	float ResolveExpForLevel(int32 InLevel) const;
+
+	/** 경험치 커브 테이블 핸들을 설정하고 현재 레벨 기준 임계치를 갱신합니다. */
+	bool SetLevelExpCurve(UCurveTable* CurveTable, FName RowName);
+
 private:
+	void RefreshMaxExpForCurrentLevel();
 	void ApplyLevelUpIfEligible();
+	bool CanApplyEnemyReward(const FEnemyRewardPayload& Payload) const;
+	void ApplyEnemyReward(const FEnemyRewardPayload& Payload);
+
+	FGuid EnemyRewardRun;
+	uint64 LastSpawnSequence = 0;
+	bool bEnemyRewardRunOpen = false;
+	TSet<uint64> OpenEnemyRewards;
+	TMap<uint64, FEnemyRewardPayload> CommittedEnemyRewards;
+	int32 ReservedPurchaseGold = 0;
+
+	struct FPendingEnemyBonus
+	{
+		int32 Gold = 0;
+		TWeakObjectPtr<AEnemyGoldPickup> Pickup;
+		bool bMatured = false;
+	};
+	TMap<uint64, FPendingEnemyBonus> PendingEnemyBonuses;
+	bool bOwnsBonusPool = false;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Enemy Reward", meta = (ClampMin = "0"))
+	int32 MaxEnemyBonusPickups = 64;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Enemy Reward", meta = (ClampMin = "0.01"))
+	float EnemyBonusLifetime = 15.f;
+
+	void OpenEnemyBonus(const FEnemyRewardPayload& Commit);
+	void ClearEnemyBonuses();
+	void RetryDeferredEnemyRewards();
+	bool bRetryingEnemyRewards = false;
 
 #if !UE_BUILD_SHIPPING
 	bool bDebugGrantInProgress = false;
@@ -106,8 +154,14 @@ private:
 	bool bGoldPurchaseInProgress = false;
 	bool bGoldNotificationPending = false;
 
+	UPROPERTY(EditDefaultsOnly, Category = "Experience")
+	FCurveTableRowHandle LevelExpCurve;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Experience", meta = (ClampMin = "1.0"))
+	float DefaultMaxExpForLevelUp = 6000.f;
+
 	int32 Level = 1;
-	float CurrentEXP = 0.f;;
+	float CurrentEXP = 0.f;
 	int32 CurrentGold = 0;
 
 	float MaxExpForLevelUp = 6000.f;
@@ -125,7 +179,11 @@ public:
 	int32 GetCurrentLevel() const { return Level; }
 
 	UFUNCTION(BlueprintCallable, Category = "Experience")
-	int32 GetMaxExpForLevelUp() const { return MaxExpForLevelUp; }
+	int32 GetMaxExpForLevelUp() const { return FMath::RoundToInt(MaxExpForLevelUp); }
+
+	float GetMaxExpForLevelUpFloat() const { return MaxExpForLevelUp; }
+	bool HasLevelExpCurve() const { return !LevelExpCurve.IsNull(); }
+	FName GetLevelExpCurveRowName() const { return LevelExpCurve.RowName; }
 
 
 };

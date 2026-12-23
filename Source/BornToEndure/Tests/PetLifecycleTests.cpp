@@ -1,6 +1,6 @@
 ﻿/**
  * @file PetLifecycleTests.cpp
- * @brief 격리된 게임 월드에서 Pet 초기화와 무기 및 풀 해제의 회귀를 검증합니다.
+ * @brief 격리된 게임 월드에서 Pet 초기화, 스타터 실행기 연결, 무기 및 풀 해제의 회귀를 검증합니다.
  */
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -13,6 +13,7 @@
 #include "Engine/DataTable.h"
 #include "Engine/SkeletalMesh.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StateTreeAIComponent.h"
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Character/Pet/PetCompanionAIController.h"
 #include "Component/PetManagerComponent.h"
@@ -20,19 +21,24 @@
 #include "Component/PetItemComponent.h"
 #include "Data/PetBaseDataAsset.h"
 #include "Data/PetFireWeaponItemDataAsset.h"
+#include "Data/DataTableRow/PetDataRow.h"
 #include "Data/DataTableRow/WeaponItemDataRow.h"
 #include "Item/Weapon/FireWeapon.h"
 #include "Item/Projectile/BaseProjectile.h"
 #include "Subsystem/ItemPoolSubsystem.h"
 #include "Subsystem/ObjectPoolSubsystem.h"
+#include "BehaviorTree/BehaviorTree.h"
 #include "BehaviorTree/BlackboardComponent.h"
 #include "BrainComponent.h"
+#include "StateTree.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPetLifecycleTest, "BornToEndure.Pet.P01.Lifecycle",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FPetLifecycleTest::RunTest(const FString& Parameters)
 {
+	const FName PilotRowName(TEXT("Pet_01"));
+	const FName SecondRowName(TEXT("Pet_02"));
 	TStrongObjectPtr<UPetFireWeaponItemDataAsset> FireWeaponFixture;
 	TStrongObjectPtr<UPetFireWeaponItemDataAsset> WaterWeaponFixture;
 
@@ -70,6 +76,46 @@ bool FPetLifecycleTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
+	// 로비가 읽는 행을 기준으로 테스트 대상 Pilot 연결을 검증합니다.
+	const UDataTable* PetTable = LoadObject<UDataTable>(nullptr, TEXT("/Game/Data/DataTableRow/DT_Pet.DT_Pet"));
+	if (!TestNotNull(TEXT("스타터 Pet DT"), PetTable))
+	{
+		return false;
+	}
+	const FPetDataRow* PilotRow = PetTable->FindRow<FPetDataRow>(PilotRowName, TEXT("FPetLifecycleTest"));
+	if (!TestNotNull(TEXT("Pet_01 스타터 행"), PilotRow))
+	{
+		return false;
+	}
+	UPetBaseDataAsset* PilotData = PilotRow->PetBaseDataAsset.LoadSynchronous();
+	if (!TestNotNull(TEXT("Pet_01 연결 DA 로드"), PilotData))
+	{
+		return false;
+	}
+	TestEqual(TEXT("Pet_01 연결 DA"), PilotData->GetPathName(),
+		FString(TEXT("/Game/Data/Pets/DA_Pet_AI_Pilot.DA_Pet_AI_Pilot")));
+	TestTrue(TEXT("Pet_01 실행기 설정"), PilotData->UsesStateTreeExecutor() && PilotData->BehaviorTree.IsNull());
+	const UStateTree* PilotTree = PilotData->StateTree.LoadSynchronous();
+	if (!TestNotNull(TEXT("Pet_01 연결 StateTree 로드"), PilotTree))
+	{
+		return false;
+	}
+	TestEqual(TEXT("Pet_01 연결 StateTree"), PilotTree->GetPathName(),
+		FString(TEXT("/Game/AI/Pet/ST_PetCommand.ST_PetCommand")));
+	const FPetDataRow* SecondRow = PetTable->FindRow<FPetDataRow>(SecondRowName, TEXT("FPetLifecycleTest"));
+	if (!TestNotNull(TEXT("Pet_02 스타터 행"), SecondRow))
+	{
+		return false;
+	}
+	TestTrue(TEXT("Pet_02 실제 행이 기존 DA 참조"), SecondRow->PetBaseDataAsset.LoadSynchronous() == Data02);
+	TestTrue(TEXT("Pet BP 기본 DA 참조"), PetClass->GetDefaultObject<APetCompanionCharacter>()->GetPetBaseData() == Data01);
+	TestTrue(TEXT("Pet_02 전환 DA 실행기 및 참조"), Data02->UsesStateTreeExecutor()
+		&& Data02->StateTree.ToSoftObjectPath() == PilotData->StateTree.ToSoftObjectPath()
+		&& Data02->BehaviorTree.IsNull());
+	TestTrue(TEXT("BP 기본 DA 전환 참조"), Data01->UsesStateTreeExecutor()
+		&& Data01->StateTree.ToSoftObjectPath() == PilotData->StateTree.ToSoftObjectPath()
+		&& Data01->BehaviorTree.IsNull());
+
 	UDataTable* WeaponTable = DuplicateObject<UDataTable>(SourceTable, GameInstance);
 	FireWeaponFixture = InstallEffectlessWeaponFixture(*WeaponTable, TEXT("Weapon_Fire_01"));
 	if (!TestNotNull(TEXT("동기 장착용 Fire DA 사본"), FireWeaponFixture.Get()))
@@ -109,7 +155,7 @@ bool FPetLifecycleTest::RunTest(const FString& Parameters)
 	const TSubclassOf<ABaseProjectile> ArrowClass = WaterData->ProjectileClass;
 
 	APetCompanionCharacter* Pet01 = Manager->SpawnAndAddPet(TEXT("Pet_01"), Data01);
-	APetCompanionCharacter* Pet02 = Manager->SpawnAndAddPet(TEXT("Pet_02"), Data02);
+	APetCompanionCharacter* Pet02 = Manager->SpawnAndAddPet(SecondRowName, SecondRow->PetBaseDataAsset);
 	if (!TestNotNull(TEXT("Pet01"), Pet01) || !TestNotNull(TEXT("Pet02"), Pet02))
 	{
 		return false;
@@ -120,15 +166,36 @@ bool FPetLifecycleTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Added 2회"), Added, 2);
 	TestEqual(TEXT("공유 Bullet 참조 2"), Pool->GetPoolUseCount(BulletClass), 2);
 	APetCompanionAIController* AI = Cast<APetCompanionAIController>(Pet02->GetController());
-	if (!TestNotNull(TEXT("Pet AI"), AI) || !TestNotNull(TEXT("Pet BB"), AI->GetBlackboardComponent()))
+	if (!TestNotNull(TEXT("Pet AI"), AI))
 	{
 		return false;
 	}
-	TestTrue(TEXT("초기화 후 BT 실행"), AI->GetBrainComponent() && AI->GetBrainComponent()->IsRunning());
-	TestEqual(TEXT("BB Owner"), AI->GetBlackboardComponent()->GetValueAsObject(TEXT("OwnerActor")), static_cast<UObject*>(OwnerPawn));
+	auto CheckMigratedBrain = [this, OwnerPawn, PilotTree](APetCompanionCharacter* Pet)
+	{
+		const APetCompanionAIController* Controller = Cast<APetCompanionAIController>(Pet->GetController());
+		if (!TestNotNull(TEXT("전환 DA Controller"), Controller))
+		{
+			return;
+		}
+		TestTrue(TEXT("전환 DA StateTree"), Pet->GetStateTree() == PilotTree);
+		TestTrue(TEXT("전환 DA Owner"), Pet->GetFollowPawn() == OwnerPawn);
+		const UStateTreeAIComponent* Brain = Cast<UStateTreeAIComponent>(Controller->GetBrainComponent());
+		TestTrue(TEXT("전환 DA Controller 소유 StateTree Brain 실행 중"),
+			Brain && Brain == Controller->GetStateTreeAIComponent() && Brain->GetOwner() == Controller && Brain->IsRunning());
+		TestNull(TEXT("전환 DA Blackboard 미사용"), Controller->GetBlackboardComponent());
+		TArray<UBrainComponent*> Brains;
+		Controller->GetComponents<UBrainComponent>(Brains);
+		TestEqual(TEXT("전환 DA 실행 Brain 1개"), Brains.FilterByPredicate([](const UBrainComponent* Component)
+		{
+			return Component && Component->IsRunning();
+		}).Num(), 1);
+	};
+	CheckMigratedBrain(Pet01);
+	CheckMigratedBrain(Pet02);
 	TestTrue(TEXT("초기화 재호출"), Pet02->TryInitializePet(TEXT("Pet_02"), Data02, OwnerPawn, Pet02->GetPetInstanceId()));
 	Pet02->SetFollowOwner(OwnerPawn);
-	TestTrue(TEXT("BT 재호출 성공"), AI->TryStartPetAI());
+	TestTrue(TEXT("StateTree 재호출 성공"), AI->TryStartPetAI());
+	CheckMigratedBrain(Pet02);
 	TestEqual(TEXT("시작 아이템 중복 없음"), Pet02->GetItemComponent()->GetOwnedItems().Num(), 1);
 	TestEqual(TEXT("재초기화 뒤 풀 참조"), Pool->GetPoolUseCount(BulletClass), 2);
 
@@ -160,7 +227,7 @@ bool FPetLifecycleTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	TestTrue(TEXT("준비 전 BT 미실행"), !DelayedAI->GetBrainComponent() || !DelayedAI->GetBrainComponent()->IsRunning());
+	TestTrue(TEXT("준비 전 Brain 미실행"), !DelayedAI->GetBrainComponent() || !DelayedAI->GetBrainComponent()->IsRunning());
 	TestTrue(TEXT("Owner 없는 데이터 준비"), DelayedPet->TryInitializePet(TEXT("Pet_02"), Data02, nullptr, FGuid::NewGuid()));
 	TestFalse(TEXT("Owner 미공급 대기"), DelayedPet->IsPetReady());
 	DelayedPet->SetFollowOwner(OwnerPawn);
@@ -177,9 +244,11 @@ bool FPetLifecycleTest::RunTest(const FString& Parameters)
 	BadData->PetMesh.Reset();
 	TestNull(TEXT("Mesh 없음 실패"), Manager->SpawnAndAddPet(TEXT("Pet_02"), BadData));
 	BadData->PetMesh = Data02->PetMesh;
-	BadData->BehaviorTree.Reset();
-	TestNull(TEXT("BT 없음 실패"), Manager->SpawnAndAddPet(TEXT("Pet_02"), BadData));
-	BadData->BehaviorTree = Data02->BehaviorTree;
+	BadData->StateTree.Reset();
+	TestNull(TEXT("StateTree 없음 실패"), Manager->SpawnAndAddPet(SecondRowName, BadData));
+	BadData->StateTree = TSoftObjectPtr<UStateTree>(FSoftObjectPath(TEXT("/Game/AI/Pet/ST_PetMissingForTest.ST_PetMissingForTest")));
+	TestNull(TEXT("로드할 수 없는 지정 StateTree 실패"), Manager->SpawnAndAddPet(SecondRowName, BadData));
+	BadData->StateTree = Data02->StateTree;
 	BadData->StartWeaponID = TEXT("P01_MissingWeapon");
 	TestNull(TEXT("시작 무기 없음 실패"), Manager->SpawnAndAddPet(TEXT("Pet_02"), BadData));
 	UPetFireWeaponItemDataAsset* BadWeapon = DuplicateObject<UPetFireWeaponItemDataAsset>(FireData, GameInstance);
@@ -199,11 +268,54 @@ bool FPetLifecycleTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("실패 후 Bullet 참조 0"), Pool->GetPoolUseCount(BulletClass), 0);
 	TestEqual(TEXT("실패 후 Arrow 참조 0"), Pool->GetPoolUseCount(ArrowClass), 0);
 
-	APetCompanionCharacter* FinalPet = Manager->SpawnAndAddPet(TEXT("Pet_01"), Data01);
-	TestNotNull(TEXT("실패 이후 재스폰"), FinalPet);
+	// 전환 DA와 분리된 메모리 복제본에서 기존 BT 소유자 및 실패 계약 검증
+	UPetBaseDataAsset* LegacyData = DuplicateObject<UPetBaseDataAsset>(Data02, GameInstance);
+	LegacyData->AIExecutorType = EPetAIExecutorType::BehaviorTree;
+	LegacyData->StateTree.Reset();
+	LegacyData->BehaviorTree.Reset();
+	TestNull(TEXT("BT 없음 실패"), Manager->SpawnAndAddPet(SecondRowName, LegacyData));
+	LegacyData->BehaviorTree = TSoftObjectPtr<UBehaviorTree>(FSoftObjectPath(TEXT("/Game/AI/Pet/BT_Pet.BT_Pet")));
+	APetCompanionCharacter* LegacyPet = Manager->SpawnAndAddPet(SecondRowName, LegacyData);
+	if (TestNotNull(TEXT("격리 BT Pet"), LegacyPet))
+	{
+		const APetCompanionAIController* LegacyAI = Cast<APetCompanionAIController>(LegacyPet->GetController());
+		if (TestNotNull(TEXT("격리 BT Controller"), LegacyAI))
+		{
+			TestTrue(TEXT("격리 BT Brain 실행 중"), LegacyAI->GetBrainComponent() && LegacyAI->GetBrainComponent()->IsRunning());
+			const UBlackboardComponent* LegacyBlackboard = LegacyAI->GetBlackboardComponent();
+			if (TestNotNull(TEXT("격리 BT Blackboard"), LegacyBlackboard))
+			{
+				TestTrue(TEXT("격리 BT Blackboard Owner"), LegacyBlackboard->GetValueAsObject(TEXT("OwnerActor")) == OwnerPawn);
+			}
+		}
+		Manager->RemovePet(LegacyPet);
+	}
+
+	APetCompanionCharacter* FinalPet = PetClass->GetDefaultObject<APetCompanionCharacter>()->GetPetBaseData() == Data01
+		? Manager->SpawnAndAddPet(PilotRowName, Data01) : nullptr;
+	if (TestNotNull(TEXT("실패 이후 BP 기본 DA 재스폰"), FinalPet))
+	{
+		CheckMigratedBrain(FinalPet);
+	}
+
+	// 실제 스타터 행의 DA로 생성한 Pet에 단일 Brain이 연결되는지 확인합니다.
+	const int32 RemovedBeforePilot = Removed;
+	APetCompanionCharacter* PilotPet = Manager->SpawnAndAddPet(PilotRowName, PilotData);
+	if (TestNotNull(TEXT("Pet_01 스타터 생성"), PilotPet))
+	{
+		TestEqual(TEXT("생성된 Pet의 스타터 행"), PilotPet->GetPetRowName(), PilotRowName);
+		TestTrue(TEXT("생성된 Pet에 스타터 StateTree 연결"), PilotPet->GetStateTree() == PilotTree);
+
+		CheckMigratedBrain(PilotPet);
+
+		Manager->RemovePet(PilotPet);
+		TestEqual(TEXT("Pet_01 제거 통지 1회"), Removed, RemovedBeforePilot + 1);
+	}
+
+	const int32 RemovedBeforeOwnerDestroy = Removed;
 	OwnerPawn->Destroy();
 	TestEqual(TEXT("Owner 종료 목록 정리"), Manager->GetPetCount(), 0);
-	TestEqual(TEXT("Owner 종료 UI 통지 억제"), Removed, 2);
+	TestEqual(TEXT("Owner 종료 UI 통지 억제"), Removed, RemovedBeforeOwnerDestroy);
 	TestEqual(TEXT("Owner 종료 풀 해제"), Pool->GetPoolUseCount(BulletClass), 0);
 	int32 Total = 0;
 	int32 Active = 0;

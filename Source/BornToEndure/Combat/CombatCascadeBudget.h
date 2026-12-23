@@ -8,7 +8,9 @@
 
 struct BORNTOENDURE_API FCombatCascadeLimits
 {
-	int32 MaxCascadeDepth = 4;
+	static constexpr int32 SupportedDepth = 4;
+
+	int32 MaxCascadeDepth = SupportedDepth;
 	int32 MaxDerivedAttackSpecsPerCascade = 32;
 	int32 MaxHitRequestsPerCascade = 128;
 	int32 MaxTargetsPerAreaQuery = 64;
@@ -20,6 +22,8 @@ struct BORNTOENDURE_API FCombatCascadeBudget
 
 	/** 파생 깊이는 최초 공격을 0으로 세며, 허용된 파생 스펙만 한도를 소비합니다. */
 	bool TryBeginDerivedSpec(int32 EffectDepth);
+	bool CanBeginDerivedSpec(int32 EffectDepth) const;
+	bool IsDepthSupported(int32 EffectDepth) const;
 
 	/** 타격 한도에 도달하면 추가 파생 타격만 거부합니다. */
 	bool TryConsumeHitRequest(bool bDerivedHit);

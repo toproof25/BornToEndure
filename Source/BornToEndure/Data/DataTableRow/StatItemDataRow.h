@@ -38,4 +38,8 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Item|Synergy")
 	FGameplayTagContainer SynergyTags;
 
+	/** 테스트용 직접 지급에서 사용할 수 있지만 상점과 레벨업 추첨에는 포함하지 않습니다. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Item|Debug")
+	bool bDebugOnly = false;
+
 };

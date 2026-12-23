@@ -4,10 +4,15 @@
  */
 #include "Combat/WeaponAreaActor.h"
 
+#include "Combat/CombatHitResolver.h"
+#include "Combat/RootAttackRuntimeState.h"
+#include "Components/AudioComponent.h"
 #include "Data/WeaponEffectDataAsset.h"
 #include "Engine/World.h"
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
+#include "Sound/SoundBase.h"
+#include "Subsystem/EffectSubsystem.h"
 #include "Subsystem/ObjectPoolSubsystem.h"
 #include "Subsystem/WeaponAreaSubsystem.h"
 #include "TimerManager.h"
@@ -21,6 +26,10 @@ AWeaponAreaActor::AWeaponAreaActor()
 	AreaFx = CreateDefaultSubobject<UNiagaraComponent>(TEXT("AreaFx"));
 	AreaFx->SetAutoActivate(false);
 	SetRootComponent(AreaFx);
+
+	AreaAudio = CreateDefaultSubobject<UAudioComponent>(TEXT("AreaAudio"));
+	AreaAudio->SetAutoActivate(false);
+	AreaAudio->SetupAttachment(AreaFx);
 }
 
 void AWeaponAreaActor::ActivateActor_Implementation()
@@ -41,7 +50,7 @@ bool AWeaponAreaActor::InitializeArea(FGuid AreaId, const FVector& Center, const
 	const double Damage = static_cast<double>(Snapshot.DamageBeforeTargetModifiers) * Area.DamageMultiplier;
 	if (!World || World->bIsTearingDown || IsHidden() || AreaInstanceId.IsValid() || !AreaId.IsValid()
 		|| !Area.HasValidParameters() || Center.ContainsNaN() || (!InAssetLease && !Snapshot.ActiveSkillAssetLease)
-		|| (!Area.AreaNiagara.IsNull() && !IsValid(Niagara)) || !FMath::IsFinite(Damage)
+		|| Snapshot.EffectDepth < 0 || Snapshot.EffectDepth >= FCombatCascadeLimits::SupportedDepth || !FMath::IsFinite(Damage)
 		|| Damage > MAX_flt || static_cast<float>(Damage) <= 0.f || !SetActorLocation(Center))
 	{
 		return false;
@@ -49,14 +58,15 @@ bool AWeaponAreaActor::InitializeArea(FGuid AreaId, const FVector& Center, const
 
 	// 스냅샷·Lease·게임 시간 초기화
 	AreaInstanceId = AreaId;
+	DeliveryLifetime = MakeShared<FCombatDeliveryLifetime>();
 	AreaDefinition = &Area;
-	AttackSnapshot = Snapshot;
-	AttackSnapshot.DamageBeforeTargetModifiers = static_cast<float>(Damage);
-	AttackSnapshot.DamageContext.Origin = ECombatAttackOrigin::AreaTick;
-	AttackSnapshot.EffectOwnerId = FSoftObjectPath(&Area);
-	AttackSnapshot.OnHitEffects = Area.OnHitEffects;
-	AttackSnapshot.BeforeDamageEffects.Reset();
-	AttackSnapshot.EffectDepth = 1;
+	AttackSnapshot = FWeaponEffectExecutor::MakeChildSpec(Snapshot, Snapshot.DamageContext, Area,
+		static_cast<float>(Damage), ECombatAttackOrigin::AreaTick);
+	if (!AttackSnapshot.Continuation)
+	{
+		FRootAttackRuntimeState DirectAreaRoot(AreaId, 0, FCombatCascadeLimits{});
+		AttackSnapshot.Continuation = DirectAreaRoot.ReserveDelayedEmitter(*World);
+	}
 	AssetLease = MoveTemp(InAssetLease);
 	SpawnWorldTime = World->GetTimeSeconds();
 	ExpireAt = SpawnWorldTime + Area.DurationSeconds;
@@ -64,10 +74,18 @@ bool AWeaponAreaActor::InitializeArea(FGuid AreaId, const FVector& Center, const
 
 	// 연출 및 첫 공격 예약
 	const uint32 Generation = ActivationGeneration;
-	if (Niagara)
+	if (UEffectSubsystem::AreCombatCuesEnabled(World))
 	{
-		AreaFx->SetAsset(Niagara);
-		AreaFx->Activate(true);
+		if (IsValid(Niagara))
+		{
+			AreaFx->SetAsset(Niagara);
+			AreaFx->Activate(true);
+		}
+		if (USoundBase* AreaSound = Area.AreaSound.Get(); IsValid(AreaSound) && AreaAudio)
+		{
+			AreaAudio->SetSound(AreaSound);
+			AreaAudio->Play();
+		}
 	}
 	if (AreaInstanceId != AreaId || ActivationGeneration != Generation)
 	{
@@ -107,7 +125,8 @@ void AWeaponAreaActor::ProcessAttackTick(uint32 ExpectedGeneration)
 		AttackTickIndex = DueTick;
 		// 피격 콜백에서 이 Actor를 회수하더라도 현재 호출 동안 효과 애셋 유지
 		const TSharedPtr<const FWeaponEffectAssetLease> TickLease = AssetLease;
-		FAreaTickResult Result = FWeaponEffectExecutor::ExecuteAreaTick(*World, *this, GetActorLocation(), *AreaDefinition, AttackSnapshot);
+		FAreaTickResult Result = FWeaponEffectExecutor::ExecuteAreaTick(*World, *this, GetActorLocation(), *AreaDefinition,
+			AttackSnapshot, TickLease);
 		if (ExpectedGeneration != ActivationGeneration || !AreaInstanceId.IsValid())
 		{
 			return;
@@ -144,6 +163,7 @@ void AWeaponAreaActor::ResetArea()
 	// 콜백 무효화 후 타이머와 월드 슬롯 회수
 	const FGuid PreviousAreaId = AreaInstanceId;
 	AreaInstanceId.Invalidate();
+	DeliveryLifetime.Reset();
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(AttackTimerHandle);
@@ -158,6 +178,11 @@ void AWeaponAreaActor::ResetArea()
 	{
 		AreaFx->DeactivateImmediate();
 		AreaFx->SetAsset(nullptr);
+	}
+	if (AreaAudio)
+	{
+		AreaAudio->Stop();
+		AreaAudio->SetSound(nullptr);
 	}
 	AreaDefinition = nullptr;
 	AttackSnapshot = FCombatAttackSpec{};

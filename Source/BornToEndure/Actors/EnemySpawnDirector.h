@@ -1,76 +1,72 @@
 ﻿/**
-* @file EnemySpawnDirector.h
-* @brief 적 스포너를 관리하는 클래스
-*/
+ * @file EnemySpawnDirector.h
+ * @brief 웨이브 준비 수명, 공용 스폰 주기와 활성 세대 수를 관리합니다.
+ */
 #pragma once
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
-
-#include "Data/DataTableRow/EnemyDataRow.h"
-#include "Data/DataTableRow/SpawnEnemyDataRow.h"
 #include "Core/BornToEndureGameModeBase.h"
+#include "Data/EnemyPreparedValues.h"
 
 #include "EnemySpawnDirector.generated.h"
 
+class ABaseEnemyCharacter;
 class AEnemySpawner;
-class UDataTable;
-class UEnemyDataAsset;
-
-USTRUCT()
-struct FSpawnEnemyData
-{
-	GENERATED_BODY()
-
-	FEnemyDataRow* EnemyRowData;
-	float Weight;
-};
+struct FStreamableHandle;
 
 UCLASS()
 class BORNTOENDURE_API AEnemySpawnDirector : public AActor
 {
 	GENERATED_BODY()
-	
-public:	
+
+public:
 	AEnemySpawnDirector();
 
+	const FSpawnEnemyDataRow* FindWaveRow(int32 WaveNumber, bool& bOutHasExplicitFinal) const;
+	void SetSpawnEnemies(int32 WaveNumber, const FSpawnEnemyDataRow& Row, const FWaveDifficultyValues& Difficulty);
+	float GetPreparedDuration(int32 WaveNumber) const;
 	void StartWeaveSpawning();
 	void StopWeaveSpawning();
-
-	void SetSpawnEnemies(int32 WaveNumber, const FWaveDifficultyValues& DifficultyValues);
-
 	void KillAllEnemies();
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FEnemyLifecycleTestAccess;
+#endif
 
 	UPROPERTY(EditAnywhere)
 	TObjectPtr<UDataTable> SpawnEnemyDataTable;
+
 	UPROPERTY(EditAnywhere)
 	TObjectPtr<UDataTable> EnemyDataTable;
 
-	/** @brief 스폰할 적 클래스. 블루프린트에서 설정 */
-	UPROPERTY(EditAnywhere, Category = "Enemy", meta=(AllowPrivateAccess = "true"))
+	UPROPERTY(EditAnywhere, Category = "Enemy")
 	TSubclassOf<AActor> EnemyClass;
 
-	/**
-	 * @brief 스폰할 적을 찾기 위한 RowName을 담아두는 변수
-	 * - 이 배열을 바탕으로 DT_EnemyDataTable에서 Row 구조체를 가져온다.
-	 */
-	TArray<FEnemySpawnEntry> CachedSpawnEnemyDatas;
+	UPROPERTY(EditAnywhere, Category = "Enemy")
+	int32 SpawnSeed = 41771;
 
-	/**
-	 * @brief 실제 스포너에게 전달하기 위한 Row 구조체를 담아두는 변수
-	 * - 스포너에게 Row 구조체를 전달하여, 스포너는 해당 구조체를 바탕으로 적을 스폰한다
-	 */
-	TArray<FSpawnEnemyData> CachedEnemyRowDatas;
+	TArray<TWeakObjectPtr<AEnemySpawner>> SpawnPoints;
+	TMap<TWeakObjectPtr<ABaseEnemyCharacter>, uint32> LiveEnemies;
+	FEnemyPreparedWave PendingWave;
+	FEnemyPreparedWave PreparedWave;
+	FWaveDifficultyValues PreparedDifficulty;
+	TSharedPtr<FStreamableHandle> PendingAssets;
+	TSharedPtr<FStreamableHandle> PreparedAssets;
+	FTimerHandle SpawnTimer;
+	FRandomStream SpawnRandom;
+	uint64 PreparationGeneration = 0;
+	uint32 AttemptOrdinal = 0;
+	int32 PreparedWaveNumber = 0;
+	int32 Reservations = 0;
+	int32 NextSpawnPoint = 0;
+	bool bOwnsPool = false;
 
-	TArray<TObjectPtr<AEnemySpawner>> EnemySpawnPoints;
-
-	FWaveDifficultyValues CurrentDifficulty;
-
-	void OnEnemyAssetLoaded();
-
+	void OnEnemyAssetsLoaded(uint64 Generation, int32 WaveNumber, bool bRequireWalk);
+	void AttemptSpawn();
 };

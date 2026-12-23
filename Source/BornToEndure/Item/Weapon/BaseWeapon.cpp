@@ -3,6 +3,7 @@
  * @brief Pet 무기의 공통 외형과 공격 효과 데이터를 초기화합니다.
  */
 #include "Item/Weapon/BaseWeapon.h"
+#include "Combat/CombatDamageMath.h"
 #include "Combat/RootAttackRuntimeState.h"
 #include "Combat/WeaponEffectAssetPreloader.h"
 
@@ -72,18 +73,7 @@ void ABaseWeapon::InitializeWeapon(const UPetWeaponItemDataAsset& ItemData)
 	WeaponStaticMesh->SetVisibility(false);
 
 	WeaponType = EWeaponType::Fire;
-	AttackElement = ItemData.AttackElement;
-	const FGameplayTag ElementRoot = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element"));
-	if (!AttackElement.IsValid() || !AttackElement.MatchesTag(ElementRoot)
-		|| (AttackElement.GetTagName() != TEXT("Combat.Element.Normal")
-			&& AttackElement.GetTagName() != TEXT("Combat.Element.Fire")
-			&& AttackElement.GetTagName() != TEXT("Combat.Element.Water")
-			&& AttackElement.GetTagName() != TEXT("Combat.Element.Ice")
-			&& AttackElement.GetTagName() != TEXT("Combat.Element.Poison")
-			&& AttackElement.GetTagName() != TEXT("Combat.Element.Bleed")))
-	{
-		AttackElement = FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Normal"));
-	}
+	AttackElement = BTECombatDamage::NormalizeElement(ItemData.AttackElement);
 	UE_LOG(LogBaseWeapon, Display, TEXT("[ABaseWeapon] [P03][InitializeWeapon] 속성 적용 무기=%s 속성=%s"),
 		*GetName(), *AttackElement.ToString());
 
@@ -144,8 +134,14 @@ void ABaseWeapon::OnSpawnSoundAndNiagara(const FVector& SpawnLocation) const
 	UEffectSubsystem* EffectSubsystem = World->GetSubsystem<UEffectSubsystem>();
 	if (!EffectSubsystem) return;
 
-	EffectSubsystem->SpawnSoundAtLocation(SpawnSoundId.PrimaryAssetName, SpawnLocation);
-	EffectSubsystem->SpawnNiagaraAtLocation(SpawnNiagaraId.PrimaryAssetName, SpawnLocation);
+	if (SpawnSoundId.IsValid() && (!EffectAssetLease || EffectSubsystem->IsCueLoaded(SpawnSoundId)))
+	{
+		EffectSubsystem->SpawnSoundAtLocation(SpawnSoundId.PrimaryAssetName, SpawnLocation);
+	}
+	if (SpawnNiagaraId.IsValid() && (!EffectAssetLease || EffectSubsystem->IsCueLoaded(SpawnNiagaraId)))
+	{
+		EffectSubsystem->SpawnNiagaraAtLocation(SpawnNiagaraId.PrimaryAssetName, SpawnLocation);
+	}
 }
 
 void ABaseWeapon::OnAttackSoundAndNiagara(const FVector& SpawnLocation) const
@@ -155,6 +151,12 @@ void ABaseWeapon::OnAttackSoundAndNiagara(const FVector& SpawnLocation) const
 	UEffectSubsystem* EffectSubsystem = World->GetSubsystem<UEffectSubsystem>();
 	if (!EffectSubsystem) return;
 
-	EffectSubsystem->SpawnSoundAtLocation(AttackSoundId.PrimaryAssetName, SpawnLocation);
-	EffectSubsystem->SpawnNiagaraAtLocation(AttackNiagaraId.PrimaryAssetName, SpawnLocation);
+	if (AttackSoundId.IsValid() && (!EffectAssetLease || EffectSubsystem->IsCueLoaded(AttackSoundId)))
+	{
+		EffectSubsystem->SpawnSoundAtLocation(AttackSoundId.PrimaryAssetName, SpawnLocation);
+	}
+	if (AttackNiagaraId.IsValid() && (!EffectAssetLease || EffectSubsystem->IsCueLoaded(AttackNiagaraId)))
+	{
+		EffectSubsystem->SpawnNiagaraAtLocation(AttackNiagaraId.PrimaryAssetName, SpawnLocation);
+	}
 }

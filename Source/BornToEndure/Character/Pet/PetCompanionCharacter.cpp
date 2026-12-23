@@ -1,22 +1,33 @@
 ﻿/**
  * @file PetCompanionCharacter.cpp
- * @brief Pet 캐릭터에 데이터 에셋을 적용하고 추적과 전투 컴포넌트를 연결합니다.
+ * @brief Pet의 초기화와 생존 상태를 처리하고 명령 수신 및 종료를 정책에 반영합니다.
  */
 #include "Character/Pet/PetCompanionCharacter.h"
+#include "Combat/CombatDamageMath.h"
+#include "Combat/CombatHitResolver.h"
 #include "Component/CombatStatusEffectComponent.h"
 
 #include "Character/Pet/PetCompanionAIController.h"
+#include "Engine/World.h"
 #include "Character/Player/PlayerCharacter.h"
 #include "Data/CombatDamageEvent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Components/SphereComponent.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "Kismet/GameplayStatics.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
+#include "Sound/SoundBase.h"
+#include "Subsystem/EffectSubsystem.h"
 #include "TimerManager.h" 
 #include "Component/PetCombatComponent.h"
 #include "Component/PetStatComponent.h"
 #include "Component/PetItemComponent.h"
+#include "Component/PetManagerComponent.h"
+#include "Data/PetActiveSkillDataAsset.h"
 #include "Data/PetBaseDataAsset.h"
 #include "Item/Weapon/BaseWeapon.h"
 #include "Data/PetItemDataAsset.h"
@@ -24,7 +35,10 @@
 #include "Subsystem/ItemPoolSubsystem.h"
 #include "Data/DataTableRow/ItemDataRow.h"
 #include "Stat/PetStatTypes.h"
+#include "BehaviorTree/BlackboardData.h"
 #include "Data/DataTableRow/WeaponItemDataRow.h"
+#include "Interface/PetInteractable.h"
+#include "StateTree.h"
 
 APetCompanionCharacter::APetCompanionCharacter()
 {
@@ -109,12 +123,28 @@ bool APetCompanionCharacter::TryInitializePet(FName RowName, UPetBaseDataAsset* 
 		return false;
 	}
 
+	// 선택된 AI 실행기 자산 1종과 메시·시작 무기 검증
 	USkeletalMesh* LoadedPetMesh = Lease ? Data->PetMesh.Get() : Data->PetMesh.LoadSynchronous();
-	UBehaviorTree* Tree = Lease ? Data->BehaviorTree.Get() : Data->BehaviorTree.LoadSynchronous();
-	if (!LoadedPetMesh || !Tree || !Tree->BlackboardAsset || !Items->GetWeaponItemDataRowByID(Data->StartWeaponID))
+	const bool bUseStateTree = Data->UsesStateTreeExecutor();
+	UBehaviorTree* LoadedBehaviorTree = nullptr;
+	UStateTree* LoadedStateTree = nullptr;
+	if (bUseStateTree)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[APetCompanionCharacter] [P01][TryInitializePet] 준비 실패 Pet=%s Mesh=%s BT=%s 시작무기=%s"),
-			*GetName(), *GetNameSafe(LoadedPetMesh), *GetNameSafe(Tree), *Data->StartWeaponID.ToString());
+		LoadedStateTree = Lease ? Data->StateTree.Get() : Data->StateTree.LoadSynchronous();
+	}
+	else
+	{
+		LoadedBehaviorTree = Lease ? Data->BehaviorTree.Get() : Data->BehaviorTree.LoadSynchronous();
+	}
+
+	const bool bAIAssetValid = bUseStateTree
+		? (IsValid(LoadedStateTree) && LoadedStateTree->IsReadyToRun())
+		: (IsValid(LoadedBehaviorTree) && IsValid(LoadedBehaviorTree->BlackboardAsset));
+	if (!LoadedPetMesh || !bAIAssetValid || !Items->GetWeaponItemDataRowByID(Data->StartWeaponID))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[APetCompanionCharacter] [P03][TryInitializePet] 준비 실패 Pet=%s Mesh=%s ST사용=%d BT=%s ST=%s 시작무기=%s"),
+			*GetName(), *GetNameSafe(LoadedPetMesh), bUseStateTree, *GetNameSafe(LoadedBehaviorTree),
+			*GetNameSafe(LoadedStateTree), *Data->StartWeaponID.ToString());
 		return false;
 	}
 
@@ -134,10 +164,13 @@ bool APetCompanionCharacter::TryInitializePet(FName RowName, UPetBaseDataAsset* 
 	PetRowName = RowName;
 	PetBaseData = Data;
 	PetInstanceId = InstanceId;
+	CommandState.PetId = InstanceId;
+	++CommandState.LifeGeneration;
 	FollowPawn = InFollowPawn;
 	bPetReady = true;
 	PetStatComp->InitializeHealthFromBase();
 	PetCombatComp->InitializeActiveSkill(Data->DefaultActiveSkill);
+	PreloadOptionalPresentationAssets();
 	if (PetStatComp->GetCurrentHealth() <= 0.f)
 	{
 		EnterDowned();
@@ -160,9 +193,460 @@ bool APetCompanionCharacter::IsPetAlive() const
 	return LifeState == EPetLifeState::Alive && (!bPetReady || PetStatComp->GetCurrentHealth() > 0.f);
 }
 
+FPetCommandEligibility APetCompanionCharacter::BuildCommandEligibility(const FPetCommand& Command) const
+{
+	FPetCommandEligibility Eligibility;
+	const UWorld* World = GetWorld();
+	const AActor* Target = Command.Enemy.Actor.Get();
+	const bool bEnemySkill = Command.Kind == EPetCommandKind::EnemySkill;
+	const bool bSupportSkill = Command.Kind == EPetCommandKind::SupportSkill;
+
+	if (Command.Kind == EPetCommandKind::Attack || bEnemySkill)
+	{
+		const bool bUnsetTarget = !Command.Enemy.Actor.IsValid()
+			&& !Command.Enemy.Actor.IsStale()
+			&& Command.Enemy.ActivationGeneration == 0;
+		Eligibility.bTargetSpecified = !bUnsetTarget;
+		Eligibility.bSupportedTarget = !Target || ICombatReceiver::GetSide(Target) == ECombatSide::Enemy;
+		Eligibility.bTargetCurrent = Target && World
+			&& UPetCombatComponent::EvaluateCombatTargetEligibility(Command.Enemy, World) == EPetTargetEligibility::Eligible;
+	}
+
+	if (bEnemySkill || bSupportSkill)
+	{
+		const UPetActiveSkillDataAsset* EffectiveSkill = PetCombatComp ? PetCombatComp->GetEffectiveActiveSkill() : nullptr;
+		const bool bSkillMatches = EffectiveSkill
+			&& !PetCombatComp->IsActiveSkillLoading()
+			&& !PetCombatComp->IsActiveSkillLoadFailed()
+			&& EffectiveSkill->SkillId == Command.SkillId
+			&& PetCombatComp->GetActiveSkillCooldownRemaining() <= 0.f
+			&& !PetCombatComp->HasActiveTimedEffectForSkill(Command.SkillId)
+			&& EffectiveSkill->Target != EPetActiveSkillTarget::OwnerPlayer;
+
+		if (bSupportSkill)
+		{
+			FCombatTargetRef TargetRef = Command.Enemy;
+			if (!TargetRef.Actor.IsValid() && PetCombatComp)
+			{
+				if (const APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController()))
+				{
+					TargetRef = AI->GetRetainedCombatTarget();
+				}
+				if (!TargetRef.Actor.IsValid())
+				{
+					TargetRef = FCombatTargetRef::Capture(PetCombatComp->GetCurrentTarget());
+				}
+			}
+			Eligibility.bSkillAvailable = bSkillMatches
+				&& EffectiveSkill->Target == EPetActiveSkillTarget::Self
+				&& PetCombatComp->IsActiveSkillTargetEligibleIgnoringRange(*EffectiveSkill, TargetRef);
+			Eligibility.bNeedsMovement = false;
+		}
+		else
+		{
+			Eligibility.bSkillAvailable = bSkillMatches;
+			Eligibility.bNeedsMovement = EffectiveSkill && EffectiveSkill->Target == EPetActiveSkillTarget::Enemy
+				&& Target
+				&& FVector::DistSquared(GetActorLocation(), Target->GetActorLocation()) > FMath::Square(EffectiveSkill->CastRangeCm);
+		}
+	}
+	else if (Command.Kind == EPetCommandKind::Attack && Target)
+	{
+		// 직접 공격의 실제 사격 지점·경계 판정은 실행 단계(Guard 1-batch / Follow 경계 예외)에서 수행
+		Eligibility.bNeedsMovement = FVector::DistSquaredXY(GetActorLocation(), Target->GetActorLocation())
+			> FMath::Square(GetAttackRange());
+	}
+	else if (Command.Kind == EPetCommandKind::Interact)
+	{
+		// Pet 직접 상호작용 대상의 계약 구현, 수명 토큰, 자격 및 접근 필요 여부 검증
+		const bool bUnsetTarget = !Command.InteractionTarget.IsValid()
+			&& !Command.InteractionTarget.IsStale()
+			&& Command.InteractionLifetime == 0;
+		if (bUnsetTarget)
+		{
+			Eligibility.bSupportedTarget = true;
+			Eligibility.bTargetSpecified = false;
+			Eligibility.bTargetCurrent = false;
+		}
+		else
+		{
+			Eligibility.bTargetSpecified = true;
+			AActor* InteractActor = Command.InteractionTarget.Get();
+			if (!IsValid(InteractActor) || InteractActor->IsActorBeingDestroyed())
+			{
+				Eligibility.bSupportedTarget = true;
+				Eligibility.bTargetCurrent = false;
+			}
+			else if (const IPetInteractable* Interactable = Cast<IPetInteractable>(InteractActor))
+			{
+				Eligibility.bSupportedTarget = true;
+				FPetInteractionQuery Query;
+				const bool bSameWorld = World && !World->bIsTearingDown && InteractActor->GetWorld() == World;
+				const bool bQueried = bSameWorld && Interactable->QueryPetInteraction(this, Query);
+				const bool bTokenMatched = Query.LifetimeToken != 0 && Command.InteractionLifetime == Query.LifetimeToken;
+				Eligibility.bTargetCurrent = bQueried && Query.bEligible && bTokenMatched;
+				if (Eligibility.bTargetCurrent)
+				{
+					const float RangeCm = FMath::Max(0.f, Query.InteractionRangeCm);
+					Eligibility.bNeedsMovement = FVector::DistSquared(GetActorLocation(), Query.ApproachLocation)
+						> FMath::Square(RangeCm);
+				}
+			}
+			else
+			{
+				Eligibility.bSupportedTarget = false;
+				Eligibility.bTargetCurrent = false;
+			}
+		}
+	}
+
+	return Eligibility;
+}
+
+void APetCompanionCharacter::FinishRecall(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration, bool bArrived)
+{
+	if (!IsPetAlive() || !CommandState.Active.IsSet()
+		|| CommandState.Active->Command.Kind != EPetCommandKind::Recall)
+	{
+		return;
+	}
+
+	// 현재 주문의 종결 및 결과 통지
+	FPetCommandEvent Event;
+	Event.Signal = bArrived ? EPetCommandSignal::Success : EPetCommandSignal::Failure;
+	Event.Command = CommandState.Active->Command;
+	Event.Command.OrderSequence = OrderSequence;
+	Event.LifeGeneration = LifeGeneration;
+	Event.ActionGeneration = ActionGeneration;
+	Event.Reason = bArrived ? EPetCommandReason::None : EPetCommandReason::PathFailed;
+	FPetCommandContext Context;
+	Context.NowSeconds = GetWorld()->GetTimeSeconds();
+	Context.bReady = IsPetReady();
+	Context.bAlive = IsPetAlive();
+	Context.bOwnedInWorld = IsValid(GetFollowPawn()) && GetFollowPawn()->GetWorld() == GetWorld();
+	if (CommandState.Pending.IsSet())
+	{
+		Context.Pending = BuildCommandEligibility(CommandState.Pending.GetValue());
+	}
+	if (CommandState.Resume.IsSet())
+	{
+		Context.Resume = BuildCommandEligibility(CommandState.Resume.GetValue());
+	}
+	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, Context);
+	if (!Decision.Results.IsEmpty())
+	{
+		CommandState = MoveTemp(Decision.NextState);
+		OnPetCommandResults.Broadcast(Decision.Results);
+	}
+}
+
+bool APetCompanionCharacter::EnterActiveSkillCasting(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration)
+{
+	const UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || !IsPetAlive() || !IsPetReady() || !CommandState.Active.IsSet())
+	{
+		return false;
+	}
+
+	const EPetCommandKind Kind = CommandState.Active->Command.Kind;
+	if ((Kind != EPetCommandKind::EnemySkill && Kind != EPetCommandKind::SupportSkill)
+		|| CommandState.Active->Command.OrderSequence != OrderSequence
+		|| CommandState.Active->ActionGeneration != ActionGeneration
+		|| CommandState.LifeGeneration != LifeGeneration)
+	{
+		return false;
+	}
+
+	FPetCommandEvent Event;
+	Event.Signal = EPetCommandSignal::EnterStage;
+	Event.Stage = EPetCommandStage::Casting;
+	Event.Command = CommandState.Active->Command;
+	Event.LifeGeneration = LifeGeneration;
+	Event.ActionGeneration = ActionGeneration;
+
+	FPetCommandContext Context;
+	Context.NowSeconds = World->GetTimeSeconds();
+	Context.bReady = true;
+	Context.bAlive = true;
+	Context.bOwnedInWorld = IsValid(GetFollowPawn()) && GetFollowPawn()->GetWorld() == World;
+
+	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, Context);
+	CommandState = MoveTemp(Decision.NextState);
+	return CommandState.Active.IsSet()
+		&& CommandState.Active->Stage == EPetCommandStage::Casting
+		&& CommandState.Active->Command.OrderSequence == OrderSequence
+		&& CommandState.Active->ActionGeneration == ActionGeneration;
+}
+
+void APetCompanionCharacter::FinishActiveSkillCommand(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration,
+	EPetCommandSignal Signal, EPetCommandReason Reason)
+{
+	const UWorld* World = GetWorld();
+	if (!World || !CommandState.Active.IsSet())
+	{
+		return;
+	}
+
+	const EPetCommandKind Kind = CommandState.Active->Command.Kind;
+	if ((Kind != EPetCommandKind::EnemySkill && Kind != EPetCommandKind::SupportSkill)
+		|| CommandState.Active->Command.OrderSequence != OrderSequence
+		|| CommandState.Active->ActionGeneration != ActionGeneration
+		|| CommandState.LifeGeneration != LifeGeneration)
+	{
+		return;
+	}
+
+	// 현재 스킬 주문 종결 및 대기·재개 주문 재검증
+	FPetCommandEvent Event;
+	Event.Signal = Signal;
+	Event.Command = CommandState.Active->Command;
+	Event.LifeGeneration = LifeGeneration;
+	Event.ActionGeneration = ActionGeneration;
+	Event.Reason = Reason;
+
+	FPetCommandContext Context;
+	Context.NowSeconds = World->GetTimeSeconds();
+	Context.bReady = IsPetReady();
+	Context.bAlive = IsPetAlive();
+	Context.bOwnedInWorld = IsValid(GetFollowPawn()) && GetFollowPawn()->GetWorld() == World;
+	if (CommandState.Pending.IsSet())
+	{
+		Context.Pending = BuildCommandEligibility(CommandState.Pending.GetValue());
+	}
+	if (CommandState.Resume.IsSet())
+	{
+		Context.Resume = BuildCommandEligibility(CommandState.Resume.GetValue());
+	}
+
+	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, Context);
+	if (Decision.Results.IsEmpty())
+	{
+		return;
+	}
+
+	// 동기 결과 통지 전에 상태 확정 및 AI 실행기 갱신
+	CommandState = MoveTemp(Decision.NextState);
+	if (UsesStateTreeExecutor())
+	{
+		if (APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController()))
+		{
+			AI->NotifyCommandStateChanged();
+		}
+	}
+	OnPetCommandResults.Broadcast(Decision.Results);
+}
+
+bool APetCompanionCharacter::EnterDirectCommandStage(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration,
+	EPetCommandStage NewStage)
+{
+	const UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || !IsPetAlive() || !IsPetReady() || !CommandState.Active.IsSet())
+	{
+		return false;
+	}
+
+	if (CommandState.Active->Command.OrderSequence != OrderSequence
+		|| CommandState.Active->ActionGeneration != ActionGeneration
+		|| CommandState.LifeGeneration != LifeGeneration)
+	{
+		return false;
+	}
+
+	if (CommandState.Active->Stage == NewStage)
+	{
+		return true;
+	}
+
+	// 현재 직접 명령 실행의 단계 전이 반영
+	FPetCommandEvent Event;
+	Event.Signal = EPetCommandSignal::EnterStage;
+	Event.Stage = NewStage;
+	Event.Command = CommandState.Active->Command;
+	Event.LifeGeneration = LifeGeneration;
+	Event.ActionGeneration = ActionGeneration;
+
+	FPetCommandContext Context;
+	Context.NowSeconds = World->GetTimeSeconds();
+	Context.bReady = true;
+	Context.bAlive = true;
+	Context.bOwnedInWorld = IsValid(GetFollowPawn()) && GetFollowPawn()->GetWorld() == World;
+
+	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, Context);
+	CommandState = MoveTemp(Decision.NextState);
+	return CommandState.Active.IsSet()
+		&& CommandState.Active->Stage == NewStage
+		&& CommandState.Active->Command.OrderSequence == OrderSequence
+		&& CommandState.Active->ActionGeneration == ActionGeneration;
+}
+
+void APetCompanionCharacter::FinishDirectCommand(uint64 OrderSequence, uint64 LifeGeneration, uint64 ActionGeneration,
+	EPetCommandKind ExpectedKind, EPetCommandSignal Signal, EPetCommandReason Reason)
+{
+	const UWorld* World = GetWorld();
+	if (!World || !CommandState.Active.IsSet())
+	{
+		return;
+	}
+
+	if (CommandState.Active->Command.Kind != ExpectedKind
+		|| CommandState.Active->Command.OrderSequence != OrderSequence
+		|| CommandState.Active->ActionGeneration != ActionGeneration
+		|| CommandState.LifeGeneration != LifeGeneration)
+	{
+		return;
+	}
+
+	// 현재 직접 명령 종결 및 대기·재개 주문 재검증
+	FPetCommandEvent Event;
+	Event.Signal = Signal;
+	Event.Command = CommandState.Active->Command;
+	Event.LifeGeneration = LifeGeneration;
+	Event.ActionGeneration = ActionGeneration;
+	Event.Reason = Reason;
+
+	FPetCommandContext Context;
+	Context.NowSeconds = World->GetTimeSeconds();
+	Context.bReady = IsPetReady();
+	Context.bAlive = IsPetAlive();
+	Context.bOwnedInWorld = IsValid(GetFollowPawn()) && GetFollowPawn()->GetWorld() == World;
+	if (CommandState.Pending.IsSet())
+	{
+		Context.Pending = BuildCommandEligibility(CommandState.Pending.GetValue());
+	}
+	if (CommandState.Resume.IsSet())
+	{
+		Context.Resume = BuildCommandEligibility(CommandState.Resume.GetValue());
+	}
+
+	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, Context);
+	if (Decision.Results.IsEmpty())
+	{
+		return;
+	}
+
+	// 동기 결과 통지 전에 상태 확정 및 AI 실행기 갱신
+	CommandState = MoveTemp(Decision.NextState);
+	if (UsesStateTreeExecutor())
+	{
+		if (APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController()))
+		{
+			AI->NotifyCommandStateChanged();
+		}
+	}
+	OnPetCommandResults.Broadcast(Decision.Results);
+}
+
+bool APetCompanionCharacter::SupportsPetCommands() const
+{
+	if (UsesStateTreeExecutor())
+	{
+		return true;
+	}
+#if WITH_DEV_AUTOMATION_TESTS
+	return bSupportsPetCommandsForTest;
+#else
+	return false;
+#endif
+}
+
+FPetCommandResult APetCompanionCharacter::ReceivePetCommand(const FPetCommand& Command)
+{
+	FPetCommandResult Result{ Command.PetId, Command.OrderSequence, EPetCommandOutcome::Rejected, EPetCommandReason::Gone };
+	const UWorld* World = GetWorld();
+	const APawn* OwningPawn = FollowPawn.Get();
+	if (bEndingPlay || IsActorBeingDestroyed() || !World || World->bIsTearingDown
+		|| !IsValid(OwningPawn) || OwningPawn->IsActorBeingDestroyed() || OwningPawn->GetWorld() != World
+		|| !HasAuthority())
+	{
+		return Result;
+	}
+
+	// 플레이어 Manager의 소유 목록을 기준으로 직접 수신도 검증
+	const UPetManagerComponent* Manager = OwningPawn->FindComponentByClass<UPetManagerComponent>();
+	if (!IsValid(Manager) || !Manager->GetPetList().Contains(this))
+	{
+		return Result;
+	}
+	if (Command.PetId != PetInstanceId)
+	{
+		Result.Reason = EPetCommandReason::WrongRecipient;
+		return Result;
+	}
+	if (!IsPetAlive())
+	{
+		Result.Reason = EPetCommandReason::Downed;
+		return Result;
+	}
+	if (!IsPetReady())
+	{
+		Result.Reason = EPetCommandReason::NotReady;
+		return Result;
+	}
+	if (!SupportsPetCommands())
+	{
+		Result.Reason = EPetCommandReason::UnsupportedExecutor;
+		return Result;
+	}
+
+	// 발령 스냅샷을 다시 확인하고 현재 Pet 수명으로 정책에 제출
+	FPetCommandContext Context;
+	Context.NowSeconds = World->GetTimeSeconds();
+	Context.bOwnedInWorld = true;
+	Context.bReady = true;
+	Context.bAlive = true;
+	Context.Incoming = BuildCommandEligibility(Command);
+
+	// Guard 지점 검증 및 투영
+	FPetCommand ValidatedCommand = Command;
+	bool bGuardPathFailed = false;
+	if (UsesStateTreeExecutor() && Command.Kind == EPetCommandKind::SetTactic
+		&& Command.Tactic == EPetTactic::Guard && Command.GuardLocation.IsSet()
+		&& !Command.GuardLocation->ContainsNaN() && Command.OrderSequence > CommandState.LastSeenSequence)
+	{
+		FVector ProjectedGuard;
+		const APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController());
+		bGuardPathFailed = !AI || !AI->ResolveReachablePoint(Command.GuardLocation.GetValue(), ProjectedGuard);
+		if (bGuardPathFailed)
+		{
+			ValidatedCommand.GuardLocation.Reset();
+		}
+		else
+		{
+			ValidatedCommand.GuardLocation = ProjectedGuard;
+		}
+	}
+
+	FPetCommandEvent Event;
+	Event.Command = ValidatedCommand;
+	Event.LifeGeneration = CommandState.LifeGeneration;
+	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, Context);
+
+	// 동기 통지로 재진입하기 전에 상태와 이번 발령의 반환값 확정
+	CommandState = MoveTemp(Decision.NextState);
+	if (UsesStateTreeExecutor())
+	{
+		if (APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController()))
+		{
+			AI->NotifyCommandStateChanged();
+		}
+	}
+	FPetCommandResult* Receipt = Decision.Results.FindByPredicate([&Command](const FPetCommandResult& Entry)
+	{
+		return Entry.OrderSequence == Command.OrderSequence;
+	});
+	check(Receipt);
+	if (bGuardPathFailed && Receipt->Reason == EPetCommandReason::InvalidPayload)
+	{
+		Receipt->Reason = EPetCommandReason::PathFailed;
+	}
+	Result = *Receipt;
+	OnPetCommandResults.Broadcast(Decision.Results);
+	return Result;
+}
+
 float APetCompanionCharacter::Heal(float Amount)
 {
-	if (!HasAuthority() || !IsPetReady() || !IsPetAlive() || bDamageInProgress)
+	if (!HasAuthority() || !IsPetReady() || !IsPetAlive() || bDamageInProgress || IsCombatHitInProgress())
 	{
 		return 0.f;
 	}
@@ -240,68 +724,82 @@ bool APetCompanionCharacter::IsFriendlyDamage(const FCombatDamageContext* Contex
 float APetCompanionCharacter::TakeDamage(float DamageAmount, const FDamageEvent& DamageEvent,
 	AController* EventInstigator, AActor* DamageCauser)
 {
-	// 피해 수신 상태와 공격 출처 검증
-	if (!HasAuthority() || !IsPetReady() || !IsPetAlive() || !CanBeDamaged() || bDamageInProgress
-		|| !FMath::IsFinite(DamageAmount) || DamageAmount <= 0.f)
+	return FCombatHitResolver::ReceiveDamage(*this, *this, DamageAmount, DamageEvent, EventInstigator, DamageCauser);
+}
+
+bool APetCompanionCharacter::CanWriteCombatHealth(const FCombatDamageContext& Context,
+	AController* EventInstigator, AActor* DamageCauser) const
+{
+	return IsCombatLifeReady() && !bDamageInProgress && PetStatComp->CanWriteHealth()
+		&& !IsFriendlyDamage(&Context, EventInstigator, DamageCauser);
+}
+
+bool APetCompanionCharacter::TryApplyCombatStatus(const FCombatStatusEffectSpec& Spec, const FCombatDamageContext& Context)
+{
+	return IsValid(StatusEffectComp) && IsCombatLifeReady()
+		&& StatusEffectComp->TryApplyStatus(Spec, Context, PetStatComp->GetFinalStat(EPetStatType::MaxHealth));
+}
+
+FCombatHitResult APetCompanionCharacter::CommitCombatHit(float Amount, const FCombatDamageContext& Context,
+	const FDamageEvent& Event, AController* EventInstigator, AActor* DamageCauser)
+{
+	// 기존 스탯 컴포넌트에 저장된 HP 차이와 Downed 상태를 확정
+	const FGameplayTag Element = BTECombatDamage::NormalizeElement(Context.Element);
+	const float Damage = BTECombatDamage::Calculate(Amount, PetBaseData->ElementResistances.FindRef(Element),
+		PetStatComp->GetFinalStat(EPetStatType::Defense), PetStatComp->GetCurrentHealth());
+	FCombatHitResult Result;
+	Result.Target = Context.Target;
+	Result.AttackId = Context.AttackId;
+	Result.bAcceptedHit = true;
+	Result.AppliedDamage = PetStatComp->ApplyHealthDamage(Damage);
+	if (Result.AppliedDamage <= 0.f)
 	{
-		return 0.f;
-	}
-	const FCombatDamageContext* Context = DamageEvent.IsOfType(FCombatDamageEvent::ClassID)
-		? &static_cast<const FCombatDamageEvent&>(DamageEvent).Context : nullptr;
-	if ((Context && (Context->Target.Actor.Get() != this || !Context->Target.IsCurrent()))
-		|| IsFriendlyDamage(Context, EventInstigator, DamageCauser))
-	{
-		UE_LOG(LogTemp, Verbose, TEXT("[APetCompanionCharacter] [P04][TakeDamage] 피해 거부 Pet=%s"), *GetName());
-		if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
-		{
-			UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 피해 거부 Pet=%s 공격=%s 사유=%s"),
-				*GetName(), *Context->AttackId.ToString(),
-				Context->Target.Actor.Get() != this || !Context->Target.IsCurrent() ? TEXT("대상 무효") : TEXT("아군 피해"));
-		}
-		return 0.f;
+		return Result;
 	}
 
-	// 속성 저항과 비선형 방어 반영
-	TGuardValue<bool> DamageGuard(bDamageInProgress, true);
-	const FGameplayTag Element = Context && Context->Element.IsValid()
-		? Context->Element : FGameplayTag::RequestGameplayTag(TEXT("Combat.Element.Normal"));
-	const float RawResistance = PetBaseData->ElementResistances.FindRef(Element);
-	const float Resistance = FMath::IsFinite(RawResistance) ? FMath::Clamp(RawResistance, 0.f, 1.f) : 0.f;
-	const double Defense = PetStatComp->GetFinalStat(EPetStatType::Defense);
-	const float ResolvedDamage = static_cast<float>(DamageAmount * (1.0 - Resistance) * (100.0 / (100.0 + Defense)));
-	const float Applied = PetStatComp->ApplyHealthDamage(ResolvedDamage);
-	if (Applied <= 0.f)
-	{
-		if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
-		{
-			UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 적용 피해 없음 대상=%s GUID=%s 공격=%s 요청=%.2f 적용=0 HP=%.2f"),
-				*GetName(), *PetInstanceId.ToString(), *Context->AttackId.ToString(), DamageAmount, PetStatComp->GetCurrentHealth());
-		}
-		return 0.f;
-	}
-
-	// 행동 상태 확정 후 외부 통지
 	const float Health = PetStatComp->GetCurrentHealth();
-	if (Health <= 0.f)
+	const float MaxHealth = PetStatComp->GetFinalStat(EPetStatType::MaxHealth);
+	TArray<FPetCommandResult> DownedResults;
+	Result.bDowned = Health <= 0.f;
+	if (Result.bDowned)
 	{
-		EnterDowned();
+		DownedResults = CommitDownedState();
 	}
-	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P04][TakeDamage] 피해 반영 Pet=%s GUID=%s 원본=%.2f 적용=%.2f HP=%.2f"),
-		*GetName(), *PetInstanceId.ToString(), DamageAmount, Applied, Health);
-	if (Context && Context->Origin == ECombatAttackOrigin::DamageOverTime)
+
+	// 확정된 값으로 기존 정리, 체력과 UE 알림 실행
+	const uint32 NotificationGeneration = CombatGeneration;
+	if (!Result.bDowned && PetBaseData && UEffectSubsystem::AreCombatCuesEnabled(GetWorld()))
 	{
-		UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][TakeDamage] 주기 피해 반영 대상=%s GUID=%s 공격=%s 요청=%.2f 적용=%.2f HP=%.2f"),
-			*GetName(), *PetInstanceId.ToString(), *Context->AttackId.ToString(), DamageAmount, Applied, Health);
+		const FVector PetLocation = GetActorLocation();
+		if (UNiagaraSystem* HitNiagara = PetBaseData->HitNiagara.Get())
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), HitNiagara, PetLocation);
+		}
+		if (USoundBase* HitSound = PetBaseData->HitSound.Get())
+		{
+			UGameplayStatics::PlaySoundAtLocation(this, HitSound, PetLocation);
+		}
 	}
-	if (!IsActorBeingDestroyed())
+	if (Result.bDowned)
 	{
-		OnPetHealthChanged.Broadcast(this, Health, PetStatComp->GetFinalStat(EPetStatType::MaxHealth));
+		NotifyDowned(DownedResults);
 	}
-	if (!IsActorBeingDestroyed())
+	if (!bEndingPlay && !IsActorBeingDestroyed() && CombatGeneration == NotificationGeneration)
 	{
-		Super::TakeDamage(Applied, DamageEvent, EventInstigator, DamageCauser);
+		OnPetHealthChanged.Broadcast(this, Health, MaxHealth);
 	}
-	return Applied;
+	if (!bEndingPlay && !IsActorBeingDestroyed() && CombatGeneration == NotificationGeneration)
+	{
+		TGuardValue<const FDamageEvent*> NotificationGuard(NotifyingDamageEvent, &Event);
+		Super::TakeDamage(Result.AppliedDamage, Event, EventInstigator, DamageCauser);
+	}
+	return Result;
+}
+
+float APetCompanionCharacter::InternalTakeRadialDamage(float Damage, const FRadialDamageEvent& Event,
+	AController* EventInstigator, AActor* DamageCauser)
+{
+	return NotifyingDamageEvent == &Event ? Damage : Super::InternalTakeRadialDamage(Damage, Event, EventInstigator, DamageCauser);
 }
 
 void APetCompanionCharacter::HandleStatusChanged(FGameplayTag StatusTag, int32 StackCount)
@@ -351,37 +849,149 @@ void APetCompanionCharacter::HandleStatusChanged(FGameplayTag StatusTag, int32 S
 
 void APetCompanionCharacter::EnterDowned()
 {
-	if (LifeState == EPetLifeState::Downed)
+	if (LifeState != EPetLifeState::Downed)
+	{
+		NotifyDowned(CommitDownedState());
+	}
+}
+
+TArray<FPetCommandResult> APetCompanionCharacter::CommitDownedState()
+{
+	// 보유 상태는 보존하고 기존 생명과 명령 권한을 종료
+	LifeState = EPetLifeState::Downed;
+	++CombatGeneration;
+	ResetLegacyCombatHits();
+	FPetCommandEvent Event;
+	Event.Command.PetId = CommandState.PetId;
+	Event.LifeGeneration = CommandState.LifeGeneration;
+	Event.Signal = EPetCommandSignal::Downed;
+	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, {});
+	CommandState = MoveTemp(Decision.NextState);
+	return MoveTemp(Decision.Results);
+}
+
+void APetCompanionCharacter::NotifyDowned(const TArray<FPetCommandResult>& Results)
+{
+	// 상태 정리에서 Pet 제거가 재진입하면 EndPlay의 정리에 맡깁니다.
+	StatusEffectComp->ClearAllEffects();
+	if (bEndingPlay || IsActorBeingDestroyed())
 	{
 		return;
 	}
-
-	// 장착·소유를 유지한 채 행동 정지
-	LifeState = EPetLifeState::Downed;
-	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P05][EnterDowned] 행동 불능 상태 정리 Pet=%s GUID=%s"),
-		*GetName(), *PetInstanceId.ToString());
-	StatusEffectComp->ClearAllEffects();
 	if (PetCombatComp)
 	{
 		PetCombatComp->CancelActiveSkill();
+		if (bEndingPlay || IsActorBeingDestroyed())
+		{
+			return;
+		}
 		PetCombatComp->ClearActiveSkillEffects();
+		if (bEndingPlay || IsActorBeingDestroyed())
+		{
+			return;
+		}
 		PetCombatComp->ClearAttackTarget();
+	}
+	if (bEndingPlay || IsActorBeingDestroyed())
+	{
+		return;
 	}
 	if (APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController()))
 	{
+		AI->RevokePetInteractionAuthority();
+		if (bEndingPlay || IsActorBeingDestroyed())
+		{
+			return;
+		}
 		AI->StopForDowned();
+	}
+	if (bEndingPlay || IsActorBeingDestroyed())
+	{
+		return;
 	}
 	GetCharacterMovement()->StopMovementImmediately();
 	GetCharacterMovement()->DisableMovement();
 
-	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P04][EnterDowned] 행동 정지 Pet=%s GUID=%s"), *GetName(), *PetInstanceId.ToString());
-	OnPetLifeStateChanged.Broadcast(this, LifeState);
+	if (PetBaseData && UEffectSubsystem::AreCombatCuesEnabled(GetWorld()))
+	{
+		const FVector PetLocation = GetActorLocation();
+		if (UNiagaraSystem* DownedNiagara = PetBaseData->DownedNiagara.Get())
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), DownedNiagara, PetLocation);
+		}
+		if (USoundBase* DownedSound = PetBaseData->DownedSound.Get())
+		{
+			UGameplayStatics::PlaySoundAtLocation(this, DownedSound, PetLocation);
+		}
+	}
+
+	if (!bEndingPlay && !IsActorBeingDestroyed() && !Results.IsEmpty())
+	{
+		OnPetCommandResults.Broadcast(Results);
+	}
+	if (!bEndingPlay && !IsActorBeingDestroyed())
+	{
+		OnPetLifeStateChanged.Broadcast(this, EPetLifeState::Downed);
+	}
+}
+
+void APetCompanionCharacter::PreloadOptionalPresentationAssets()
+{
+	if (PetPresentationLoadHandle.IsValid())
+	{
+		if (PetPresentationLoadHandle->IsLoadingInProgress())
+		{
+			PetPresentationLoadHandle->CancelHandle();
+		}
+		PetPresentationLoadHandle.Reset();
+	}
+	if (!PetBaseData)
+	{
+		return;
+	}
+
+	// 선택적 피격·다운 연출 경로만 비차단 로드
+	TArray<FSoftObjectPath> OptionalPaths;
+	for (const FSoftObjectPath& Path : {
+		PetBaseData->HitNiagara.ToSoftObjectPath(),
+		PetBaseData->HitSound.ToSoftObjectPath(),
+		PetBaseData->DownedNiagara.ToSoftObjectPath(),
+		PetBaseData->DownedSound.ToSoftObjectPath()})
+	{
+		if (!Path.IsNull())
+		{
+			OptionalPaths.AddUnique(Path);
+		}
+	}
+	if (!OptionalPaths.IsEmpty())
+	{
+		PetPresentationLoadHandle = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(OptionalPaths));
+	}
 }
 
 void APetCompanionCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bEndingPlay = true;
 	bPetReady = false;
+	if (PetPresentationLoadHandle.IsValid())
+	{
+		if (PetPresentationLoadHandle->IsLoadingInProgress())
+		{
+			PetPresentationLoadHandle->CancelHandle();
+		}
+		PetPresentationLoadHandle.Reset();
+	}
+	++CombatGeneration;
+	ResetLegacyCombatHits();
+
+	// 종료된 수신자의 미종결 주문을 확정한 뒤 전투와 AI 정리
+	FPetCommandEvent Event;
+	Event.Command.PetId = CommandState.PetId;
+	Event.LifeGeneration = CommandState.LifeGeneration;
+	Event.Signal = EPetCommandSignal::Removed;
+	FPetCommandDecision Decision = ReducePetCommand(CommandState, Event, {});
+	CommandState = MoveTemp(Decision.NextState);
+
 	UE_LOG(LogTemp, Verbose, TEXT("[APetCompanionCharacter] [P05][EndPlay] 종료 상태 정리 대상=%s"), *GetName());
 	StatusEffectComp->ClearAllEffects();
 	StatusEffectComp->OnStatusChanged.RemoveAll(this);
@@ -399,6 +1009,7 @@ void APetCompanionCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 	if (APetCompanionAIController* AI = Cast<APetCompanionAIController>(GetController()))
 	{
+		AI->RevokePetInteractionAuthority();
 		AI->UnPossess();
 		if (GetWorld() && !GetWorld()->bIsTearingDown)
 		{
@@ -408,6 +1019,11 @@ void APetCompanionCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 	UE_LOG(LogTemp, Display, TEXT("[APetCompanionCharacter] [P01][EndPlay] 종료 정리 Pet=%s GUID=%s 원인=%d 구독잔류=0"),
 		*GetName(), *PetInstanceId.ToString(), static_cast<int32>(EndPlayReason));
+	if (!Decision.Results.IsEmpty())
+	{
+		OnPetCommandResults.Broadcast(Decision.Results);
+	}
+	OnPetCommandResults.Clear();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -441,11 +1057,25 @@ void APetCompanionCharacter::SetFollowOwner(APawn* PlayerPawn)
 
 UBehaviorTree* APetCompanionCharacter::GetBehaviorTree() const
 {
-	if (PetBaseData && !PetBaseData->BehaviorTree.IsNull())
+	if (PetBaseData && !PetBaseData->UsesStateTreeExecutor() && !PetBaseData->BehaviorTree.IsNull())
 	{
 		return PetBaseData->BehaviorTree.LoadSynchronous();
 	}
 	return nullptr;
+}
+
+UStateTree* APetCompanionCharacter::GetStateTree() const
+{
+	if (PetBaseData && PetBaseData->UsesStateTreeExecutor() && !PetBaseData->StateTree.IsNull())
+	{
+		return PetBaseData->StateTree.LoadSynchronous();
+	}
+	return nullptr;
+}
+
+bool APetCompanionCharacter::UsesStateTreeExecutor() const
+{
+	return PetBaseData != nullptr && PetBaseData->UsesStateTreeExecutor();
 }
 
 FGameplayTag APetCompanionCharacter::GetSpecialtyElementTag() const
