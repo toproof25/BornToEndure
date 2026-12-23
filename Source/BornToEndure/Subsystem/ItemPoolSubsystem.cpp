@@ -17,23 +17,47 @@ void UItemPoolSubsystem::InitializeItemPoolSubsystem(UDataTable* ItemDataTable, 
 	switch(DataType)
 	{
 		case 0:
-			// Stat 아이템
-			ItemDataTable->GetAllRows<FItemDataRow>(
-				TEXT("UItemPoolSubsystem InitializeItemPoolSubsystemDebug: Actor LoadAllPetItemsAsync"), 
-				StatItemDataList
-			);
+		{
+			// 스탯 아이템 직접 조회용 테이블 유지 및 일반 추첨 후보 필터링
+			StatDataTable = nullptr;
+			StatItemDataList.Reset();
+			if (!IsValid(ItemDataTable) || !ItemDataTable->GetRowStruct()
+				|| !ItemDataTable->GetRowStruct()->IsChildOf(FStatItemDataRow::StaticStruct()))
+			{
+				UE_LOG(LogItemPoolSubsystem, Error, TEXT("[UItemPoolSubsystem] Stat 데이터 테이블 또는 행 타입이 올바르지 않습니다."));
+				return;
+			}
+
 			StatDataTable = ItemDataTable;
+			TArray<FStatItemDataRow*> StatRows;
+			ItemDataTable->GetAllRows<FStatItemDataRow>(TEXT("InitializeItemPoolSubsystem"), StatRows);
+			for (FStatItemDataRow* Row : StatRows)
+			{
+				if (Row && !Row->bDebugOnly && !Row->ItemID.IsNone())
+				{
+					StatItemDataList.Add(Row);
+				}
+			}
 			break;
+		}
 		case 1:
 		{
 			// 직접 조회용 테이블은 유지하고 일반 추첨 후보만 제한
-			WeaponDataTable = ItemDataTable;
+			WeaponDataTable = nullptr;
 			WeaponItemDataList.Reset();
+			if (!IsValid(ItemDataTable) || !ItemDataTable->GetRowStruct()
+				|| !ItemDataTable->GetRowStruct()->IsChildOf(FWeaponItemDataRow::StaticStruct()))
+			{
+				UE_LOG(LogItemPoolSubsystem, Error, TEXT("[UItemPoolSubsystem] Weapon 데이터 테이블 또는 행 타입이 올바르지 않습니다."));
+				return;
+			}
+
+			WeaponDataTable = ItemDataTable;
 			TArray<FWeaponItemDataRow*> WeaponRows;
 			ItemDataTable->GetAllRows<FWeaponItemDataRow>(TEXT("InitializeItemPoolSubsystem"), WeaponRows);
 			for (FWeaponItemDataRow* Row : WeaponRows)
 			{
-				if (Row && !Row->bDebugOnly)
+				if (Row && !Row->bDebugOnly && !Row->ItemID.IsNone())
 				{
 					WeaponItemDataList.Add(Row);
 				}
@@ -73,45 +97,85 @@ TArray<FName> UItemPoolSubsystem::GetPetRowNames() const
 	return RowNames;
 }
 
+namespace
+{
+TArray<FItemDataHandle> DrawUniqueHandles(TArray<FItemDataHandle> Candidates, int32 Count)
+{
+	TArray<FItemDataHandle> Result;
+	const int32 ActualCount = FMath::Min(FMath::Max(0, Count), Candidates.Num());
+	Result.Reserve(ActualCount);
+	for (int32 Index = 0; Index < ActualCount; ++Index)
+	{
+		const int32 RandomIndex = FMath::RandRange(0, Candidates.Num() - 1);
+		Result.Add(Candidates[RandomIndex]);
+		Candidates.RemoveAtSwap(RandomIndex);
+	}
+	return Result;
+}
+}
+
 TArray<FItemDataHandle> UItemPoolSubsystem::GetRandomItemData(int32 Count)
 {
-	return GetRandomWeaponItemData(Count);
+	// 유효한 비디버그 스탯·무기 후보 통합 수집
+	TArray<FItemDataHandle> Candidates;
+	Candidates.Reserve(StatItemDataList.Num() + WeaponItemDataList.Num());
+
+	for (const FItemDataRow* Row : StatItemDataList)
+	{
+		if (Row && !Row->ItemID.IsNone())
+		{
+			Candidates.Add({EItemType::Stat, Row->ItemID});
+		}
+	}
+	for (const FItemDataRow* Row : WeaponItemDataList)
+	{
+		if (Row && !Row->ItemID.IsNone())
+		{
+			Candidates.Add({EItemType::Weapon, Row->ItemID});
+		}
+	}
+
+	return DrawUniqueHandles(MoveTemp(Candidates), Count);
+}
+
+TArray<FItemDataHandle> UItemPoolSubsystem::GetRandomStoreItemData(int32 Count)
+{
+	// 상점 판매 가능한(가격 0 이상) 스탯·무기 후보 수집
+	TArray<FItemDataHandle> Candidates;
+	Candidates.Reserve(StatItemDataList.Num() + WeaponItemDataList.Num());
+
+	for (const FItemDataRow* Row : StatItemDataList)
+	{
+		if (Row && !Row->ItemID.IsNone() && Row->ItemCost >= 0)
+		{
+			Candidates.Add({EItemType::Stat, Row->ItemID});
+		}
+	}
+	for (const FItemDataRow* Row : WeaponItemDataList)
+	{
+		if (Row && !Row->ItemID.IsNone() && Row->ItemCost >= 0)
+		{
+			Candidates.Add({EItemType::Weapon, Row->ItemID});
+		}
+	}
+
+	return DrawUniqueHandles(MoveTemp(Candidates), Count);
 }
 
 TArray<FItemDataHandle> UItemPoolSubsystem::GetRandomWeaponItemData(int32 Count)
 {
-	TArray<FItemDataHandle> ResultObjects;
+	TArray<FItemDataHandle> Candidates;
+	Candidates.Reserve(WeaponItemDataList.Num());
 
-	// 아이템 데이터가 없으면 빈 배열 반환
-	if (StatItemDataList.IsEmpty() && WeaponItemDataList.IsEmpty())
+	for (const FItemDataRow* Row : WeaponItemDataList)
 	{
-		return ResultObjects;
-	}
-
-	// Count 만큼 랜덤 추출
-	TArray<FItemDataRow*> TempList = WeaponItemDataList;
-	int32 ActualCount = FMath::Min(Count, TempList.Num());
-
-	for (int32 i = 0; i < ActualCount; ++i)
-	{
-		// 랜덤 인덱스 추출
-		int32 RandomIndex = FMath::RandRange(0, TempList.Num() - 1);
-		FItemDataRow* SelectedRow = TempList[RandomIndex];
-
-		// 선택한 행의 식별 정보를 핸들에 저장합니다.
-		FItemDataHandle NewItemHandle;
-		if (SelectedRow)
+		if (Row && !Row->ItemID.IsNone())
 		{
-			NewItemHandle.ItemType = SelectedRow->ItemType;
-			NewItemHandle.ItemRowName = SelectedRow->ItemID;
-			ResultObjects.Add(NewItemHandle);
+			Candidates.Add({EItemType::Weapon, Row->ItemID});
 		}
-
-		// 같은 호출에서 선택 인덱스가 다시 추첨되지 않도록 임시 목록에서 제거합니다.
-		TempList.RemoveAtSwap(RandomIndex);
 	}
 
-	return ResultObjects;
+	return DrawUniqueHandles(MoveTemp(Candidates), Count);
 }
 
 const FPetDataRow* UItemPoolSubsystem::GetPetDataRowByID(const FName& PetID)

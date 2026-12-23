@@ -81,7 +81,11 @@ private:
 			CommandRecall,
 			CommandReset,
 			CommandAttackFocus,
-			CommandUseSkill
+			CommandUseSkill,
+			SpawnPet,
+			RemovePet,
+			GiveStatItem,
+			GiveWeaponItem
 		};
 
 		FGuid PetId;
@@ -91,6 +95,7 @@ private:
 		bool bApplyToAll = false;
 		FGuid ItemInstanceId;
 		int32 SlotNumber = 0;
+		FName RowName = NAME_None;
 	};
 
 	static void SetAllOverlayOptions(FPetDisplayOptions& Options, bool bEnabled);
@@ -107,6 +112,7 @@ private:
 	void DrawSelectedPet(const APetCompanionCharacter& Pet);
 	void DrawSelectedPetCommandTelemetry(const APetCompanionCharacter& Pet) const;
 	void DrawActiveSkillsTab(const UPetManagerComponent& Manager);
+	void DrawSpawnAndGrantTab(const UPetManagerComponent& Manager);
 
 	void DrawPetDetails(const APetCompanionCharacter& Pet, bool bWorldOverlay) const;
 	void DrawPetInventory(const APetCompanionCharacter& Pet, bool bAllowRemoval);
@@ -116,6 +122,8 @@ private:
 	FGuid SelectedPetId;
 	FPendingPetAction PendingPetAction;
 	int32 BulkHealthAmount = 10;
+	int32 ItemFilterType = 0;
+	char ItemSearchText[64] = {};
 	FString LastPetActionMessage;
 #endif
 };

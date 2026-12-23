@@ -18,6 +18,7 @@
 #include "Component/PlayerHealthComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Core/BornToEndureGameModeBase.h"
+#include "Core/DefaultPlayerController.h"
 #include "DebugCode/PetDebugComponent.h"
 #include "Subsystem/EffectSubsystem.h"
 #include "Engine/World.h"
@@ -49,11 +50,11 @@ void AGameDebugActor::BeginPlay()
 #if !UE_BUILD_SHIPPING
 	WindowTitle = FString::Printf(TEXT("게임 종합 디버그 | %s###GameDebug_%s"), *GetName(), *GetPathName());
 	LastActionMessage = TEXT("대기");
-	if (FImGuiModule::IsAvailable() && IsValid(GetWorld()))
+	if (!GIsAutomationTesting && FImGuiModule::IsAvailable() && IsValid(GetWorld()))
 	{
 		ImGuiDelegateHandle = FImGuiDelegates::OnWorldDebug(GetWorld()).AddUObject(this, &AGameDebugActor::DrawDebugWindow);
 	}
-	else
+	else if (!GIsAutomationTesting)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[AGameDebugActor] ImGui 모듈 또는 월드가 유효하지 않아 디버그 창을 등록할 수 없습니다."));
 	}
@@ -86,6 +87,7 @@ void AGameDebugActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 #if !UE_BUILD_SHIPPING
 namespace
 {
+constexpr int32 DebugExperienceSmallAmount = 100;
 constexpr int32 DebugExperienceAmount = 1000;
 constexpr int32 DebugGoldAmount = 100;
 
@@ -168,6 +170,8 @@ void AGameDebugActor::DrawDebugWindow()
 			}
 			if (ImGui::BeginTabItem("Enemy"))
 			{
+				DrawActiveWorldEnemies();
+				ImGui::Separator();
 				ImGui::Checkbox("Enemy 상태이상 표시", &bShowEnemyStatusOverlays);
 #if WITH_EDITOR
 				RequestedAction = DrawEnemyTab();
@@ -402,6 +406,13 @@ AGameDebugActor::EGameDebugAction AGameDebugActor::DrawGameFlowTab(ABornToEndure
 	{
 		ImGui::SetTooltip("진행 중인 웨이브를 넘기거나 현재 준비 대기 시간을 생략합니다.");
 	}
+	ImGui::SameLine();
+	ImGui::BeginDisabled(!bCanCall);
+	if (ImGui::Button("안내 배너 테스트"))
+	{
+		Action = EGameDebugAction::BroadcastTestAnnouncement;
+	}
+	ImGui::EndDisabled();
 	ImGui::TextDisabled("최근 호출: %s", TCHAR_TO_UTF8(*LastActionMessage));
 	if (ImGui::IsItemHovered())
 	{
@@ -456,7 +467,15 @@ AGameDebugActor::EGameDebugAction AGameDebugActor::DrawPlayerTab()
 	}
 	if (bHasExperience)
 	{
-		DrawProgress(TEXT("EXP"), Experience->GetCurrentEXP(), Experience->GetMaxExpForLevelUp(), ImVec4(0.23f, 0.53f, 0.32f, 1.f));
+		DrawProgress(TEXT("EXP"), Experience->GetCurrentEXP(), Experience->GetMaxExpForLevelUpFloat(), ImVec4(0.23f, 0.53f, 0.32f, 1.f));
+		if (Experience->HasLevelExpCurve())
+		{
+			ImGui::TextDisabled("EXP 커브: %s", TCHAR_TO_UTF8(*Experience->GetLevelExpCurveRowName().ToString()));
+		}
+		else
+		{
+			ImGui::TextDisabled("EXP 커브: 미지정 (기본값 %.0f)", Experience->GetMaxExpForLevelUpFloat());
+		}
 	}
 	else
 	{
@@ -496,6 +515,11 @@ AGameDebugActor::EGameDebugAction AGameDebugActor::DrawPlayerTab()
 		Action = EGameDebugAction::LevelUp;
 	}
 	ImGui::SameLine();
+	if (ImGui::Button("EXP +100"))
+	{
+		Action = EGameDebugAction::AddExperienceSmall;
+	}
+	ImGui::SameLine();
 	if (ImGui::Button("EXP +1,000"))
 	{
 		Action = EGameDebugAction::AddExperience;
@@ -515,9 +539,77 @@ AGameDebugActor::EGameDebugAction AGameDebugActor::DrawPlayerTab()
 		ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*LastActionMessage));
 	}
 
+	DrawStoreStatus();
 	DrawNearbyEnemies(*Player);
 	DrawOwnedPets(*Player);
 	return Action;
+}
+
+void AGameDebugActor::DrawStoreStatus() const
+{
+	if (!ImGui::CollapsingHeader("상점 상태"))
+	{
+		return;
+	}
+	const ADefaultPlayerController* PC = Cast<ADefaultPlayerController>(GetWorld()->GetFirstPlayerController());
+	if (!IsValid(PC))
+	{
+		ImGui::TextDisabled("PlayerController 없음");
+		return;
+	}
+	ImGui::Text("열림: %s", PC->IsItemStoreOpen() ? "예" : "아니오");
+	if (const APetCompanionCharacter* StorePet = PC->GetSelectedStorePet(); IsValid(StorePet))
+	{
+		ImGui::SameLine();
+		ImGui::Text("| 대상 Pet: %s", TCHAR_TO_UTF8(*StorePet->GetPetRowName().ToString()));
+	}
+	const TArray<FItemDataHandle>& Offers = PC->GetStoreOffers();
+	const TArray<bool>& Sold = PC->GetStoreSoldFlags();
+	if (Offers.IsEmpty())
+	{
+		ImGui::TextDisabled("진열 상품 없음");
+		return;
+	}
+	for (int32 Index = 0; Index < Offers.Num(); ++Index)
+	{
+		const char* TypeLabel = Offers[Index].ItemType == EItemType::Stat ? "스탯" : "무기";
+		const bool bIsSold = Sold.IsValidIndex(Index) && Sold[Index];
+		ImGui::BulletText("[%d] [%s] %s%s", Index, TypeLabel,
+			TCHAR_TO_UTF8(*Offers[Index].ItemRowName.ToString()), bIsSold ? " (품절)" : "");
+	}
+}
+
+void AGameDebugActor::DrawActiveWorldEnemies() const
+{
+	TMap<FString, int32> Counts;
+	int32 ActiveTotal = 0;
+	for (TActorIterator<ABaseEnemyCharacter> It(GetWorld()); It; ++It)
+	{
+		const ABaseEnemyCharacter* Enemy = *It;
+		if (IsValid(Enemy) && !Enemy->IsActorBeingDestroyed() && !Enemy->IsHidden() && Enemy->IsCombatReady())
+		{
+			++Counts.FindOrAdd(Enemy->GetClass()->GetName());
+			++ActiveTotal;
+		}
+	}
+
+	ImGui::Text("월드 활성 적: %d", ActiveTotal);
+	Counts.KeySort(TLess<FString>());
+	if (ActiveTotal > 0 && ImGui::BeginTable("ActiveWorldEnemies", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV))
+	{
+		ImGui::TableSetupColumn("적 클래스");
+		ImGui::TableSetupColumn("활성 수량");
+		ImGui::TableHeadersRow();
+		for (const auto& [ClassName, Count] : Counts)
+		{
+			ImGui::TableNextRow();
+			ImGui::TableSetColumnIndex(0);
+			ImGui::TextUnformatted(TCHAR_TO_UTF8(*ClassName));
+			ImGui::TableSetColumnIndex(1);
+			ImGui::Text("%d", Count);
+		}
+		ImGui::EndTable();
+	}
 }
 
 void AGameDebugActor::DrawNearbyEnemies(const APlayerCharacter& Player) const
@@ -629,8 +721,14 @@ void AGameDebugActor::DrawGameStatus(ABornToEndureGameModeBase* GameMode)
 		ImGui::SetTooltip("%s", TCHAR_TO_UTF8(*GameMode->GetPathName()));
 	}
 	const FWaveDifficultyValues& Difficulty = GameMode->GetCurrentWaveDifficulty();
-	ImGui::TextDisabled("배율  체력 x%.2f   골드 x%.2f   경험치 x%.2f",
-		Difficulty.HealthMultiplier, Difficulty.GoldMultiplier, Difficulty.ExpMultiplier);
+	ImGui::TextDisabled("배율  체력 x%.2f  공격 x%.2f  방어 x%.2f",
+		Difficulty.HealthMultiplier, Difficulty.AttackMultiplier, Difficulty.DefenseMultiplier);
+	ImGui::TextDisabled("      속도 x%.2f  경험치 x%.2f  골드 x%.2f",
+		Difficulty.SpeedMultiplier, Difficulty.ExpMultiplier, Difficulty.GoldMultiplier);
+	if (GameMode->IsPreStartCountdownActive())
+	{
+		ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.35f, 1.0f), "자동 시작 대기: %.1f초", GameMode->GetPreStartCountdownRemaining());
+	}
 
 	const double WorldTime = GetWorld()->GetTimeSeconds();
 	if (State != EGameState::WatingToStart && GameMode->GetStartPlayTime() <= WorldTime)
@@ -689,7 +787,8 @@ void AGameDebugActor::ExecuteGameAction(EGameDebugAction Action)
 	const bool bChangeInvincibility = Action == EGameDebugAction::EnableInvincibility
 		|| Action == EGameDebugAction::DisableInvincibility;
 	if (bChangeInvincibility || Action == EGameDebugAction::LevelUp
-		|| Action == EGameDebugAction::AddExperience || Action == EGameDebugAction::AddGold)
+		|| Action == EGameDebugAction::AddExperienceSmall || Action == EGameDebugAction::AddExperience
+		|| Action == EGameDebugAction::AddGold)
 	{
 		// 요청 시점의 로컬 대상과 권한 재검증
 		const APlayerController* Controller = World->GetFirstPlayerController();
@@ -731,6 +830,10 @@ void AGameDebugActor::ExecuteGameAction(EGameDebugAction Action)
 		case EGameDebugAction::LevelUp:
 			LastActionMessage = Experience->TryGrantDebugLevel() ? TEXT("레벨업 반영") : TEXT("레벨업 요청 거부");
 			break;
+		case EGameDebugAction::AddExperienceSmall:
+			LastActionMessage = Experience->TryAddDebugExperience(DebugExperienceSmallAmount)
+				? TEXT("EXP +100 반영") : TEXT("EXP 지급 요청 거부");
+			break;
 		case EGameDebugAction::AddExperience:
 			LastActionMessage = Experience->TryAddDebugExperience(DebugExperienceAmount)
 				? TEXT("EXP +1,000 반영") : TEXT("EXP 지급 요청 거부");
@@ -762,6 +865,17 @@ void AGameDebugActor::ExecuteGameAction(EGameDebugAction Action)
 		LastActionMessage = TEXT("EndGame()");
 		GameMode->EndGame();
 		break;
+	case EGameDebugAction::BroadcastTestAnnouncement:
+	{
+		FGameAnnouncementData Notice;
+		Notice.Title = FText::FromString(TEXT("테스트 이벤트 안내"));
+		Notice.Subtitle = FText::FromString(TEXT("상점·보스·웨이브 공용 배너 확인"));
+		Notice.DurationSeconds = 2.5f;
+		Notice.Kind = EGameAnnouncementKind::Generic;
+		GameMode->BroadcastAnnouncement(Notice);
+		LastActionMessage = TEXT("안내 배너 방송 완료");
+		break;
+	}
 	case EGameDebugAction::SkipToNextWave:
 		if (GameMode->CanSkipToNextWave())
 		{

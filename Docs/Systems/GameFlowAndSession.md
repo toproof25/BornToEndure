@@ -25,7 +25,7 @@ This system manages cross-level session persistence, Lobby-to-Gameplay starter P
 | Class | Role | Source Path |
 |---|---|---|
 | `UBornToEndureGameInstance` (`UGameInstance`) | Initializes `UItemPoolSubsystem` with Pet/Stat/Weapon DataTables; owns single-use starter Pet travel handoff and `OnTravelFailure` recovery (`Init`, `Shutdown`, `SelectStarterPet`, `ResetStarterPetSelection`, `QueueStarterPetTravel`, `TakePendingStarterPet`) | `Source/BornToEndure/Core/BornToEndureGameInstance.h`, `Source/BornToEndure/Core/BornToEndureGameInstance.cpp` |
-| `ABornToEndureGameModeBase` (`AGameModeBase`) | Active gameplay wave/state controller (`BeginPlay`, `StartGame`, `EndGame`, `StartWave`, `EndWave`, `SkipToNextWave`, `SetSpawnEnemies`, `UpdateWaveDifficulty`) | `Source/BornToEndure/Core/BornToEndureGameModeBase.h`, `Source/BornToEndure/Core/BornToEndureGameModeBase.cpp` |
+| `ABornToEndureGameModeBase` (`AGameModeBase`) | Active gameplay wave/state controller (`BeginPlay`, `StartGame`, `EndGame`, `StartWave`, `EndWave`, `SkipToNextWave`, `SetSpawnEnemies`, `UpdateWaveDifficulty`, `BroadcastAnnouncement`, configurable `bAutoStartGameOnBeginPlay`/`PreStartDelaySeconds`/`WaveWarmupSeconds`) | `Source/BornToEndure/Core/BornToEndureGameModeBase.h`, `Source/BornToEndure/Core/BornToEndureGameModeBase.cpp` |
 | `ADefaultGameModeBase` (`AGameModeBase`) | Legacy stub (logs only in `BeginPlay`/`InitializeGame`); `Config/DefaultEngine.ini` still sets `GlobalDefaultGameMode` to `BP_DefaultGameModeBase` (Blueprint parent unverified without UE-MCP; see [Data and Asset Contracts](../Reference/DataAndAssetContracts.md#4-custom-collision-channels-and-engine-defaults)) | `Source/BornToEndure/Core/DefaultGameModeBase.h`, `Source/BornToEndure/Core/DefaultGameModeBase.cpp` |
 | `ALobbyPlayerController` (`APlayerController`) | Resets starter Pet selection, mounts `ULobbyWidget`, sets UI-only input, and initiates gameplay travel (`BeginPlay`, `TravelToGameplayLevel`) | `Source/BornToEndure/Core/LobbyPlayerController.h`, `Source/BornToEndure/Core/LobbyPlayerController.cpp` |
 | `ADefaultPlayerController` (`APlayerController`) | Gameplay controller coordinating HUD creation, Enhanced Input mapping context, input modes (`SetGameInputMode`, `SetUIInputMode`, `SetGameAndUIInputMode`, `RestoreGameInputMode`), `TravelToLobbyLevel`, `HandleTabToggleInput`, `HandlePlayerDeath`, `LevelUpHandler`, store flow, and Pet command focus (`SetFocusTarget`, `ClearFocusTarget`, `CaptureFocusTarget`) | `Source/BornToEndure/Core/DefaultPlayerController.h`, `Source/BornToEndure/Core/DefaultPlayerController.cpp` |
@@ -97,7 +97,7 @@ The UI-only route assigns explicit keyboard focus when the supplied Slate widget
   - `ACombatPlayerState` owns `UPlayerExperienceComponent` (created via `CreateDefaultSubobject`, raw `TObjectPtr` without `UPROPERTY()`) and `TMap<FName, float> PetDamageStats`.
   - `ADefaultPlayerController` owns `PlayerHUDWidgetInstance` and `ItemStoreWidgetInstance` (`UPROPERTY()`) plus non-owning `PetCommandFocus` (`TOptional<FPetCommandFocus>`) and `SelectedStorePet` (`TWeakObjectPtr`).
 - **Observed implementation caveats (read-only facts):**
-  - **Waves do not auto-start in C++:** `ABornToEndureGameModeBase::StartGame()` is not called in `BeginPlay()` and is not `BlueprintCallable`; currently only `AGameDebugActor` calls it (`GameState` otherwise remains `WatingToStart`).
+  - **Configurable map-entry auto-start (C01):** `ABornToEndureGameModeBase` exposes `bAutoStartGameOnBeginPlay` (C++ default `false` to preserve manual/automated test entry), `PreStartDelaySeconds` (default `3.0f`), and `WaveWarmupSeconds` (default `10.0f`). When enabled on a GameMode Blueprint, `BeginPlay()` arms `PreStartTimerHandle` and calls `StartGame()` on expiry. `StartGame()` and `TryStartPreparedWave()` emit `FGameAnnouncementData` notices through `OnGameAnnouncement`.
   - **`SetUIInputMode` pause commented out:** Passing `bInPauseGame = true` from `ULevelUpRewardWidget` or `UGameOverWidget` does not pause gameplay.
   - **Re-possess double-bind risk:** `ADefaultPlayerController::SetUpDelegates()` runs in both `OnPossess` and `BeginPlay`; if `PlayerHUDWidgetInstance` already exists, calling `InitializeWidget` again risks duplicate native (`AddUObject`) and dynamic (`AddDynamic`) delegate binds on HUD sub-widgets.
   - **`EndPlay` unbind mismatch:** `ADefaultPlayerController::EndPlay` calls `OnChangeExpDelegate.RemoveAll(PlayerHUDWidgetInstance)` and `OnLevelUpDelegate.RemoveAll(PlayerHUDWidgetInstance)` (actual subscriber is `UPlayerExpBarWidget`), gates `OnLevelUpDelegate.RemoveAll(this)` on `PlayerHUDWidgetInstance != nullptr`, and does not unbind `HealthComp->OnPlayerDeath`.
@@ -107,7 +107,18 @@ The UI-only route assigns explicit keyboard focus when the supplied Slate widget
 
 ## 5. Delegates and Events
 
-This system participates in engine and cross-system delegates (reconciled in [Delegate Index](../Reference/DelegateIndex.md)):
+### `FOnGameAnnouncement` / `ABornToEndureGameModeBase::OnGameAnnouncement`
+- **Identity and type:** Native multicast delegate, type `FOnGameAnnouncement`, member `ABornToEndureGameModeBase::OnGameAnnouncement`.
+- **Declaration and owner:** `Source/BornToEndure/Core/BornToEndureGameModeBase.h` (`DECLARE_MULTICAST_DELEGATE_OneParam`), owned by `ABornToEndureGameModeBase`.
+- **Exact signature:** `void(const FGameAnnouncementData&)`
+- **Purpose:** Publishes reusable gameplay event announcements (`GameStart`, `WaveStart`, `MerchantEvent`, `BossWarning`, `Generic`) to HUD banners without coupling GameMode to UMG widgets.
+- **Emission/invocation:** `ABornToEndureGameModeBase::BroadcastAnnouncement` (`BornToEndureGameModeBase.cpp`), invoked by `StartGame()`, `TryStartPreparedWave()`, and debug/future event callers while `!bEndingPlay && World && !World->bIsTearingDown && !Data.Title.IsEmpty()`.
+- **Binding and receiver:** `UPlayerHUDWidget::InitializeWidget` (`UI/PlayerHUDWidget.cpp`) via `AddUObject(this, &UPlayerHUDWidget::ShowAnnouncement)` and `GameplayCycleFoundationTests.cpp`.
+- **Unbinding and lifetime:** `UPlayerHUDWidget::UnbindCommandDelegates()` removes `GameAnnouncementHandle` on re-init and `NativeDestruct`; `ABornToEndureGameModeBase::EndPlay` calls `OnGameAnnouncement.Clear()`.
+- **Downstream effect:** Displays the HUD announcement banner with title/subtitle and auto-hide timer in [User Interface](./UserInterface.md).
+- **Evidence/status:** Source-confirmed (C01).
+
+This system also participates in engine and cross-system delegates (reconciled in [Delegate Index](../Reference/DelegateIndex.md)):
 
 - **Focus notification (`ADefaultPlayerController::OnPetCommandFocusChanged`):** Canonical 9-field contract documented in [Pet AI and Commands](./PetAIAndCommands.md#5-delegates-and-events).
 

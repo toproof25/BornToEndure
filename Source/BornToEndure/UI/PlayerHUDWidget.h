@@ -17,9 +17,12 @@
 #include "PlayerHUDWidget.generated.h"
 
 class UCanvasPanel;
+class UPanelWidget;
 class UTextBlock;
 class UProgressBar;
 class UVerticalBox;
+class ABornToEndureGameModeBase;
+struct FGameAnnouncementData;
 class UPlayerHealthBarWidget;
 class APlayerCharacter;
 class APetCompanionCharacter;
@@ -98,12 +101,27 @@ public:
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UTextBlock> PetGuardMarkerText;
 
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UPanelWidget> AnnouncementContainer;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> AnnouncementTitleText;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> AnnouncementSubtitleText;
+
 	virtual void NativeDestruct() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 
 	void InitializeWidget(APlayerCharacter* PlayerCharacter);
 
 	void ShowLevelUpWidget(FLevelUpDataBundle LevelUpData);
+
+	/** 게임 시작·웨이브·이벤트 안내 배너를 표시하고 지정 시간 뒤 자동으로 숨깁니다. */
+	void ShowAnnouncement(const FGameAnnouncementData& Data);
+	void HideAnnouncement();
+	bool IsAnnouncementVisible() const { return bAnnouncementVisible; }
+	FText GetCurrentAnnouncementTitle() const { return CurrentAnnouncementTitle; }
 
 	bool TogglePetDetailWidget();
 
@@ -134,6 +152,7 @@ private:
 	void UnbindCommandDelegates();
 	void RebindOwnedPetDelegates(UPetManagerComponent* PetManagerComp);
 	void EnsureCommandOverlayWidgets();
+	void EnsureAnnouncementWidgets();
 	void UpdateCommandOverlayText();
 
 	void HandlePetCommandSelectionChanged(UPetManagerComponent* PetManagerComp);
@@ -147,6 +166,7 @@ private:
 	TWeakObjectPtr<APlayerCharacter> WeakPlayerCharacter;
 	TWeakObjectPtr<UPetManagerComponent> BoundPetManager;
 	TWeakObjectPtr<ADefaultPlayerController> BoundPlayerController;
+	TWeakObjectPtr<ABornToEndureGameModeBase> BoundGameMode;
 	TWeakObjectPtr<ULevelUpRewardWidget> ActiveLevelUpWidget;
 
 	FDelegateHandle PetAddedHandle;
@@ -155,10 +175,18 @@ private:
 	FDelegateHandle CommandSelectionHandle;
 	FDelegateHandle CommandDispatchedHandle;
 	FDelegateHandle CommandFocusHandle;
+	FDelegateHandle GameAnnouncementHandle;
 	TArray<FBoundPetHandles> BoundPets;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UVerticalBox> FallbackCommandOverlayBox;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UVerticalBox> FallbackAnnouncementBox;
+
+	FTimerHandle AnnouncementTimerHandle;
+	FText CurrentAnnouncementTitle;
+	bool bAnnouncementVisible = false;
 
 	TArray<FPetCombatSlotSnapshot> CombatSlotSnapshots;
 	TArray<FPetGuardMarkerSnapshot> GuardMarkerSnapshots;

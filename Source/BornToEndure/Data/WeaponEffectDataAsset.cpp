@@ -7,8 +7,11 @@
 #include "Combat/CombatCascadeBudget.h"
 #include "Combat/WeaponEffectExecutor.h"
 #include "Data/CombatStatusEffectDataAsset.h"
+#include "Kismet/GameplayStatics.h"
+#include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
 #include "Sound/SoundBase.h"
+#include "Subsystem/EffectSubsystem.h"
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
@@ -69,6 +72,21 @@ void UStatusWeaponEffectDataAsset::AppendRequiredAssetPaths(TArray<FSoftObjectPa
 	OutPaths.Add(StatusDefinition.ToSoftObjectPath());
 }
 
+void UStatusWeaponEffectDataAsset::AppendOptionalAssetPaths(TArray<FSoftObjectPath>& OutPaths) const
+{
+	if (const UCombatStatusEffectDataAsset* Status = StatusDefinition.Get(); IsValid(Status))
+	{
+		if (!Status->ApplyNiagara.IsNull())
+		{
+			OutPaths.Add(Status->ApplyNiagara.ToSoftObjectPath());
+		}
+		if (!Status->ApplySound.IsNull())
+		{
+			OutPaths.Add(Status->ApplySound.ToSoftObjectPath());
+		}
+	}
+}
+
 void UStatusWeaponEffectDataAsset::ValidateParameters(TArray<FString>& Errors, bool bAllowEditorLoad) const
 {
 	const UCombatStatusEffectDataAsset* Status = StatusDefinition.Get();
@@ -94,7 +112,23 @@ void UStatusWeaponEffectDataAsset::ExecuteOnHit(FWeaponEffectExecution& Executio
 {
 	if (const UCombatStatusEffectDataAsset* Status = StatusDefinition.Get(); IsValid(Status))
 	{
-		Execution.ApplyStatus(Status->EffectSpec);
+		if (Execution.ApplyStatus(Status->EffectSpec))
+		{
+			UWorld& World = Execution.GetWorld();
+			const AActor* TargetActor = Execution.GetHit().Target.Actor.Get();
+			if (IsValid(TargetActor) && UEffectSubsystem::AreCombatCuesEnabled(&World))
+			{
+				const FVector Location = TargetActor->GetActorLocation();
+				if (UNiagaraSystem* Niagara = Status->ApplyNiagara.Get())
+				{
+					UNiagaraFunctionLibrary::SpawnSystemAtLocation(&World, Niagara, Location);
+				}
+				if (USoundBase* Sound = Status->ApplySound.Get())
+				{
+					UGameplayStatics::PlaySoundAtLocation(&World, Sound, Location);
+				}
+			}
+		}
 	}
 }
 
@@ -171,6 +205,10 @@ void UAreaWeaponEffectDataAsset::AppendOptionalAssetPaths(TArray<FSoftObjectPath
 	if (!AreaNiagara.IsNull())
 	{
 		OutPaths.Add(AreaNiagara.ToSoftObjectPath());
+	}
+	if (!AreaSound.IsNull())
+	{
+		OutPaths.Add(AreaSound.ToSoftObjectPath());
 	}
 }
 

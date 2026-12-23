@@ -18,11 +18,33 @@ struct FPetActiveSkillEffect
 {
 	GENERATED_BODY()
 
+	/** 시전 시작 시 펫 위치에 재생할 선택적 연출입니다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Cast")
+	TSoftObjectPtr<UNiagaraSystem> CastNiagara;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Cast")
+	TSoftObjectPtr<USoundBase> CastSound;
+
+	/** 발사·발동 완료 시 펫 위치에 재생할 선택적 연출입니다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Launch")
+	TSoftObjectPtr<UNiagaraSystem> LaunchNiagara;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Launch")
+	TSoftObjectPtr<USoundBase> LaunchSound;
+
+	/** 비행·장판 유지 또는 기본 발동 연출입니다. */
 	UPROPERTY(EditDefaultsOnly, Category = "Presentation")
 	TSoftObjectPtr<UNiagaraSystem> Niagara;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Presentation")
 	TSoftObjectPtr<USoundBase> Sound;
+
+	/** 적중 대상 또는 충돌 지점에 재생할 선택적 연출입니다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Hit")
+	TSoftObjectPtr<UNiagaraSystem> HitNiagara;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Hit")
+	TSoftObjectPtr<USoundBase> HitSound;
 };
 
 USTRUCT()

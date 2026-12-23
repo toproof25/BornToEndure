@@ -173,6 +173,9 @@ private:
 	* - 각종 Component의 Delegate Bind 등을 한 곳에서 처리하여 컴포넌트 간의 의존성을 줄이고 유지보수성을 높임
 	*/
 	void BindComponentDelegates();
+	void PreloadOptionalPresentationAssets();
+
+	TSharedPtr<struct FStreamableHandle> PetPresentationLoadHandle;
 
 
 public:

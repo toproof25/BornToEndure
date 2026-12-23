@@ -95,7 +95,16 @@ void FPetActiveSkillAssetPreloader::OnBatchLoaded()
 	};
 	const FInstancedStruct& Entry = Skill->Effects[0];
 	const auto* Effect = Entry.GetPtr<FPetActiveSkillEffect>();
-	TArray<FSoftObjectPath> OptionalPaths{Effect->Niagara.ToSoftObjectPath(), Effect->Sound.ToSoftObjectPath()};
+	TArray<FSoftObjectPath> OptionalPaths{
+		Effect->CastNiagara.ToSoftObjectPath(),
+		Effect->CastSound.ToSoftObjectPath(),
+		Effect->LaunchNiagara.ToSoftObjectPath(),
+		Effect->LaunchSound.ToSoftObjectPath(),
+		Effect->Niagara.ToSoftObjectPath(),
+		Effect->Sound.ToSoftObjectPath(),
+		Effect->HitNiagara.ToSoftObjectPath(),
+		Effect->HitSound.ToSoftObjectPath()
+	};
 
 	const auto* Projectile = Entry.GetPtr<FPetSkillProjectileEffect>();
 	const auto* AreaDamage = Entry.GetPtr<FPetSkillAreaDamageEffect>();

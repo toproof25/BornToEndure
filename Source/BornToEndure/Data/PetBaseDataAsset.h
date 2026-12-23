@@ -20,6 +20,8 @@ class UBehaviorTree;
 class UStateTree;
 class UPetProjectileItemDataAsset;
 class UPetActiveSkillDataAsset;
+class UNiagaraSystem;
+class USoundBase;
 
 /** Pet AI 실행기 선택 열거형. 기존 직렬화 자산 호환을 위해 BehaviorTree를 기본값으로 유지합니다. */
 UENUM(BlueprintType)
@@ -200,6 +202,19 @@ public:
 	/** 아이템에서 계산한 주 속성과 별개인 펫의 고정 특화 속성입니다. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Active Skill")
 	FGameplayTag SpecialtyElementTag;
+
+	/** 피격·다운 시 재생할 선택적 연출 에셋입니다. 비어 있으면 생략합니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Presentation")
+	TSoftObjectPtr<UNiagaraSystem> HitNiagara;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Presentation")
+	TSoftObjectPtr<USoundBase> HitSound;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Presentation")
+	TSoftObjectPtr<UNiagaraSystem> DownedNiagara;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Presentation")
+	TSoftObjectPtr<USoundBase> DownedSound;
 
     virtual FPrimaryAssetId GetPrimaryAssetId() const override
     {

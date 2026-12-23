@@ -13,6 +13,7 @@
 #include "WeaponAreaActor.generated.h"
 
 class UNiagaraComponent;
+class UAudioComponent;
 struct FCombatDeliveryLifetime;
 
 struct FWeaponAreaDebugState
@@ -53,6 +54,9 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Weapon Effect")
 	TObjectPtr<UNiagaraComponent> AreaFx = nullptr;
+
+	UPROPERTY(VisibleAnywhere, Category = "Weapon Effect")
+	TObjectPtr<UAudioComponent> AreaAudio = nullptr;
 
 	FCombatAttackSpec AttackSnapshot;
 	TSharedPtr<const FWeaponEffectAssetLease> AssetLease;

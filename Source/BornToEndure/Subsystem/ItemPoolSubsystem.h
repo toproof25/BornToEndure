@@ -35,9 +35,11 @@ public:
 	TObjectPtr<UDataTable> PetDataTable = nullptr;
 	TArray<FPetDataRow*> PetDataList;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UDataTable> StatDataTable = nullptr;
 
-	UDataTable* StatDataTable;
-	UDataTable* WeaponDataTable;
+	UPROPERTY(Transient)
+	TObjectPtr<UDataTable> WeaponDataTable = nullptr;
 
 	TArray<FItemDataRow*> ItemDataList;
 	TArray<FItemDataRow*> StatItemDataList;
@@ -50,11 +52,18 @@ public:
 	TArray<FName> GetPetRowNames() const;
 
 	/**
-	 * 기존 호출자를 위해 현재 무기 추첨 API로 위임합니다.
+	 * 유효한 비디버그 스탯·무기 통합 풀에서 회차 내 중복 없이 추첨합니다.
 	 * @param Count 요청할 최대 상품 수입니다.
-	 * @return GetRandomWeaponItemData의 추첨 결과입니다.
+	 * @return 요청 수 이하의 핸들.
 	 */
 	TArray<FItemDataHandle> GetRandomItemData(int32 Count);
+
+	/**
+	 * 가격이 0 이상인 비디버그 스탯·무기 통합 풀에서 상점 상품을 중복 없이 추첨합니다.
+	 * @param Count 요청할 최대 상품 수입니다.
+	 * @return 요청 수 이하의 핸들.
+	 */
+	TArray<FItemDataHandle> GetRandomStoreItemData(int32 Count);
 
 	/**
 	 * 무기 임시 목록에서 선택한 인덱스를 제거하며 추첨합니다.

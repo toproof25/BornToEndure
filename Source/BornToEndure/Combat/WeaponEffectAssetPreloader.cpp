@@ -5,6 +5,7 @@
 #include "Combat/WeaponEffectAssetPreloader.h"
 
 #include "Async/Async.h"
+#include "Data/CombatStatusEffectDataAsset.h"
 #include "Data/PetFireWeaponItemDataAsset.h"
 #include "Data/WeaponEffectDataAsset.h"
 #include "Engine/AssetManager.h"
@@ -185,6 +186,21 @@ void FWeaponEffectAssetPreloader::OnBatchLoaded(TArray<FSoftObjectPath> Batch)
 				{
 					AddPrimaryAsset(Id);
 				}
+
+				// 발사체 DA 선택 연출 오버라이드 경로 수집
+				const FProjectilePresentationOverrides& Presentation = FireWeapon->ProjectilePresentation;
+				for (const FSoftObjectPath& OptPath : {
+					Presentation.MeshOverride.ToSoftObjectPath(),
+					Presentation.TravelNiagaraOverride.ToSoftObjectPath(),
+					Presentation.TravelSoundOverride.ToSoftObjectPath(),
+					Presentation.HitNiagaraOverride.ToSoftObjectPath(),
+					Presentation.HitSoundOverride.ToSoftObjectPath()})
+				{
+					if (!OptPath.IsNull())
+					{
+						OptionalPaths.AddUnique(OptPath);
+					}
+				}
 			}
 		}
 		else if (const UWeaponEffectDataAsset* Effect = Cast<UWeaponEffectDataAsset>(Loaded))
@@ -192,6 +208,17 @@ void FWeaponEffectAssetPreloader::OnBatchLoaded(TArray<FSoftObjectPath> Batch)
 			AddEffectBindings(Effect->OnHitEffects);
 			Effect->AppendRequiredAssetPaths(PendingPaths);
 			Effect->AppendOptionalAssetPaths(OptionalPaths);
+		}
+		else if (const UCombatStatusEffectDataAsset* Status = Cast<UCombatStatusEffectDataAsset>(Loaded))
+		{
+			if (!Status->ApplyNiagara.IsNull())
+			{
+				OptionalPaths.AddUnique(Status->ApplyNiagara.ToSoftObjectPath());
+			}
+			if (!Status->ApplySound.IsNull())
+			{
+				OptionalPaths.AddUnique(Status->ApplySound.ToSoftObjectPath());
+			}
 		}
 	}
 	LoadNextBatch();

@@ -999,6 +999,105 @@
       "expectedOutcome": "Pass"
     },
     {
+      "nativeId": "BornToEndure.GameplayCycle.C01.AutoStartAndAnnouncement",
+      "scenarioId": null,
+      "owner": "Game flow and session",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/GameplayCycleFoundationTests.cpp#FGameplayCycleAutoStartAnnouncementTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Test-owned isolated world and ABornToEndureGameModeBase",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.GameplayCycle.C01.ExpCurveAndFallback",
+      "scenarioId": null,
+      "owner": "Player and progression",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/GameplayCycleFoundationTests.cpp#FGameplayCycleExpCurveTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Test-owned isolated world, ACombatPlayerState, and transient UCurveTable",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.GameplayCycle.C02.MixedPoolAndStatFilter",
+      "scenarioId": null,
+      "owner": "Player and progression",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/GameplayCycleFoundationTests.cpp#FGameplayCycleMixedPoolTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Test-owned isolated GameInstance, UItemPoolSubsystem, and transient DataTables",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.GameplayCycle.C02.StoreStatPurchaseAndRefund",
+      "scenarioId": null,
+      "owner": "Player and progression",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/GameplayCycleFoundationTests.cpp#FGameplayCycleStoreStatTransactionTest::RunTest",
+      "requiredAssets": [
+        "/Game/Bluepinrts/BP_PetCompanionCharacter2",
+        "/Game/Data/DataTableRow/DT_WeaponItem",
+        "/Game/Data/Pets/DA_Pet_Test_02"
+      ],
+      "fixtureEvidence": "Test-owned isolated world, transient Stat table, cloned effectless weapon table, and TrySpendGoldForPurchase rollback",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.GameplayCycle.C03.OptionalFXAndProjectilePoolReset",
+      "scenarioId": null,
+      "owner": "Combat and weapons",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/GameplayCycleFoundationTests.cpp#FGameplayCycleOptionalFXTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Transient skill DA validation and pooled ABulletProjectile default mesh restore",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
       "nativeId": "BornToEndure.Combat.Receiver",
       "scenarioId": null,
       "owner": "Combat and weapons",

@@ -118,6 +118,11 @@ public:
 	 */
 	void CloseItemStore(bool bRestoreInput = true);
 
+	bool IsItemStoreOpen() const { return bStoreOpen; }
+	const TArray<FItemDataHandle>& GetStoreOffers() const { return StoreOffers; }
+	const TArray<bool>& GetStoreSoldFlags() const { return StoreSold; }
+	APetCompanionCharacter* GetSelectedStorePet() const { return SelectedStorePet.Get(); }
+
 protected:
 
 	virtual void BeginPlay() override;
@@ -152,8 +157,8 @@ private:
 	UPROPERTY()
 	TObjectPtr<UItemStoreWidget> ItemStoreWidgetInstance;
 
-	/** 상품 ID와 품절 상태는 같은 인덱스로 대응합니다. */
-	TArray<FName> StoreItemIDs;
+	/** 상품 핸들과 품절 상태는 같은 인덱스로 대응합니다. */
+	TArray<FItemDataHandle> StoreOffers;
 	TArray<bool> StoreSold;
 
 	bool bStoreOpen = false;

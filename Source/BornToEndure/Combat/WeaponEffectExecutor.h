@@ -21,6 +21,7 @@ public:
 	FWeaponEffectExecution(const FWeaponEffectExecution&) = delete;
 	FWeaponEffectExecution& operator=(const FWeaponEffectExecution&) = delete;
 
+	UWorld& GetWorld() const { return World; }
 	const FCombatHitResult& GetHit() const { return Hit; }
 	const FCombatDamageContext& GetSource() const { return Context; }
 	bool CanApplyStatus() const;

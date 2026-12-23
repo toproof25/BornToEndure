@@ -22,10 +22,42 @@ void UPlayerExperienceComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// UI 초기화
+	// 현재 레벨 기준 필요 경험치 확정 후 초기 HUD 알림
+	RefreshMaxExpForCurrentLevel();
 	OnChangeExpDelegate.Broadcast(CurrentEXP, MaxExpForLevelUp);
-	
-	//OnLevelUpDelegate.Broadcast(Level);
+}
+
+float UPlayerExperienceComponent::ResolveExpForLevel(int32 InLevel) const
+{
+	const float Fallback = FMath::IsFinite(DefaultMaxExpForLevelUp) && DefaultMaxExpForLevelUp > 0.f
+		? DefaultMaxExpForLevelUp : 6000.f;
+	if (!LevelExpCurve.IsNull())
+	{
+		float CurveValue = 0.f;
+		if (LevelExpCurve.Eval(static_cast<float>(FMath::Max(1, InLevel)), &CurveValue, TEXT("UPlayerExperienceComponent::ResolveExpForLevel"))
+			&& FMath::IsFinite(CurveValue) && CurveValue > 0.f)
+		{
+			return CurveValue;
+		}
+	}
+	return Fallback;
+}
+
+bool UPlayerExperienceComponent::SetLevelExpCurve(UCurveTable* CurveTable, FName RowName)
+{
+	LevelExpCurve.CurveTable = CurveTable;
+	LevelExpCurve.RowName = RowName;
+	RefreshMaxExpForCurrentLevel();
+	if (HasBegunPlay())
+	{
+		OnChangeExpDelegate.Broadcast(CurrentEXP, MaxExpForLevelUp);
+	}
+	return !LevelExpCurve.IsNull();
+}
+
+void UPlayerExperienceComponent::RefreshMaxExpForCurrentLevel()
+{
+	MaxExpForLevelUp = ResolveExpForLevel(Level);
 }
 
 void UPlayerExperienceComponent::EndPlay(const EEndPlayReason::Type Reason)
@@ -273,11 +305,13 @@ void UPlayerExperienceComponent::ApplyEnemyReward(const FEnemyRewardPayload& Pay
 
 void UPlayerExperienceComponent::ApplyLevelUpIfEligible()
 {
-	if (CurrentEXP >= MaxExpForLevelUp && Level < MAX_int32)
+	const float RequiredExp = MaxExpForLevelUp;
+	if (RequiredExp > 0.f && CurrentEXP >= RequiredExp && Level < MAX_int32)
 	{
-		// 레벨과 잔여 경험치 확정
+		// 레벨과 잔여 경험치 확정 후 다음 레벨 필요 경험치 갱신
 		++Level;
-		CurrentEXP = FMath::Max(0.f, CurrentEXP - MaxExpForLevelUp);
+		CurrentEXP = FMath::Max(0.f, CurrentEXP - RequiredExp);
+		RefreshMaxExpForCurrentLevel();
 
 		// 레벨업 보상과 경험치 UI 갱신
 		OnLevelUpDelegate.Broadcast(Level);

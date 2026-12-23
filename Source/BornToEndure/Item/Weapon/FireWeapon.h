@@ -33,6 +33,7 @@ protected:
 	// 발사체 class -> 실질적인 객체는 오브젝트 풀링에서 관리하며, 어떤 발사체 class 타입을 사용하는지 결정
 	TSubclassOf<class ABaseProjectile> ProjectileClass;
 	FProjectileData ProjectileData;
+	FProjectilePresentationOverrides ProjectilePresentation;
 
 	/**
 	 * @brief 사용할 발사체 class를 설정하는 함수

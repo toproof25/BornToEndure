@@ -78,6 +78,7 @@ public:
 
 	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const override;
 	virtual void AppendRequiredAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
+	virtual void AppendOptionalAssetPaths(TArray<FSoftObjectPath>& OutPaths) const override;
 	void ValidateParameters(TArray<FString>& Errors, bool bAllowEditorLoad) const override;
 	bool PrepareOnHit(FWeaponEffectExecution& Execution) const override;
 	void ExecuteOnHit(FWeaponEffectExecution& Execution) const override;
@@ -149,6 +150,9 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Presentation")
 	TSoftObjectPtr<UNiagaraSystem> AreaNiagara;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Presentation")
+	TSoftObjectPtr<USoundBase> AreaSound;
 
 	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const override;
 	bool SupportsScope(EWeaponProcScope Scope) const override;

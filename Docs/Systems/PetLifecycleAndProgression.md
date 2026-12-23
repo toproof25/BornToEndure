@@ -82,6 +82,7 @@ flowchart TD
 ### 3.3 Pet Damage Reception and Downed Life State
 
 - **`APetCompanionCharacter::TakeDamage`:** Uses shared admission plus the Pet's readiness, health-write and friendly-fire checks. `UPetStatComponent::CanWriteHealth` rejects damage before proc evaluation while stat callbacks are active. Full resistance is an accepted zero-loss result.
+- **Optional Pet Presentation Cues (C03):** `UPetBaseDataAsset` exposes optional `HitNiagara`, `HitSound`, `DownedNiagara`, and `DownedSound` (`TSoftObjectPtr`). `APetCompanionCharacter::PreloadOptionalPresentationAssets()` queues non-null paths asynchronously during `TryInitializePet` (non-blocking, cancelled in `EndPlay`) and plays them in `CommitCombatHit` / `NotifyDowned` when `UEffectSubsystem::AreCombatCuesEnabled` is true.
 - **Mitigation formula:** `DamageAmount * (1.0 - Clamp(ElementResistance, 0, 1)) * (100.0 / (100.0 + Defense))`.
 - **`EnterDowned()` (idempotent on `LifeState == Downed`):**
   1. Commits `EPetLifeState::Downed`, invalidates the old combat generation and feeds `EPetCommandSignal::Downed` into `ReducePetCommand`. For a damaging hit this follows HP 0 and precedes all outward notification.

@@ -11,6 +11,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Engine/CurveTable.h"
 #include "Data/GameTypes.h"
 #include "PlayerExperienceComponent.generated.h"
 
@@ -108,7 +109,14 @@ public:
 	bool TryAddDebugGold(int32 Amount);
 #endif
 
+	/** 지정 레벨의 레벨업 필요 경험치를 커브 테이블 또는 기본값에서 조회합니다. */
+	float ResolveExpForLevel(int32 InLevel) const;
+
+	/** 경험치 커브 테이블 핸들을 설정하고 현재 레벨 기준 임계치를 갱신합니다. */
+	bool SetLevelExpCurve(UCurveTable* CurveTable, FName RowName);
+
 private:
+	void RefreshMaxExpForCurrentLevel();
 	void ApplyLevelUpIfEligible();
 	bool CanApplyEnemyReward(const FEnemyRewardPayload& Payload) const;
 	void ApplyEnemyReward(const FEnemyRewardPayload& Payload);
@@ -146,8 +154,14 @@ private:
 	bool bGoldPurchaseInProgress = false;
 	bool bGoldNotificationPending = false;
 
+	UPROPERTY(EditDefaultsOnly, Category = "Experience")
+	FCurveTableRowHandle LevelExpCurve;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Experience", meta = (ClampMin = "1.0"))
+	float DefaultMaxExpForLevelUp = 6000.f;
+
 	int32 Level = 1;
-	float CurrentEXP = 0.f;;
+	float CurrentEXP = 0.f;
 	int32 CurrentGold = 0;
 
 	float MaxExpForLevelUp = 6000.f;
@@ -165,7 +179,11 @@ public:
 	int32 GetCurrentLevel() const { return Level; }
 
 	UFUNCTION(BlueprintCallable, Category = "Experience")
-	int32 GetMaxExpForLevelUp() const { return MaxExpForLevelUp; }
+	int32 GetMaxExpForLevelUp() const { return FMath::RoundToInt(MaxExpForLevelUp); }
+
+	float GetMaxExpForLevelUpFloat() const { return MaxExpForLevelUp; }
+	bool HasLevelExpCurve() const { return !LevelExpCurve.IsNull(); }
+	FName GetLevelExpCurveRowName() const { return LevelExpCurve.RowName; }
 
 
 };

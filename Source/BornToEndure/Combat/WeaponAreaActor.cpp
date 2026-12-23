@@ -6,10 +6,13 @@
 
 #include "Combat/CombatHitResolver.h"
 #include "Combat/RootAttackRuntimeState.h"
+#include "Components/AudioComponent.h"
 #include "Data/WeaponEffectDataAsset.h"
 #include "Engine/World.h"
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
+#include "Sound/SoundBase.h"
+#include "Subsystem/EffectSubsystem.h"
 #include "Subsystem/ObjectPoolSubsystem.h"
 #include "Subsystem/WeaponAreaSubsystem.h"
 #include "TimerManager.h"
@@ -23,6 +26,10 @@ AWeaponAreaActor::AWeaponAreaActor()
 	AreaFx = CreateDefaultSubobject<UNiagaraComponent>(TEXT("AreaFx"));
 	AreaFx->SetAutoActivate(false);
 	SetRootComponent(AreaFx);
+
+	AreaAudio = CreateDefaultSubobject<UAudioComponent>(TEXT("AreaAudio"));
+	AreaAudio->SetAutoActivate(false);
+	AreaAudio->SetupAttachment(AreaFx);
 }
 
 void AWeaponAreaActor::ActivateActor_Implementation()
@@ -67,10 +74,18 @@ bool AWeaponAreaActor::InitializeArea(FGuid AreaId, const FVector& Center, const
 
 	// 연출 및 첫 공격 예약
 	const uint32 Generation = ActivationGeneration;
-	if (IsValid(Niagara))
+	if (UEffectSubsystem::AreCombatCuesEnabled(World))
 	{
-		AreaFx->SetAsset(Niagara);
-		AreaFx->Activate(true);
+		if (IsValid(Niagara))
+		{
+			AreaFx->SetAsset(Niagara);
+			AreaFx->Activate(true);
+		}
+		if (USoundBase* AreaSound = Area.AreaSound.Get(); IsValid(AreaSound) && AreaAudio)
+		{
+			AreaAudio->SetSound(AreaSound);
+			AreaAudio->Play();
+		}
 	}
 	if (AreaInstanceId != AreaId || ActivationGeneration != Generation)
 	{
@@ -163,6 +178,11 @@ void AWeaponAreaActor::ResetArea()
 	{
 		AreaFx->DeactivateImmediate();
 		AreaFx->SetAsset(nullptr);
+	}
+	if (AreaAudio)
+	{
+		AreaAudio->Stop();
+		AreaAudio->SetSound(nullptr);
 	}
 	AreaDefinition = nullptr;
 	AttackSnapshot = FCombatAttackSpec{};

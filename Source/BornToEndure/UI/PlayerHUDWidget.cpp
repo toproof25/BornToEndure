@@ -6,11 +6,14 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/TextBlock.h"
+#include "Components/PanelWidget.h"
 #include "Components/ProgressBar.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/VerticalBox.h"
+#include "Core/BornToEndureGameModeBase.h"
 #include "DrawDebugHelpers.h"
+#include "TimerManager.h"
 
 #include "UI/PlayerHealthBarWidget.h"
 #include "UI/GameOverWidget.h"
@@ -88,7 +91,8 @@ namespace
 
 void UPlayerHUDWidget::NativeDestruct()
 {
-	// 위젯 파괴 시 모든 명령·수명 델리게이트와 캐시된 마커 스냅샷 정리
+	// 위젯 파괴 시 모든 명령·수명·안내 델리게이트와 타이머 정리
+	HideAnnouncement();
 	UnbindCommandDelegates();
 	CombatSlotSnapshots.Reset();
 	GuardMarkerSnapshots.Reset();
@@ -195,6 +199,17 @@ void UPlayerHUDWidget::InitializeWidget(APlayerCharacter* PlayerCharacter)
 		PetItemReceivedHandle = PetManagerComp->OnPetItemReceived.AddUObject(PetDetailWidget, &UPetDetailWidget::UpdatePetDetail);
 		PetDetailWidget->SetVisibility(ESlateVisibility::Collapsed);
 	}
+
+	// 게임 이벤트 안내 배너 구독 및 폴백 위젯 준비
+	if (UWorld* World = GetWorld())
+	{
+		if (ABornToEndureGameModeBase* GameMode = World->GetAuthGameMode<ABornToEndureGameModeBase>())
+		{
+			BoundGameMode = GameMode;
+			GameAnnouncementHandle = GameMode->OnGameAnnouncement.AddUObject(this, &UPlayerHUDWidget::ShowAnnouncement);
+		}
+	}
+	EnsureAnnouncementWidgets();
 
 	// 선택적 바인딩 위젯이 없으면 런타임 오버레이 구성 후 소스 스냅샷으로 즉시 복원
 	EnsureCommandOverlayWidgets();
@@ -338,6 +353,13 @@ void UPlayerHUDWidget::UnbindCommandDelegates()
 	CommandFocusHandle.Reset();
 	BoundPlayerController.Reset();
 
+	if (ABornToEndureGameModeBase* GameMode = BoundGameMode.Get())
+	{
+		GameMode->OnGameAnnouncement.Remove(GameAnnouncementHandle);
+	}
+	GameAnnouncementHandle.Reset();
+	BoundGameMode.Reset();
+
 	if (PetSelectionWidget)
 	{
 		PetSelectionWidget->OnPetSelected.RemoveDynamic(this, &UPlayerHUDWidget::HandlePetSelected);
@@ -437,6 +459,128 @@ void UPlayerHUDWidget::EnsureCommandOverlayWidgets()
 	CreateFallbackText(PetFocusStatusText, TEXT("PetFocusStatusText"));
 	CreateFallbackText(PetCommandResultText, TEXT("PetCommandResultText"));
 	CreateFallbackText(PetGuardMarkerText, TEXT("PetGuardMarkerText"));
+}
+
+void UPlayerHUDWidget::EnsureAnnouncementWidgets()
+{
+	if (!RootCanvasPanel || !WidgetTree)
+	{
+		return;
+	}
+
+	if (AnnouncementTitleText)
+	{
+		if (AnnouncementContainer && !bAnnouncementVisible)
+		{
+			AnnouncementContainer->SetVisibility(ESlateVisibility::Collapsed);
+		}
+		return;
+	}
+
+	if (!FallbackAnnouncementBox)
+	{
+		FallbackAnnouncementBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("GameAnnouncementFallbackBox"));
+		if (!FallbackAnnouncementBox)
+		{
+			return;
+		}
+		FallbackAnnouncementBox->SetVisibility(ESlateVisibility::Collapsed);
+		if (UCanvasPanelSlot* CanvasSlot = RootCanvasPanel->AddChildToCanvas(FallbackAnnouncementBox))
+		{
+			CanvasSlot->SetAnchors(FAnchors(0.5f, 0.14f, 0.5f, 0.14f));
+			CanvasSlot->SetAlignment(FVector2D(0.5f, 0.5f));
+			CanvasSlot->SetPosition(FVector2D(0.f, 0.f));
+			CanvasSlot->SetAutoSize(true);
+		}
+	}
+
+	if (!AnnouncementContainer)
+	{
+		AnnouncementContainer = FallbackAnnouncementBox;
+	}
+
+	// 단순 안내 제목·부제 텍스트 생성
+	const auto CreateNoticeText = [this](TObjectPtr<UTextBlock>& Field, const TCHAR* Name, int32 FontSize, const FLinearColor& Color)
+	{
+		if (!Field && FallbackAnnouncementBox)
+		{
+			Field = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), Name);
+			if (Field)
+			{
+				Field->SetVisibility(ESlateVisibility::HitTestInvisible);
+				Field->SetJustification(ETextJustify::Center);
+				Field->SetColorAndOpacity(FSlateColor(Color));
+				FSlateFontInfo FontInfo = Field->GetFont();
+				FontInfo.Size = FontSize;
+				Field->SetFont(FontInfo);
+				Field->SetShadowOffset(FVector2D(1.5f, 1.5f));
+				Field->SetShadowColorAndOpacity(FLinearColor(0.f, 0.f, 0.f, 0.9f));
+				FallbackAnnouncementBox->AddChildToVerticalBox(Field);
+			}
+		}
+	};
+
+	CreateNoticeText(AnnouncementTitleText, TEXT("AnnouncementTitleText"), 28, FLinearColor(1.f, 0.95f, 0.65f, 1.f));
+	CreateNoticeText(AnnouncementSubtitleText, TEXT("AnnouncementSubtitleText"), 16, FLinearColor(0.95f, 0.95f, 0.95f, 1.f));
+}
+
+void UPlayerHUDWidget::ShowAnnouncement(const FGameAnnouncementData& Data)
+{
+	if (Data.Title.IsEmpty())
+	{
+		return;
+	}
+
+	EnsureAnnouncementWidgets();
+	CurrentAnnouncementTitle = Data.Title;
+	bAnnouncementVisible = true;
+
+	if (AnnouncementTitleText)
+	{
+		AnnouncementTitleText->SetText(Data.Title);
+	}
+	if (AnnouncementSubtitleText)
+	{
+		AnnouncementSubtitleText->SetText(Data.Subtitle);
+		AnnouncementSubtitleText->SetVisibility(Data.Subtitle.IsEmpty()
+			? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
+	if (AnnouncementContainer)
+	{
+		AnnouncementContainer->SetVisibility(ESlateVisibility::HitTestInvisible);
+	}
+	else if (FallbackAnnouncementBox)
+	{
+		FallbackAnnouncementBox->SetVisibility(ESlateVisibility::HitTestInvisible);
+	}
+
+	// 자동 숨김 타이머 갱신
+	if (UWorld* World = GetWorld(); World && !World->bIsTearingDown)
+	{
+		World->GetTimerManager().ClearTimer(AnnouncementTimerHandle);
+		const float Duration = FMath::IsFinite(Data.DurationSeconds) ? FMath::Clamp(Data.DurationSeconds, 0.25f, 30.f) : 2.5f;
+		World->GetTimerManager().SetTimer(AnnouncementTimerHandle, this, &UPlayerHUDWidget::HideAnnouncement, Duration, false);
+	}
+}
+
+void UPlayerHUDWidget::HideAnnouncement()
+{
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(AnnouncementTimerHandle);
+	}
+
+	bAnnouncementVisible = false;
+	CurrentAnnouncementTitle = FText::GetEmpty();
+
+	if (AnnouncementContainer)
+	{
+		AnnouncementContainer->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	else if (FallbackAnnouncementBox)
+	{
+		FallbackAnnouncementBox->SetVisibility(ESlateVisibility::Collapsed);
+	}
 }
 
 void UPlayerHUDWidget::UpdateCommandOverlayText()

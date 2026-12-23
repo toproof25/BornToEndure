@@ -9,7 +9,7 @@
 
 | Category | Discovered in `Source/` | Documented & Linked | Status / Coverage Notes |
 |---|---|---|---|
-| Active project `DECLARE_*DELEGATE*` declarations / member instances | **43** | **43** | 100% reconciled (includes 2 `BlueprintAssignable`, 9 C++-only dynamic multicast, 23 native multicast, 9 native single-cast) |
+| Active project `DECLARE_*DELEGATE*` declarations / member instances | **44** | **44** | 100% reconciled (includes 2 `BlueprintAssignable`, 9 C++-only dynamic multicast, 24 native multicast, 9 native single-cast) |
 | Commented-out legacy `DECLARE_*DELEGATE*` declarations | **2** | **2** | `ABaseEnemy::OnEnemyHitSound`, `ABaseEnemy::OnEnemyHitNiagara` (`BaseEnemy.h`) |
 | Project `DECLARE_EVENT*` / sparse delegates | **0** | **0** | None exist in `Source/` |
 | Project async `TFunction` callback aliases / stored completion members | **4** | **4** | `FOnWeaponAssetsPrepared`, `FOnPetActiveSkillPrepared`, `UPetManagerComponent::FPendingPetSpawn::Completion`, `UPetItemComponent::FPendingWeaponPreparation::Completion` |
@@ -17,9 +17,9 @@
 | Engine & plugin delegate families bound in project code | **14** | **14** | Listed in Section 4 (`UEngine`, `AActor`, `UPrimitiveComponent`, `UButton`, `UEnhancedInputComponent`, `FTimerDelegate`, `FStreamableDelegate`/`FStreamableDelegateWithHandle`, `FImGuiDelegates`, `FImGuiModule`, `FWorldDelegates`, `FTSTicker`, `UPathFollowingComponent`, `FAutomationTestFramework`, plus 1 commented `UNiagaraComponent::OnSystemFinished`) |
 | Blueprint-side dynamic bindings (`BlueprintAssignable` / WBP event graphs) | **Unverified** | **Gap disclosed** | **UE-MCP unavailable during the original inspection**; only `ABaseEnemyCharacter::OnEnemyKilled` and `ABaseEnemyCharacter::OnEnemyDeactivated` carry `UPROPERTY(BlueprintAssignable)` in C++. Any Blueprint-graph bindings to those two delegates (or BP-defined event dispatchers in `.uasset` files) are **unverified**. |
 
-### Active Project Delegate Utilization Breakdown (43 Active Declarations)
+### Active Project Delegate Utilization Breakdown (44 Active Declarations)
 
-- **Actively emitted & subscribed in production runtime:** 33
+- **Actively emitted & subscribed in production runtime:** 34
 - **Subscribed in production runtime, currently emitted by Editor test target (`IPetInteractable`):** 1 (`FOnPetInteractionFinished` — bound in `APetCompanionAIController::StartInteraction`, emitted by `APetTestInteractionTarget`)
 - **Actively emitted, subscribed only in automated tests:** 1 (`UPetItemComponent::OnSynergyChanged`)
 - **Actively emitted, currently unsubscribed in C++:** 2 (`APetCompanionCharacter::OnPetHealthChanged`, `UPetItemComponent::OnItemRemoved`)
@@ -31,7 +31,7 @@
 
 ---
 
-## 2. Project-Defined Delegates (All 43 Active + 2 Legacy)
+## 2. Project-Defined Delegates (All 44 Active + 2 Legacy)
 
 | # | Delegate Type & Member Instance | Kind & Macro | Owner & Declaration File | Exact Signature | Status | Canonical Entry |
 |---|---|---|---|---|---|---|
@@ -78,6 +78,7 @@
 | 41 | `UPetManagerComponent::FOnPetCommandSelectionChanged` / `OnPetCommandSelectionChanged` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_OneParam` | `UPetManagerComponent` (`Component/PetManagerComponent.h`) | `void(UPetManagerComponent*)` | Source-confirmed & P08-verified | [PetLifecycleAndProgression.md](../Systems/PetLifecycleAndProgression.md#upetmanagercomponentfonpetcommandselectionchanged--onpetcommandselectionchanged) |
 | 42 | `UPetManagerComponent::FOnPetCommandDispatched` / `OnPetCommandDispatched` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_OneParam` | `UPetManagerComponent` (`Component/PetManagerComponent.h`) | `void(const TArray<FPetCommandDispatchResult>&)` | Source-confirmed & P08-verified | [PetLifecycleAndProgression.md](../Systems/PetLifecycleAndProgression.md#upetmanagercomponentfonpetcommanddispatched--onpetcommanddispatched) |
 | 43 | `ADefaultPlayerController::FOnPetCommandFocusChanged` / `OnPetCommandFocusChanged` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_OneParam` | `ADefaultPlayerController` (`Core/DefaultPlayerController.h`) | `void(const TOptional<FPetCommandFocus>&)` | Combat Focus captures the current Enemy-side receiver generation. Actor-only Focus remains available. P02 verification pending. | [PetAIAndCommands.md](../Systems/PetAIAndCommands.md#adefaultplayercontrollerfonpetcommandfocuschanged--onpetcommandfocuschanged) |
+| 44 | `FOnGameAnnouncement` / `OnGameAnnouncement` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_OneParam` | `ABornToEndureGameModeBase` (`Core/BornToEndureGameModeBase.h`) | `void(const FGameAnnouncementData&)` | Source-confirmed (C01): emitted on GameStart, WaveStart, and custom event notices; subscribed by `UPlayerHUDWidget` | [GameFlowAndSession.md](../Systems/GameFlowAndSession.md#fongameannouncement--aborntoenduregamemodebaseongameannouncement) |
 | L1 | `//FOnEnemyHitSound` / `//OnEnemyHitSound` | Commented legacy single-cast | `ABaseEnemy` (`Character/Enemy/BaseEnemy.h`) | `void(FName, FVector)` | **Commented / legacy** | [EnemiesAndStatusEffects.md](../Systems/EnemiesAndStatusEffects.md#fonenemyhitsound--abaseenemycharacteronenemyhitsound) |
 | L2 | `//FOnEnemyHitNiagara` / `//OnEnemyHitNiagara` | Commented legacy single-cast | `ABaseEnemy` (`Character/Enemy/BaseEnemy.h`) | `void(FName, FVector)` | **Commented / legacy** | [EnemiesAndStatusEffects.md](../Systems/EnemiesAndStatusEffects.md#fonenemyhitniagara--abaseenemycharacteronenemyhitniagara) |
 

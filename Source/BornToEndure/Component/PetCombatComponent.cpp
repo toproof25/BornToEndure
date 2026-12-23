@@ -553,6 +553,22 @@ bool UPetCombatComponent::TryUseActiveSkillWithGeneration(const FCombatTargetRef
 	const uint32 Generation = ++ActiveSkillCastGeneration;
 	OutCastGeneration = Generation;
 	StopAttack();
+
+	// 시전 시작 연출 재생 (선택적, 비어 있으면 생략)
+	if (const FPetActiveSkillEffect* CastEffect = Effect.GetPtr<FPetActiveSkillEffect>();
+		CastEffect && UEffectSubsystem::AreCombatCuesEnabled(GetWorld()))
+	{
+		const FVector CastOrigin = Pet->GetActorLocation();
+		if (UNiagaraSystem* CastNiagara = CastEffect->CastNiagara.Get())
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CastNiagara, CastOrigin);
+		}
+		if (USoundBase* CastSound = CastEffect->CastSound.Get())
+		{
+			UGameplayStatics::PlaySoundAtLocation(Pet, CastSound, CastOrigin);
+		}
+	}
+
 	if (Skill->CastSeconds > 0.f)
 	{
 		GetWorld()->GetTimerManager().SetTimer(ActiveSkillCastTimer,
@@ -672,7 +688,30 @@ TOptional<FPetActiveSkillCastResult> UPetCombatComponent::CompleteActiveSkillCas
 	{
 		CastState.AttackSpec.DamageContext.Origin = ECombatAttackOrigin::Area;
 		CastState.AttackSpec.AttackInstanceId = FGuid::NewGuid();
-		FWeaponEffectExecutor::ExecuteSkillAreaHit(*World, *Pet, Origin, AreaDamage->RadiusCm, CastState.AttackSpec);
+		const FAreaTickResult AreaResult = FWeaponEffectExecutor::ExecuteSkillAreaHit(*World, *Pet, Origin, AreaDamage->RadiusCm, CastState.AttackSpec);
+		if (Effect && UEffectSubsystem::AreCombatCuesEnabled(World) && !World->bIsTearingDown)
+		{
+			UNiagaraSystem* HitNiagara = Effect->HitNiagara.Get();
+			USoundBase* HitSound = Effect->HitSound.Get();
+			if (HitNiagara || HitSound)
+			{
+				for (const FCombatTargetRef& HitTarget : AreaResult.HitTargets)
+				{
+					if (const AActor* TargetActor = HitTarget.Actor.Get(); IsValid(TargetActor))
+					{
+						const FVector HitLocation = TargetActor->GetActorLocation();
+						if (HitNiagara)
+						{
+							UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, HitNiagara, HitLocation);
+						}
+						if (HitSound)
+						{
+							UGameplayStatics::PlaySoundAtLocation(World, HitSound, HitLocation);
+						}
+					}
+				}
+			}
+		}
 		bEffectSucceeded = true;
 		bSpawnGenericVfx = true;
 	}
@@ -724,15 +763,27 @@ TOptional<FPetActiveSkillCastResult> UPetCombatComponent::CompleteActiveSkillCas
 		}
 	}
 
-	if (bEffectSucceeded && bSpawnGenericVfx && Effect && UEffectSubsystem::AreCombatCuesEnabled(World) && !World->bIsTearingDown && IsValid(Pet) && !Pet->IsActorBeingDestroyed())
+	if (bEffectSucceeded && Effect && UEffectSubsystem::AreCombatCuesEnabled(World) && !World->bIsTearingDown && IsValid(Pet) && !Pet->IsActorBeingDestroyed())
 	{
-		if (UNiagaraSystem* Niagara = Effect->Niagara.Get())
+		// 발사·발동 완료 연출 재생
+		if (UNiagaraSystem* LaunchNiagara = Effect->LaunchNiagara.Get())
 		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, Niagara, Origin);
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, LaunchNiagara, Origin);
 		}
-		if (USoundBase* Sound = Effect->Sound.Get())
+		if (USoundBase* LaunchSound = Effect->LaunchSound.Get())
 		{
-			UGameplayStatics::PlaySoundAtLocation(Pet, Sound, Origin);
+			UGameplayStatics::PlaySoundAtLocation(Pet, LaunchSound, Origin);
+		}
+		if (bSpawnGenericVfx)
+		{
+			if (UNiagaraSystem* Niagara = Effect->Niagara.Get())
+			{
+				UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, Niagara, Origin);
+			}
+			if (USoundBase* Sound = Effect->Sound.Get())
+			{
+				UGameplayStatics::PlaySoundAtLocation(Pet, Sound, Origin);
+			}
 		}
 	}
 

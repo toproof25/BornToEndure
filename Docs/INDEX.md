@@ -1,5 +1,7 @@
 # BornToEndure — Living System Documentation Index
 
+**Latest topic · 2026-12-21** — [Pet combat, content authoring and progression](./Plans/GameplayProgressionContext.md) · Planning context only.
+
 > **Provenance:** Source-verified against Unreal Engine **5.8** (`BornToEndure.uproject`) on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, including uncommitted Pet AI StateTree, `ReducePetCommand` (`PetCommandPolicy`), `PetStateTreeTasks`, P04 Return/Navigation, and `BornToEndurePetAITests` worktree changes).
 > **Authority Rule:** Source code and assets remain authoritative for implementation facts; observed runtime results are authoritative for execution claims. Blueprint graphs, `.uasset` row/property values and PIE behavior remain unverified wherever current inspection or execution evidence is unavailable. See [Development Environment](./Reference/DevelopmentEnvironment.md) for backend capabilities and limitations.
 
@@ -56,6 +58,7 @@ These documents retain historical design context and Editor authoring workflows.
 
 ## 5. Active Implementation Plans
 
+- [Gameplay Cycle Foundation](./Plans/GameplayCycleFoundation/INDEX.md) — Test-oriented DA/DT content-authoring foundation and one-cycle loop plan (C01–C05: auto-start/announcements, EXP CurveTable, mixed Stat/Weapon pool & store, optional DA FX hooks, unified `GameDebugActor`, and `UE DataTables` sheet sync).
 - [Enemy and Combat Rework](./Plans/EnemyCombatRework/INDEX.md) — Approved scope, phase records, combat contracts and validation schedule.
 - [Pet AI Rework](./Plans/PetAIRework/INDEX.md) — Active phased implementation plan, phase dependencies, output contracts and implementation progress. Read the active phase and relevant dependencies and output contracts.
 - [Native QA Migration](./Plans/QARework/INDEX.md) — Q00–Q05 cutover and Q06 integration evidence. Corrected Shipping package inclusion passed. Attended gameplay smoke passed. Packaged Pet_01 runtime validation and final R3/Release acceptance are deferred during development.

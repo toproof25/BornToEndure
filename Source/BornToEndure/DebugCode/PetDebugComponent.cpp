@@ -637,27 +637,223 @@ void UPetDebugComponent::DrawManagementTab()
 	const UWorld* World = GetWorld();
 	const ADefaultPlayerController* PC = World ? Cast<ADefaultPlayerController>(World->GetFirstPlayerController()) : nullptr;
 	const UPetManagerComponent* Manager = World ? GetLocalPetManager(World->GetFirstPlayerController()) : nullptr;
-	if (!IsValid(Manager) || PetDisplayOptions.IsEmpty())
+	if (!IsValid(Manager))
 	{
-		ImGui::TextDisabled("표시할 Pet 없음");
+		ImGui::TextDisabled("PetManager 대기 중");
 		return;
 	}
 
-	DrawCommandControlHeader(PC, *Manager);
-	DrawPetBulkControls(*Manager);
+	if (!PetDisplayOptions.IsEmpty())
+	{
+		DrawCommandControlHeader(PC, *Manager);
+		DrawPetBulkControls(*Manager);
+	}
+
 	if (ImGui::BeginTabBar("PetManagementTabs", ImGuiTabBarFlags_FittingPolicyScroll))
 	{
 		if (ImGui::BeginTabItem("Pet 목록"))
 		{
-			DrawPetList(*Manager);
+			if (PetDisplayOptions.IsEmpty())
+			{
+				ImGui::TextDisabled("보유 Pet 없음 · [소환·장비 지급] 탭에서 소환하세요.");
+			}
+			else
+			{
+				DrawPetList(*Manager);
+			}
 			ImGui::EndTabItem();
 		}
 		if (ImGui::BeginTabItem("Pet 액티브 스킬"))
 		{
-			DrawActiveSkillsTab(*Manager);
+			if (PetDisplayOptions.IsEmpty())
+			{
+				ImGui::TextDisabled("보유 Pet 없음");
+			}
+			else
+			{
+				DrawActiveSkillsTab(*Manager);
+			}
+			ImGui::EndTabItem();
+		}
+		if (ImGui::BeginTabItem("소환·장비 지급"))
+		{
+			DrawSpawnAndGrantTab(*Manager);
 			ImGui::EndTabItem();
 		}
 		ImGui::EndTabBar();
+	}
+}
+
+void UPetDebugComponent::DrawSpawnAndGrantTab(const UPetManagerComponent& Manager)
+{
+	const UWorld* World = GetWorld();
+	UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+	UItemPoolSubsystem* Pool = GI ? GI->GetSubsystem<UItemPoolSubsystem>() : nullptr;
+	if (!IsValid(Pool))
+	{
+		ImGui::TextDisabled("ItemPoolSubsystem 확인 불가");
+		return;
+	}
+
+	if (!LastPetActionMessage.IsEmpty())
+	{
+		ImGui::TextDisabled("최근 결과: %s", TCHAR_TO_UTF8(*LastPetActionMessage));
+	}
+
+	// 1. Pet 소환 / 제거 (접이식)
+	const ImGuiTreeNodeFlags SpawnFlags = PetDisplayOptions.IsEmpty() ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+	if (ImGui::CollapsingHeader("Pet 소환 / 제거 (DT_Pet)", SpawnFlags))
+	{
+		const TArray<FName> PetRows = Pool->GetPetRowNames();
+		ImGui::Text("보유 슬롯 %d / 4", Manager.GetPetList().Num());
+		if (PetRows.IsEmpty())
+		{
+			ImGui::TextDisabled("DT_Pet 행 없음");
+		}
+		else
+		{
+			for (int32 Index = 0; Index < PetRows.Num(); ++Index)
+			{
+				if (Index > 0 && (Index % 4) != 0)
+				{
+					ImGui::SameLine();
+				}
+				const FName RowName = PetRows[Index];
+				const FString ButtonLabel = FString::Printf(TEXT("+ %s"), *RowName.ToString());
+				if (ImGui::SmallButton(TCHAR_TO_UTF8(*ButtonLabel)))
+				{
+					PendingPetAction = {};
+					PendingPetAction.Action = FPendingPetAction::EAction::SpawnPet;
+					PendingPetAction.RowName = RowName;
+				}
+			}
+		}
+
+		// 현재 선택 Pet 제거 버튼
+		const APetCompanionCharacter* SelectedPet = nullptr;
+		for (const APetCompanionCharacter* Candidate : Manager.GetPetList())
+		{
+			if (IsManagedPetValid(Candidate) && Candidate->GetPetInstanceId() == SelectedPetId)
+			{
+				SelectedPet = Candidate;
+				break;
+			}
+		}
+		if (!SelectedPet && !Manager.GetPetList().IsEmpty())
+		{
+			SelectedPet = Manager.GetPetList()[0];
+		}
+		ImGui::BeginDisabled(!IsValid(SelectedPet));
+		if (ImGui::SmallButton("선택 Pet 제거"))
+		{
+			PendingPetAction = {};
+			PendingPetAction.Action = FPendingPetAction::EAction::RemovePet;
+			PendingPetAction.PetId = SelectedPet->GetPetInstanceId();
+		}
+		ImGui::EndDisabled();
+	}
+
+	// 2. 무기 / 스탯 아이템 즉시 지급 (접이식)
+	if (ImGui::CollapsingHeader("무기 / 스탯 아이템 지급", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		// 지급 대상 Pet 표시 (SelectedPetId 우선, 없으면 첫 보유 Pet)
+		const APetCompanionCharacter* TargetPet = nullptr;
+		for (const APetCompanionCharacter* Candidate : Manager.GetPetList())
+		{
+			if (IsManagedPetValid(Candidate) && Candidate->GetPetInstanceId() == SelectedPetId)
+			{
+				TargetPet = Candidate;
+				break;
+			}
+		}
+		if (!TargetPet && !Manager.GetPetList().IsEmpty())
+		{
+			TargetPet = Manager.GetPetList()[0];
+		}
+
+		if (!IsValid(TargetPet))
+		{
+			ImGui::TextDisabled("지급 대상 Pet 없음");
+			return;
+		}
+		ImGui::Text("대상 Pet: %s", TCHAR_TO_UTF8(*TargetPet->GetPetRowName().ToString()));
+
+		ImGui::SetNextItemWidth(200.f);
+		ImGui::InputTextWithHint("##ItemSearch", "행 ID 검색...", ItemSearchText, UE_ARRAY_COUNT(ItemSearchText));
+		ImGui::SameLine();
+		ImGui::RadioButton("전체", &ItemFilterType, 0);
+		ImGui::SameLine();
+		ImGui::RadioButton("무기", &ItemFilterType, 1);
+		ImGui::SameLine();
+		ImGui::RadioButton("스탯", &ItemFilterType, 2);
+
+		const FString FilterText = FString(UTF8_TO_TCHAR(ItemSearchText)).TrimStartAndEnd();
+		if (ImGui::BeginChild("DebugItemGrantList", ImVec2(0.f, 210.f), true))
+		{
+			if (ImGui::BeginTable("DebugItemGrantTable", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp))
+			{
+				ImGui::TableSetupColumn("구분", ImGuiTableColumnFlags_WidthFixed, 46.f);
+				ImGui::TableSetupColumn("행 ID");
+				ImGui::TableSetupColumn("가격", ImGuiTableColumnFlags_WidthFixed, 44.f);
+				ImGui::TableSetupColumn("동작", ImGuiTableColumnFlags_WidthFixed, 52.f);
+				ImGui::TableHeadersRow();
+
+				const auto DrawRow = [&](EItemType Type, FName RowName, int32 Cost, bool bDebugOnly)
+				{
+					const FString RowStr = RowName.ToString();
+					if (!FilterText.IsEmpty() && !RowStr.Contains(FilterText, ESearchCase::IgnoreCase))
+					{
+						return;
+					}
+					ImGui::TableNextRow();
+					ImGui::PushID(TCHAR_TO_UTF8(*FString::Printf(TEXT("%d_%s"), static_cast<int32>(Type), *RowStr)));
+					ImGui::TableSetColumnIndex(0);
+					ImGui::TextUnformatted(Type == EItemType::Weapon ? "무기" : "스탯");
+					ImGui::TableSetColumnIndex(1);
+					ImGui::Text("%s%s", TCHAR_TO_UTF8(*RowStr), bDebugOnly ? " [Dbg]" : "");
+					ImGui::TableSetColumnIndex(2);
+					ImGui::Text("%d", Cost);
+					ImGui::TableSetColumnIndex(3);
+					if (ImGui::SmallButton("지급"))
+					{
+						PendingPetAction = {};
+						PendingPetAction.Action = Type == EItemType::Weapon
+							? FPendingPetAction::EAction::GiveWeaponItem : FPendingPetAction::EAction::GiveStatItem;
+						PendingPetAction.PetId = TargetPet->GetPetInstanceId();
+						PendingPetAction.RowName = RowName;
+					}
+					ImGui::PopID();
+				};
+
+				if ((ItemFilterType == 0 || ItemFilterType == 1) && IsValid(Pool->WeaponDataTable))
+				{
+					TArray<FName> WeaponNames = Pool->WeaponDataTable->GetRowNames();
+					WeaponNames.Sort(FNameLexicalLess());
+					for (const FName RowName : WeaponNames)
+					{
+						if (const FWeaponItemDataRow* Row = Pool->GetWeaponItemDataRowByID(RowName))
+						{
+							DrawRow(EItemType::Weapon, RowName, Row->ItemCost, Row->bDebugOnly);
+						}
+					}
+				}
+				if ((ItemFilterType == 0 || ItemFilterType == 2) && IsValid(Pool->StatDataTable))
+				{
+					TArray<FName> StatNames = Pool->StatDataTable->GetRowNames();
+					StatNames.Sort(FNameLexicalLess());
+					for (const FName RowName : StatNames)
+					{
+						if (const FStatItemDataRow* Row = Pool->GetStatItemDataRowByID(RowName))
+						{
+							DrawRow(EItemType::Stat, RowName, Row->ItemCost, Row->bDebugOnly);
+						}
+					}
+				}
+
+				ImGui::EndTable();
+			}
+		}
+		ImGui::EndChild();
 	}
 }
 
@@ -1537,6 +1733,85 @@ void UPetDebugComponent::ApplyPendingAction()
 		InitialManager->SelectAllPetSlots();
 		LastPetActionMessage = InitialManager->IsAllSlotsSelected()
 			? TEXT("전체 슬롯 선택") : TEXT("전체 슬롯 선택 불가(보유 Pet 없음)");
+		return;
+	}
+	if (Request.Action == EAction::SpawnPet)
+	{
+		UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+		UItemPoolSubsystem* Pool = GI ? GI->GetSubsystem<UItemPoolSubsystem>() : nullptr;
+		const FPetDataRow* Row = Pool ? Pool->GetPetDataRowByID(Request.RowName) : nullptr;
+		if (!Row || Row->PetBaseDataAsset.IsNull())
+		{
+			LastPetActionMessage = FString::Printf(TEXT("Pet 소환 실패 · 행 무효 (%s)"), *Request.RowName.ToString());
+			return;
+		}
+		const TWeakObjectPtr<UPetDebugComponent> WeakThis(this);
+		const FName SpawnRowName = Request.RowName;
+		const FGuid ReqId = InitialManager->RequestSpawnAndAddPet(SpawnRowName, Row->PetBaseDataAsset,
+			[WeakThis, SpawnRowName](FGuid, APetCompanionCharacter* Spawned)
+			{
+				if (UPetDebugComponent* Comp = WeakThis.Get())
+				{
+					Comp->LastPetActionMessage = IsValid(Spawned)
+						? FString::Printf(TEXT("Pet 소환 완료 (%s)"), *SpawnRowName.ToString())
+						: FString::Printf(TEXT("Pet 소환 실패 (%s)"), *SpawnRowName.ToString());
+				}
+			});
+		LastPetActionMessage = ReqId.IsValid()
+			? FString::Printf(TEXT("Pet 소환 요청 중 (%s)"), *SpawnRowName.ToString())
+			: FString::Printf(TEXT("Pet 소환 거부 · 슬롯 가득 참 (%s)"), *SpawnRowName.ToString());
+		return;
+	}
+	if (Request.Action == EAction::RemovePet || Request.Action == EAction::GiveStatItem || Request.Action == EAction::GiveWeaponItem)
+	{
+		const auto* Entry = InitialManager->GetPetList().FindByPredicate([&Request](const APetCompanionCharacter* Pet)
+		{
+			return IsManagedPetValid(Pet) && Pet->GetPetInstanceId() == Request.PetId;
+		});
+		APetCompanionCharacter* TargetPet = Entry ? Entry->Get() : nullptr;
+		if (!IsValid(TargetPet))
+		{
+			LastPetActionMessage = TEXT("대상 Pet을 찾을 수 없음");
+			return;
+		}
+
+		if (Request.Action == EAction::RemovePet)
+		{
+			const FString Name = TargetPet->GetPetRowName().ToString();
+			InitialManager->RemovePet(TargetPet);
+			LastPetActionMessage = FString::Printf(TEXT("Pet 제거 요청 (%s)"), *Name);
+			return;
+		}
+		if (Request.Action == EAction::GiveStatItem)
+		{
+			const bool bOk = InitialManager->TryGiveItemToPet(TargetPet, {EItemType::Stat, Request.RowName});
+			LastPetActionMessage = FString::Printf(TEXT("스탯 지급 %s (%s)"),
+				bOk ? TEXT("완료") : TEXT("실패"), *Request.RowName.ToString());
+			return;
+		}
+		if (UPetItemComponent* ItemComp = TargetPet->GetItemComponent(); IsValid(ItemComp))
+		{
+			const TWeakObjectPtr<UPetDebugComponent> WeakThis(this);
+			const TWeakObjectPtr<UPetManagerComponent> WeakManager(InitialManager);
+			const TWeakObjectPtr<APetCompanionCharacter> WeakPet(TargetPet);
+			const FName WeaponRow = Request.RowName;
+			const FGuid ReqId = ItemComp->RequestWeaponPreparation(WeaponRow,
+				[WeakThis, WeakManager, WeakPet, WeaponRow](FGuid Id, bool bPrepared)
+				{
+					UPetManagerComponent* Mgr = WeakManager.Get();
+					APetCompanionCharacter* Pet = WeakPet.Get();
+					const bool bGranted = bPrepared && IsValid(Mgr) && IsValid(Pet)
+						&& Mgr->TryGivePreparedWeaponToPet(Pet, WeaponRow, Id);
+					if (UPetDebugComponent* Comp = WeakThis.Get())
+					{
+						Comp->LastPetActionMessage = FString::Printf(TEXT("무기 지급 %s (%s)"),
+							bGranted ? TEXT("완료") : TEXT("실패"), *WeaponRow.ToString());
+					}
+				});
+			LastPetActionMessage = ReqId.IsValid()
+				? FString::Printf(TEXT("무기 준비 중 (%s)"), *WeaponRow.ToString())
+				: FString::Printf(TEXT("무기 준비 요청 거부 (%s)"), *WeaponRow.ToString());
+		}
 		return;
 	}
 	if (Request.Action >= EAction::CommandFollow && Request.Action <= EAction::CommandUseSkill)

@@ -17,6 +17,9 @@
 struct FRootAttackRuntimeState;
 class FWeaponEffectAssetLease;
 class FPetActiveSkillAssetLease;
+class UStaticMesh;
+class UNiagaraSystem;
+class USoundBase;
 
 /** 발사 시점의 피해 문맥과 공격 계보를 보존합니다. 대상별 AttackId는 피격 요청에서 발급합니다. */
 struct BORNTOENDURE_API FCombatAttackSpec
@@ -82,5 +85,27 @@ struct BORNTOENDURE_API FProjectileData
 	float ProjectileSpeed = 1200.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile", meta = (ClampMin = "0.01"))
 	float ProjectileSize = 1.f;
+};
+
+/** 무기 DA 단위로 발사체 메시·비행·적중 연출을 선택적으로 덮어쓰기 위한 설정입니다. */
+USTRUCT(BlueprintType)
+struct BORNTOENDURE_API FProjectilePresentationOverrides
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile|Presentation")
+	TSoftObjectPtr<UStaticMesh> MeshOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile|Presentation")
+	TSoftObjectPtr<UNiagaraSystem> TravelNiagaraOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile|Presentation")
+	TSoftObjectPtr<USoundBase> TravelSoundOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile|Presentation")
+	TSoftObjectPtr<UNiagaraSystem> HitNiagaraOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile|Presentation")
+	TSoftObjectPtr<USoundBase> HitSoundOverride;
 };
 

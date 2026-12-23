@@ -885,7 +885,7 @@ void ADefaultPlayerController::RerollStoreItems()
 	}
 
 	UItemPoolSubsystem* Pool = GetGameInstance() ? GetGameInstance()->GetSubsystem<UItemPoolSubsystem>() : nullptr;
-	if (!Pool || !Pool->WeaponDataTable)
+	if (!Pool || (!Pool->WeaponDataTable && !Pool->StatDataTable))
 	{
 		CloseItemStore();
 		return;
@@ -894,27 +894,27 @@ void ADefaultPlayerController::RerollStoreItems()
 	CancelPendingStorePurchase();
 	TArray<FItemDataHandle> Offers;
 	TArray<int32> Prices;
-	StoreItemIDs.Empty();
+	StoreOffers.Empty();
 	StoreSold.Empty();
 
-	// 추첨한 무기 중 유효한 상품만 이번 상점 목록에 등록합니다.
-	for (const FItemDataHandle& Handle : Pool->GetRandomWeaponItemData(StoreOfferCount))
+	// 추첨한 무기·스탯 아이템 중 유효한 상품만 이번 상점 목록에 등록합니다.
+	for (const FItemDataHandle& Handle : Pool->GetRandomStoreItemData(StoreOfferCount))
 	{
-		const FWeaponItemDataRow* Row = Pool->GetWeaponItemDataRowByID(Handle.ItemRowName);
-		if (!Row || Handle.ItemType != EItemType::Weapon || Row->ItemCost < 0)
+		const FItemDataRow* Row = Pool->GetItemDataRowByID(Handle.ItemType, Handle.ItemRowName);
+		if (!Row || Row->ItemCost < 0)
 		{
 			continue;
 		}
 
 		Offers.Add(Handle);
 		Prices.Add(Row->ItemCost);
-		StoreItemIDs.Add(Handle.ItemRowName);
+		StoreOffers.Add(Handle);
 		StoreSold.Add(false);
 	}
 
 	if (Offers.IsEmpty())
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] 상점 상품 표시 실패: 무기 데이터가 없습니다."));
+		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] 상점 상품 표시 실패: 유효한 상품 데이터가 없습니다."));
 		CloseItemStore();
 		return;
 	}
@@ -922,17 +922,15 @@ void ADefaultPlayerController::RerollStoreItems()
 	// 구성한 상품 목록을 위젯에 전달합니다.
 	if (!ItemStoreWidgetInstance->DisplayOffers(Offers, Prices))
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] 상점 상품 표시 실패: !ItemStoreWidgetInstance->DisplayOffers(Offers, Prices) 무기 데이터와 위젯 클래스 설정을 확인하세요."));
+		UE_LOG(LogTemp, Warning, TEXT("[ADefaultPlayerController] 상점 상품 표시 실패: DisplayOffers 호출 실패"));
 		CloseItemStore();
 	}
-
-
 }
 
 void ADefaultPlayerController::PurchaseStoreItem(int32 Index)
 {
 	if (!bStoreOpen || bStorePurchaseInProgress || !PlayerExpComp ||
-		!StoreItemIDs.IsValidIndex(Index) || !StoreSold.IsValidIndex(Index) || StoreSold[Index])
+		!StoreOffers.IsValidIndex(Index) || !StoreSold.IsValidIndex(Index) || StoreSold[Index])
 	{
 		return;
 	}
@@ -945,14 +943,54 @@ void ADefaultPlayerController::PurchaseStoreItem(int32 Index)
 	}
 
 	UItemPoolSubsystem* Pool = GetGameInstance() ? GetGameInstance()->GetSubsystem<UItemPoolSubsystem>() : nullptr;
-	const FWeaponItemDataRow* Row = Pool ? Pool->GetWeaponItemDataRowByID(StoreItemIDs[Index]) : nullptr;
+	const FItemDataHandle Offer = StoreOffers[Index];
+
+	// 스탯 아이템은 대기 중인 무기 준비를 취소하고 동기 거래로 즉시 지급
+	if (Offer.ItemType == EItemType::Stat)
+	{
+		const FStatItemDataRow* StatRow = Pool ? Pool->GetStatItemDataRowByID(Offer.ItemRowName) : nullptr;
+		if (!StatRow || StatRow->ItemCost < 0 || PlayerExpComp->GetCurrentGold() < StatRow->ItemCost)
+		{
+			return;
+		}
+
+		CancelPendingStorePurchase();
+		UItemStoreWidget* ActiveStoreWidget = ItemStoreWidgetInstance.Get();
+		TGuardValue<bool> PurchaseGuard(bStorePurchaseInProgress, true);
+		const bool bPurchased = PlayerExpComp->TrySpendGoldForPurchase(StatRow->ItemCost, [&]()
+		{
+			StoreSold[Index] = true;
+			const bool bGranted = PetManager->TryGiveItemToPet(Pet, Offer);
+			if (!bGranted && bStoreOpen && ItemStoreWidgetInstance.Get() == ActiveStoreWidget && StoreSold.IsValidIndex(Index))
+			{
+				StoreSold[Index] = false;
+			}
+			return bGranted;
+		});
+		if (bPurchased && bStoreOpen && ItemStoreWidgetInstance.Get() == ActiveStoreWidget
+			&& StoreSold.IsValidIndex(Index) && StoreOffers.IsValidIndex(Index)
+			&& StoreOffers[Index].ItemType == EItemType::Stat && StoreOffers[Index].ItemRowName == Offer.ItemRowName)
+		{
+			ItemStoreWidgetInstance->MarkSold(Index);
+		}
+		UE_LOG(LogTemp, Display, TEXT("[ADefaultPlayerController] 상점 스탯 구매 행=%s 비용=%d 성공=%d"),
+			*Offer.ItemRowName.ToString(), StatRow->ItemCost, bPurchased);
+		return;
+	}
+
+	if (Offer.ItemType != EItemType::Weapon)
+	{
+		return;
+	}
+
+	const FWeaponItemDataRow* Row = Pool ? Pool->GetWeaponItemDataRowByID(Offer.ItemRowName) : nullptr;
 	if (!Row || Row->ItemCost < 0)
 	{
 		return;
 	}
 
 	// 준비 중 재클릭은 한 번만 처리하고 새 상품은 이전 요청을 대체
-	const FName RowName = StoreItemIDs[Index];
+	const FName RowName = Offer.ItemRowName;
 	UPetItemComponent* Item = Pet->GetItemComponent();
 	if (!IsValid(Item) || PlayerExpComp->GetCurrentGold() < Row->ItemCost)
 	{
@@ -1004,7 +1042,8 @@ void ADefaultPlayerController::CompleteStorePurchase(FGuid RequestId, bool bPrep
 	const FWeaponItemDataRow* Row = Pool ? Pool->GetWeaponItemDataRowByID(Pending.RowName) : nullptr;
 	const int32 Index = Pending.Index;
 	const bool bCurrentOffer = bStoreOpen && Pending.StoreWidget.IsValid() && Pending.StoreWidget.Get() == ItemStoreWidgetInstance.Get()
-		&& StoreItemIDs.IsValidIndex(Index) && StoreSold.IsValidIndex(Index) && StoreItemIDs[Index] == Pending.RowName;
+		&& StoreOffers.IsValidIndex(Index) && StoreSold.IsValidIndex(Index)
+		&& StoreOffers[Index].ItemType == EItemType::Weapon && StoreOffers[Index].ItemRowName == Pending.RowName;
 	if (!bPrepared || bStorePurchaseInProgress || !bCurrentOffer || StoreSold[Index] || !Manager
 		|| !GetPawn() || GetPawn()->FindComponentByClass<UPetManagerComponent>() != Manager
 		|| !Pet || SelectedStorePet.Get() != Pet || !Manager->GetPetList().Contains(Pet)
@@ -1033,7 +1072,8 @@ void ADefaultPlayerController::CompleteStorePurchase(FGuid RequestId, bool bPrep
 		return bGranted;
 	});
 	if (bPurchased && bStoreOpen && Pending.StoreWidget.IsValid() && Pending.StoreWidget.Get() == ItemStoreWidgetInstance.Get()
-		&& StoreSold.IsValidIndex(Index) && StoreItemIDs.IsValidIndex(Index) && StoreItemIDs[Index] == Pending.RowName)
+		&& StoreSold.IsValidIndex(Index) && StoreOffers.IsValidIndex(Index)
+		&& StoreOffers[Index].ItemType == EItemType::Weapon && StoreOffers[Index].ItemRowName == Pending.RowName)
 	{
 		ItemStoreWidgetInstance->MarkSold(Index);
 	}
@@ -1071,7 +1111,7 @@ void ADefaultPlayerController::CloseItemStore(bool bRestoreInput)
 		ItemStoreWidgetInstance = nullptr;
 	}
 
-	StoreItemIDs.Empty();
+	StoreOffers.Empty();
 	StoreSold.Empty();
 	if (bWasOpen && bRestoreInput)
 	{

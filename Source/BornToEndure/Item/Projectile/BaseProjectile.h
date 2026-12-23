@@ -78,6 +78,10 @@ public:
 	);
 
 	void SetHomingTarget(AActor* NewTarget);
+	/** DA에 지정된 비어 있지 않은 발사체 연출만 일시적으로 덮어씁니다. 풀 반환 시 원복됩니다. */
+	void ApplyPresentationOverrides(const FProjectilePresentationOverrides& Overrides);
+	/** 적중 시 재생할 선택적 Niagara·Sound 오버라이드를 지정합니다. */
+	void ApplyHitPresentationOverrides(UNiagaraSystem* HitNiagara, USoundBase* HitSound);
 	void FireProjectile(const FProjectileData& ProjectileData, const FPetAttackInfo& AtkInfo, const FVector& Direction);
 	/** @return 유한한 발사 입력과 현재 대상이 유효하여 발사를 완료한 경우 true입니다. 실패 후보는 호출자가 반환합니다. */
 	bool TryFireProjectile(const FProjectileData& ProjectileData, const FPetAttackInfo& AttackInfo, const FVector& Direction);
@@ -121,6 +125,23 @@ private:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Projectile | Effects | Niagara", meta = (AllowedTypes = "NiagaraDataAsset"))
 	FPrimaryAssetId HitNiagaraId;
+
+	// 풀 반환 시 BP 기본값을 복구하기 위한 초기 스냅샷과 1회 발사 오버라이드
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> DefaultStaticMesh = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> DefaultTravelNiagara = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USoundBase> DefaultTravelSound = nullptr;
+
+	bool bDefaultPresentationCaptured = false;
+	TWeakObjectPtr<UNiagaraSystem> ActiveHitNiagaraOverride;
+	TWeakObjectPtr<USoundBase> ActiveHitSoundOverride;
+
+	void CaptureDefaultPresentation();
+	void RestoreDefaultPresentation();
 
 
 public:

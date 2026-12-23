@@ -39,9 +39,11 @@ private:
 		StartGame,
 		EndGame,
 		SkipToNextWave,
+		BroadcastTestAnnouncement,
 		EnableInvincibility,
 		DisableInvincibility,
 		LevelUp,
+		AddExperienceSmall,
 		AddExperience,
 		AddGold,
 #if WITH_EDITOR
@@ -54,6 +56,8 @@ private:
 	void DrawEnemyStatusOverlays(APlayerController* PlayerController) const;
 	EGameDebugAction DrawGameFlowTab(ABornToEndureGameModeBase* GameMode);
 	EGameDebugAction DrawPlayerTab();
+	void DrawStoreStatus() const;
+	void DrawActiveWorldEnemies() const;
 	void DrawNearbyEnemies(const APlayerCharacter& Player) const;
 	void DrawOwnedPets(const APlayerCharacter& Player) const;
 	void DrawGameStatus(ABornToEndureGameModeBase* GameMode);

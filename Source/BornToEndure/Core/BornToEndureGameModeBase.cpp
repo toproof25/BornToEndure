@@ -14,16 +14,60 @@
 
 void ABornToEndureGameModeBase::StartGame()
 {
-	if (GameState == EGameState::Playing)
+	if (bEndingPlay || GameState == EGameState::Playing)
 	{
 		return;
 	}
+
+	// 자동 시작 카운트다운 정리 후 첫 웨이브 준비
+	GetWorldTimerManager().ClearTimer(PreStartTimerHandle);
 	CurrentWave = 1;
 	EnemyRewardRunId = FGuid::NewGuid();
 	EnemyRewardRecipient.Reset();
 	GameState = EGameState::Playing;
 	StartPlayTime = GetWorld()->GetTimeSeconds();
+
+	FGameAnnouncementData StartNotice;
+	StartNotice.Title = FText::FromString(TEXT("게임 시작"));
+	StartNotice.Subtitle = FText::FromString(TEXT("적 웨이브가 곧 시작됩니다."));
+	StartNotice.DurationSeconds = 2.5f;
+	StartNotice.Kind = EGameAnnouncementKind::GameStart;
+	BroadcastAnnouncement(StartNotice);
+
 	PrepareWave(false);
+}
+
+void ABornToEndureGameModeBase::BroadcastAnnouncement(const FGameAnnouncementData& Data)
+{
+	const UWorld* World = GetWorld();
+	if (bEndingPlay || !World || World->bIsTearingDown || Data.Title.IsEmpty())
+	{
+		return;
+	}
+
+	OnGameAnnouncement.Broadcast(Data);
+}
+
+void ABornToEndureGameModeBase::HandlePreStartCountdownComplete()
+{
+	if (!bEndingPlay && GameState == EGameState::WatingToStart)
+	{
+		StartGame();
+	}
+}
+
+bool ABornToEndureGameModeBase::IsPreStartCountdownActive() const
+{
+	const UWorld* World = GetWorld();
+	return World && World->GetTimerManager().IsTimerActive(PreStartTimerHandle);
+}
+
+float ABornToEndureGameModeBase::GetPreStartCountdownRemaining() const
+{
+	const UWorld* World = GetWorld();
+	return World && World->GetTimerManager().IsTimerActive(PreStartTimerHandle)
+		? FMath::Max(0.f, World->GetTimerManager().GetTimerRemaining(PreStartTimerHandle))
+		: 0.f;
 }
 
 bool ABornToEndureGameModeBase::RegisterEnemyRewardRecipient(UPlayerExperienceComponent& Experience)
@@ -46,6 +90,7 @@ void ABornToEndureGameModeBase::EndGame()
 	{
 		Experience->EndEnemyRewardRun(EnemyRewardRunId);
 	}
+	GetWorldTimerManager().ClearTimer(PreStartTimerHandle);
 	GetWorldTimerManager().ClearTimer(WaveTimerHandle);
 	if (IsValid(EnemySpawnDirector))
 	{
@@ -58,11 +103,12 @@ void ABornToEndureGameModeBase::PrepareWave(bool bSkipWarmup)
 {
 	GetWorldTimerManager().ClearTimer(WaveTimerHandle);
 	bWaveActive = false;
-	bWarmupComplete = bSkipWarmup;
+	const float EffectiveWarmup = FMath::IsFinite(WaveWarmupSeconds) ? FMath::Max(0.f, WaveWarmupSeconds) : 10.f;
+	bWarmupComplete = bSkipWarmup || EffectiveWarmup <= 0.f;
 	SetSpawnEnemies();
 	if (!bWarmupComplete)
 	{
-		GetWorldTimerManager().SetTimer(WaveTimerHandle, this, &ABornToEndureGameModeBase::StartWave, 10.f, false);
+		GetWorldTimerManager().SetTimer(WaveTimerHandle, this, &ABornToEndureGameModeBase::StartWave, EffectiveWarmup, false);
 	}
 	TryStartPreparedWave();
 }
@@ -101,6 +147,12 @@ void ABornToEndureGameModeBase::TryStartPreparedWave()
 	bWaveActive = true;
 	GetWorldTimerManager().SetTimer(WaveTimerHandle, this, &ABornToEndureGameModeBase::EndWave, Duration, false);
 	EnemySpawnDirector->StartWeaveSpawning();
+
+	FGameAnnouncementData WaveNotice;
+	WaveNotice.Title = FText::FromString(FString::Printf(TEXT("WAVE %d 시작"), CurrentWave));
+	WaveNotice.DurationSeconds = 2.0f;
+	WaveNotice.Kind = EGameAnnouncementKind::WaveStart;
+	BroadcastAnnouncement(WaveNotice);
 }
 
 void ABornToEndureGameModeBase::EndWave()
@@ -167,6 +219,7 @@ void ABornToEndureGameModeBase::SetSpawnEnemies()
 void ABornToEndureGameModeBase::BeginPlay()
 {
 	Super::BeginPlay();
+	bEndingPlay = false;
 	CurrentWave = 1;
 	StartPlayTime = 0.0;
 	GameState = EGameState::WatingToStart;
@@ -179,10 +232,27 @@ void ABornToEndureGameModeBase::BeginPlay()
 			Health->OnPlayerDeath.AddUObject(this, &ABornToEndureGameModeBase::EndGame);
 		}
 	}
+
+	// 설정된 경우 맵 진입 후 카운트다운으로 자동 시작
+	if (bAutoStartGameOnBeginPlay)
+	{
+		const float Delay = FMath::IsFinite(PreStartDelaySeconds) ? FMath::Max(0.f, PreStartDelaySeconds) : 0.f;
+		if (Delay <= 0.f)
+		{
+			StartGame();
+		}
+		else
+		{
+			GetWorldTimerManager().SetTimer(PreStartTimerHandle, this,
+				&ABornToEndureGameModeBase::HandlePreStartCountdownComplete, Delay, false);
+		}
+	}
 }
 
 void ABornToEndureGameModeBase::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	bEndingPlay = true;
+	OnGameAnnouncement.Clear();
 	if (UPlayerHealthComponent* Health = BoundPlayerHealth.Get())
 	{
 		Health->OnPlayerDeath.RemoveAll(this);

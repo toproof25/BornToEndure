@@ -48,12 +48,44 @@ struct FWaveDifficultyValues
 	float SpeedMultiplier = 1.0f;
 };
 
+UENUM(BlueprintType)
+enum class EGameAnnouncementKind : uint8
+{
+	GameStart UMETA(DisplayName = "GameStart"),
+	WaveStart UMETA(DisplayName = "WaveStart"),
+	MerchantEvent UMETA(DisplayName = "MerchantEvent"),
+	BossWarning UMETA(DisplayName = "BossWarning"),
+	Generic UMETA(DisplayName = "Generic")
+};
+
+USTRUCT(BlueprintType)
+struct BORNTOENDURE_API FGameAnnouncementData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Announcement")
+	FText Title;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Announcement")
+	FText Subtitle;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Announcement", meta = (ClampMin = "0.25"))
+	float DurationSeconds = 2.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Announcement")
+	EGameAnnouncementKind Kind = EGameAnnouncementKind::Generic;
+};
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnGameAnnouncement, const FGameAnnouncementData&);
+
 UCLASS()
 class BORNTOENDURE_API ABornToEndureGameModeBase : public AGameModeBase
 {
 	GENERATED_BODY()
 	
 public:
+
+	FOnGameAnnouncement OnGameAnnouncement;
 
 	void StartGame();
 	void EndGame();
@@ -65,6 +97,9 @@ public:
 	const FGuid& GetEnemyRewardRunId() const { return EnemyRewardRunId; }
 	bool RegisterEnemyRewardRecipient(class UPlayerExperienceComponent& Experience);
 
+	/** 게임 시작·웨이브·상점·보스 등 공용 안내 배너 이벤트를 전파합니다. */
+	void BroadcastAnnouncement(const FGameAnnouncementData& Data);
+
 	/** 현재 요청의 준비가 끝났을 때 웨이브 시작 조건을 다시 확인합니다. */
 	void OnEnemyWavePrepared(const AEnemySpawnDirector& Director);
 
@@ -73,6 +108,18 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+	/** true이면 전투 맵 진입 후 PreStartDelaySeconds 경과 시 자동으로 게임을 시작합니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GameFlow")
+	bool bAutoStartGameOnBeginPlay = false;
+
+	/** 맵 진입 후 자동 시작까지의 대기 시간(초)입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GameFlow", meta = (ClampMin = "0.0"))
+	float PreStartDelaySeconds = 3.0f;
+
+	/** 각 웨이브 시작 전 준비 대기 시간(초)입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GameFlow", meta = (ClampMin = "0.0"))
+	float WaveWarmupSeconds = 10.0f;
 
 private:
 
@@ -109,11 +156,14 @@ private:
 	TWeakObjectPtr<class UPlayerExperienceComponent> EnemyRewardRecipient;
 	bool bWarmupComplete = false;
 	bool bWaveActive = false;
+	bool bEndingPlay = false;
 
+	void HandlePreStartCountdownComplete();
 	void PrepareWave(bool bSkipWarmup);
 	void AdvanceWave(bool bSkipWarmup);
 	void TryStartPreparedWave();
 
+	FTimerHandle PreStartTimerHandle;
 	FTimerHandle WaveTimerHandle;
 
 	bool UpdateWaveDifficulty(bool bRequireAllCurves);
@@ -125,5 +175,13 @@ public:
 	double GetStartPlayTime() const { return StartPlayTime; }
 	const FTimerHandle& GetWaveTimerHandle() const { return WaveTimerHandle; }
 	const FWaveDifficultyValues& GetCurrentWaveDifficulty() const { return CurrentDifficulty; }
+	bool IsWaveActive() const { return bWaveActive; }
+	bool IsPreStartCountdownActive() const;
+	float GetPreStartCountdownRemaining() const;
+	void ConfigureAutoStartForTest(bool bAutoStart, float DelaySeconds)
+	{
+		bAutoStartGameOnBeginPlay = bAutoStart;
+		PreStartDelaySeconds = FMath::Max(0.f, DelaySeconds);
+	}
 
 };
