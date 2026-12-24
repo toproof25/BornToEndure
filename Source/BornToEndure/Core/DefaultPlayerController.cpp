@@ -30,6 +30,8 @@
 #include "Character/Pet/PetCompanionCharacter.h"
 #include "Combat/CombatReceiver.h"
 #include "Character/Player/PlayerCharacter.h"
+#include "Actors/Merchant.h"
+#include "Component/InteractionComponent.h"
 
 #if !UE_BUILD_SHIPPING
 #include "imgui.h"
@@ -700,6 +702,17 @@ TArray<FPetCommandDispatchResult> ADefaultPlayerController::HandlePetResetInput(
 
 void ADefaultPlayerController::HandleMerchantInteraction()
 {
+	HandleMerchantInteractionFromActor(nullptr);
+}
+
+void ADefaultPlayerController::HandleMerchantInteractionFromActor(AMerchant* MerchantActor)
+{
+	if (MerchantActor != nullptr && (!IsValid(MerchantActor) || !MerchantActor->CanInteract()))
+	{
+		UE_LOG(LogTemp, Display, TEXT("[ADefaultPlayerController] 비활성 또는 퇴장 중인 상인 상호작용 거부"));
+		return;
+	}
+
 	if (IsPaused() || bStoreOpen || !IsLocalController() || !ItemStoreWidgetClass)
 	{
 		return;
@@ -720,8 +733,10 @@ void ADefaultPlayerController::HandleMerchantInteraction()
 		return;
 	}
 
-	// 상점을 열림 상태로 전환하고 위젯을 골드 변경 알림에 연결합니다.
+	// 상점을 열림 상태로 전환하고 상인 액터 및 골드 변경 알림에 연결합니다.
 	bStoreOpen = true;
+	ActiveStoreMerchant = MerchantActor;
+	bStoreBoundToMerchantActor = (MerchantActor != nullptr);
 	SelectedStorePet.Reset();
 	ItemStoreWidgetInstance->BindCurrency(PlayerExpComp);
 
@@ -742,6 +757,31 @@ void ADefaultPlayerController::HandleMerchantInteraction()
 
 	ItemStoreWidgetInstance->AddToViewport(50);
 	SetGameAndUIInputMode(ItemStoreWidgetInstance, true, true, false);
+}
+
+void ADefaultPlayerController::HandleMerchantDespawned(AMerchant* MerchantActor, bool bRestoreInput)
+{
+	// 퇴장 상인을 가리키던 Pet 명령 Focus 해제
+	if (MerchantActor && PetCommandFocus.IsSet() && PetCommandFocus->Actor.Get() == MerchantActor)
+	{
+		ClearFocusTarget();
+	}
+
+	// 플레이어 상호작용 포커스 정리
+	if (APawn* ControlledPawn = GetPawn())
+	{
+		if (UInteractionComponent* InteractionComp = ControlledPawn->FindComponentByClass<UInteractionComponent>())
+		{
+			InteractionComp->ClearFocusedInteractable(MerchantActor);
+		}
+	}
+
+	// 해당 상인에 연결된 열린 상점만 안전 종료
+	if (bStoreOpen && (MerchantActor == nullptr || (bStoreBoundToMerchantActor && ActiveStoreMerchant.Get() == MerchantActor)))
+	{
+		UE_LOG(LogTemp, Display, TEXT("[ADefaultPlayerController] 상인 퇴장으로 열린 상점 자동 종료"));
+		CloseItemStore(bRestoreInput);
+	}
 }
 
 void ADefaultPlayerController::BeginPlay()
@@ -929,6 +969,16 @@ void ADefaultPlayerController::RerollStoreItems()
 
 void ADefaultPlayerController::PurchaseStoreItem(int32 Index)
 {
+	if (bStoreOpen && bStoreBoundToMerchantActor)
+	{
+		const AMerchant* StoreMerchant = ActiveStoreMerchant.Get();
+		if (!IsValid(StoreMerchant) || !StoreMerchant->CanInteract())
+		{
+			CloseItemStore(true);
+			return;
+		}
+	}
+
 	if (!bStoreOpen || bStorePurchaseInProgress || !PlayerExpComp ||
 		!StoreOffers.IsValidIndex(Index) || !StoreSold.IsValidIndex(Index) || StoreSold[Index])
 	{
@@ -1041,7 +1091,9 @@ void ADefaultPlayerController::CompleteStorePurchase(FGuid RequestId, bool bPrep
 	UItemPoolSubsystem* Pool = GetGameInstance() ? GetGameInstance()->GetSubsystem<UItemPoolSubsystem>() : nullptr;
 	const FWeaponItemDataRow* Row = Pool ? Pool->GetWeaponItemDataRowByID(Pending.RowName) : nullptr;
 	const int32 Index = Pending.Index;
-	const bool bCurrentOffer = bStoreOpen && Pending.StoreWidget.IsValid() && Pending.StoreWidget.Get() == ItemStoreWidgetInstance.Get()
+	const bool bMerchantAvailable = !bStoreBoundToMerchantActor
+		|| (IsValid(ActiveStoreMerchant.Get()) && ActiveStoreMerchant->CanInteract());
+	const bool bCurrentOffer = bStoreOpen && bMerchantAvailable && Pending.StoreWidget.IsValid() && Pending.StoreWidget.Get() == ItemStoreWidgetInstance.Get()
 		&& StoreOffers.IsValidIndex(Index) && StoreSold.IsValidIndex(Index)
 		&& StoreOffers[Index].ItemType == EItemType::Weapon && StoreOffers[Index].ItemRowName == Pending.RowName;
 	if (!bPrepared || bStorePurchaseInProgress || !bCurrentOffer || StoreSold[Index] || !Manager
@@ -1102,6 +1154,8 @@ void ADefaultPlayerController::CloseItemStore(bool bRestoreInput)
 {
 	const bool bWasOpen = bStoreOpen;
 	bStoreOpen = false;
+	ActiveStoreMerchant.Reset();
+	bStoreBoundToMerchantActor = false;
 	CancelPendingStorePurchase();
 	SelectedStorePet.Reset();
 	if (ItemStoreWidgetInstance)

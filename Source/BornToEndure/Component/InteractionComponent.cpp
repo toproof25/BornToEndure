@@ -1,69 +1,84 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
-
+﻿/**
+ * @file InteractionComponent.cpp
+ * @brief 플레이어 카메라 트레이스를 통해 상호작용 가능한 액터를 탐지하고 실행합니다.
+ */
 
 #include "Component/InteractionComponent.h"
-#include "Interface/Interactable.h"
+
+#include "Actors/Merchant.h"
 #include "Character/Player/PlayerCharacter.h"
 #include "Core/DefaultPlayerController.h"
+#include "DrawDebugHelpers.h"
+#include "Engine/World.h"
+#include "Interface/Interactable.h"
 
 UInteractionComponent::UInteractionComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
 	SphereShape = FCollisionShape::MakeSphere(15.f);
-	QueryParams.AddIgnoredActor(Owner); // 플레이어 캐릭터는 무시 설정 
 }
-
 
 void UInteractionComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
 	Owner = Cast<APawn>(GetOwner());
-	PlayerController = Cast<ADefaultPlayerController>(Owner->GetController());
+	if (IsValid(Owner))
+	{
+		QueryParams.AddIgnoredActor(Owner);
+		PlayerController = Cast<ADefaultPlayerController>(Owner->GetController());
+	}
 }
 
 void UInteractionComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	// 1. 플레이어를 못찾을 경우
-	if (Owner == nullptr) return;
-
-	// 2. 플레이어 컨트롤러가 없으면 다시 시도 (BeginPlay에서 못찾을 수 있다고 함)
-	if (PlayerController == nullptr)
+	if (!IsValid(Owner))
 	{
-		PlayerController = Cast<ADefaultPlayerController>(Owner->GetController());
-		if (PlayerController == nullptr) return;
+		FocusedInteractableActor.Reset();
+		return;
 	}
 
-	// 3. 플레이어가 상호작용 가능한 액터를 바라보고 있는지 확인
-	FHitResult HitResult;
-	bool bHit = PerformInteractionTrace(HitResult);
-
-	if (bHit)
+	if (!IsValid(PlayerController))
 	{
-		if (IInteractable* Interactable = Cast<IInteractable>(HitResult.GetActor()))
+		PlayerController = Cast<ADefaultPlayerController>(Owner->GetController());
+		if (!IsValid(PlayerController))
 		{
-			DrawDebugSphere(GetWorld(), HitResult.ImpactPoint, 15.f, 16, FColor::Green, false, -1.f);
+			FocusedInteractableActor.Reset();
+			return;
 		}
 	}
 
+	// 현재 시선에 포착된 상호작용 가능 액터를 갱신
+	FHitResult HitResult;
+	if (PerformInteractionTrace(HitResult) && IsInteractableActorAvailable(HitResult.GetActor()))
+	{
+		FocusedInteractableActor = HitResult.GetActor();
+		DrawDebugSphere(GetWorld(), HitResult.ImpactPoint, 15.f, 16, FColor::Green, false, -1.f);
+	}
+	else
+	{
+		FocusedInteractableActor.Reset();
+	}
 }
-
-
-
 
 bool UInteractionComponent::PerformInteractionTrace(FHitResult& OutHitResult)
 {
-	// 컨트롤러의 카메라 위치와 회전을 가져온다
+	UWorld* World = GetWorld();
+	if (!World || !IsValid(PlayerController))
+	{
+		return false;
+	}
+
 	FVector CameraLocation;
 	FRotator CameraRotation;
 	PlayerController->GetPlayerViewPoint(CameraLocation, CameraRotation);
 
-	FVector TraceStart = CameraLocation;
-	FVector TraceEnd = TraceStart + (CameraRotation.Vector() * 1000.f);
+	const FVector TraceStart = CameraLocation;
+	const FVector TraceEnd = TraceStart + (CameraRotation.Vector() * 1000.f);
 
-	return GetWorld()->SweepSingleByChannel(
+	return World->SweepSingleByChannel(
 		OutHitResult,
 		TraceStart,
 		TraceEnd,
@@ -76,17 +91,55 @@ bool UInteractionComponent::PerformInteractionTrace(FHitResult& OutHitResult)
 
 void UInteractionComponent::TestInteraction()
 {
-	FHitResult HitResult;
-	bool bHit = PerformInteractionTrace(HitResult);
-
-	if (bHit)
+	if (!IsValid(Owner))
 	{
-		if (IInteractable* Interactable = Cast<IInteractable>(HitResult.GetActor()))
-		{
-			Interactable->Execute_Interact(HitResult.GetActor(), Cast<APlayerCharacter>(Owner), PlayerController);
-			DrawDebugLine(GetWorld(), HitResult.TraceStart, HitResult.TraceEnd, FColor::Red, false, 2.f);
-		}
+		Owner = Cast<APawn>(GetOwner());
 	}
+	if (!IsValid(PlayerController) && IsValid(Owner))
+	{
+		PlayerController = Cast<ADefaultPlayerController>(Owner->GetController());
+	}
+
+	FHitResult HitResult;
+	if (!PerformInteractionTrace(HitResult))
+	{
+		FocusedInteractableActor.Reset();
+		return;
+	}
+
+	AActor* HitActor = HitResult.GetActor();
+	if (!IsInteractableActorAvailable(HitActor))
+	{
+		FocusedInteractableActor.Reset();
+		return;
+	}
+
+	FocusedInteractableActor = HitActor;
+	IInteractable::Execute_Interact(HitActor, Cast<APlayerCharacter>(Owner), PlayerController);
+	DrawDebugLine(GetWorld(), HitResult.TraceStart, HitResult.TraceEnd, FColor::Red, false, 2.f);
+}
+
+void UInteractionComponent::ClearFocusedInteractable(const AActor* ExpectedActor)
+{
+	if (!ExpectedActor || FocusedInteractableActor.Get() == ExpectedActor)
+	{
+		FocusedInteractableActor.Reset();
+	}
+}
+
+bool UInteractionComponent::IsInteractableActorAvailable(const AActor* Actor)
+{
+	if (!IsValid(Actor) || Actor->IsActorBeingDestroyed() || !Actor->Implements<UInteractable>())
+	{
+		return false;
+	}
+
+	if (const AMerchant* Merchant = Cast<AMerchant>(Actor))
+	{
+		return Merchant->CanInteract();
+	}
+
+	return true;
 }
 
 

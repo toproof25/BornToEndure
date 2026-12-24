@@ -5,10 +5,15 @@
 #include "Core/BornToEndureGameModeBase.h"
 
 #include "Actors/EnemySpawnDirector.h"
+#include "Actors/Merchant.h"
+#include "Actors/MerchantSpawnPoint.h"
 #include "Character/Player/PlayerCharacter.h"
 #include "Component/PlayerHealthComponent.h"
 #include "Component/PlayerExperienceComponent.h"
+#include "Core/DefaultPlayerController.h"
+#include "Core/MerchantSpawnLocationResolver.h"
 #include "Data/EnemyPreparedValues.h"
+#include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
 #include "TimerManager.h"
 
@@ -35,6 +40,29 @@ void ABornToEndureGameModeBase::StartGame()
 	BroadcastAnnouncement(StartNotice);
 
 	PrepareWave(false);
+
+	// 주기적 상인 스폰이 활성화된 경우 첫 등장 타이머 예약
+	GetWorldTimerManager().ClearTimer(MerchantSpawnTimerHandle);
+	GetWorldTimerManager().ClearTimer(MerchantDespawnTimerHandle);
+	if (MerchantSpawnSettings.bEnablePeriodicMerchant)
+	{
+		if (MerchantSpawnSettings.bSuppressMapPlacedMerchantsWhenPeriodicEnabled)
+		{
+			SuppressMapPlacedMerchants();
+		}
+
+		const float InitialDelay = FMath::IsFinite(MerchantSpawnSettings.InitialSpawnDelaySeconds)
+			? FMath::Max(0.f, MerchantSpawnSettings.InitialSpawnDelaySeconds)
+			: FMath::Max(0.1f, MerchantSpawnSettings.SpawnIntervalSeconds);
+		if (InitialDelay <= 0.f)
+		{
+			TrySpawnPeriodicMerchantInternal(true);
+		}
+		else
+		{
+			SchedulePeriodicMerchantSpawn(InitialDelay);
+		}
+	}
 }
 
 void ABornToEndureGameModeBase::BroadcastAnnouncement(const FGameAnnouncementData& Data)
@@ -92,6 +120,9 @@ void ABornToEndureGameModeBase::EndGame()
 	}
 	GetWorldTimerManager().ClearTimer(PreStartTimerHandle);
 	GetWorldTimerManager().ClearTimer(WaveTimerHandle);
+	GetWorldTimerManager().ClearTimer(MerchantSpawnTimerHandle);
+	GetWorldTimerManager().ClearTimer(MerchantDespawnTimerHandle);
+	DespawnActiveMerchant(EMerchantDespawnReason::GameEnded);
 	if (IsValid(EnemySpawnDirector))
 	{
 		EnemySpawnDirector->StopWeaveSpawning();
@@ -233,6 +264,12 @@ void ABornToEndureGameModeBase::BeginPlay()
 		}
 	}
 
+	// 주기적 상인 모드에서는 맵에 고정 배치된 중복 상인을 숨기고 비활성화
+	if (MerchantSpawnSettings.bEnablePeriodicMerchant && MerchantSpawnSettings.bSuppressMapPlacedMerchantsWhenPeriodicEnabled)
+	{
+		SuppressMapPlacedMerchants();
+	}
+
 	// 설정된 경우 맵 진입 후 카운트다운으로 자동 시작
 	if (bAutoStartGameOnBeginPlay)
 	{
@@ -253,6 +290,7 @@ void ABornToEndureGameModeBase::EndPlay(const EEndPlayReason::Type EndPlayReason
 {
 	bEndingPlay = true;
 	OnGameAnnouncement.Clear();
+	OnMerchantSpawnStateChanged.Clear();
 	if (UPlayerHealthComponent* Health = BoundPlayerHealth.Get())
 	{
 		Health->OnPlayerDeath.RemoveAll(this);
@@ -278,4 +316,289 @@ bool ABornToEndureGameModeBase::UpdateWaveDifficulty(bool bRequireAllCurves)
 	}
 	CurrentDifficulty = Next;
 	return true;
+}
+
+bool ABornToEndureGameModeBase::HasActiveSpawnedMerchant() const
+{
+	return IsValid(ActiveSpawnedMerchant) && !ActiveSpawnedMerchant->IsActorBeingDestroyed();
+}
+
+float ABornToEndureGameModeBase::GetMerchantNextSpawnRemaining() const
+{
+	const UWorld* World = GetWorld();
+	return World && World->GetTimerManager().IsTimerActive(MerchantSpawnTimerHandle)
+		? FMath::Max(0.f, World->GetTimerManager().GetTimerRemaining(MerchantSpawnTimerHandle))
+		: 0.f;
+}
+
+float ABornToEndureGameModeBase::GetMerchantActiveRemaining() const
+{
+	const UWorld* World = GetWorld();
+	return World && World->GetTimerManager().IsTimerActive(MerchantDespawnTimerHandle)
+		? FMath::Max(0.f, World->GetTimerManager().GetTimerRemaining(MerchantDespawnTimerHandle))
+		: 0.f;
+}
+
+void ABornToEndureGameModeBase::SetMerchantSpawnLocationProvider(TSharedPtr<const IMerchantSpawnLocationProvider> Provider)
+{
+	CustomMerchantLocationProvider = MoveTemp(Provider);
+}
+
+void ABornToEndureGameModeBase::ConfigurePeriodicMerchantForTest(const FMerchantSpawnSettings& InSettings)
+{
+	MerchantSpawnSettings = InSettings;
+}
+
+bool ABornToEndureGameModeBase::TrySpawnPeriodicMerchantNow()
+{
+	if (bEndingPlay || GameState != EGameState::Playing || !MerchantSpawnSettings.bEnablePeriodicMerchant)
+	{
+		return false;
+	}
+
+	GetWorldTimerManager().ClearTimer(MerchantSpawnTimerHandle);
+	return TrySpawnPeriodicMerchantInternal(true);
+}
+
+void ABornToEndureGameModeBase::SuppressMapPlacedMerchants()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	for (TActorIterator<AMerchant> It(World); It; ++It)
+	{
+		AMerchant* Merchant = *It;
+		if (!IsValid(Merchant) || Merchant == ActiveSpawnedMerchant.Get() || Merchant->IsDynamicallySpawned())
+		{
+			continue;
+		}
+
+		// 맵에 미리 배치된 상인은 삭제하지 않고 상호작용과 노출만 차단
+		Merchant->SetMerchantAvailable(false);
+		for (FConstPlayerControllerIterator PCIt = World->GetPlayerControllerIterator(); PCIt; ++PCIt)
+		{
+			if (ADefaultPlayerController* Controller = Cast<ADefaultPlayerController>(PCIt->Get()))
+			{
+				Controller->HandleMerchantDespawned(Merchant, true);
+			}
+		}
+	}
+}
+
+void ABornToEndureGameModeBase::SchedulePeriodicMerchantSpawn(float DelaySeconds)
+{
+	UWorld* World = GetWorld();
+	if (bEndingPlay || !World || World->bIsTearingDown || GameState != EGameState::Playing
+		|| !MerchantSpawnSettings.bEnablePeriodicMerchant || HasActiveSpawnedMerchant())
+	{
+		return;
+	}
+
+	const float ClampedDelay = FMath::IsFinite(DelaySeconds) ? FMath::Max(0.05f, DelaySeconds) : 40.0f;
+	World->GetTimerManager().SetTimer(
+		MerchantSpawnTimerHandle,
+		this,
+		&ABornToEndureGameModeBase::HandleMerchantSpawnTimer,
+		ClampedDelay,
+		false);
+}
+
+void ABornToEndureGameModeBase::HandleMerchantSpawnTimer()
+{
+	if (bEndingPlay || GameState != EGameState::Playing || !MerchantSpawnSettings.bEnablePeriodicMerchant)
+	{
+		return;
+	}
+
+	TrySpawnPeriodicMerchantInternal(true);
+}
+
+void ABornToEndureGameModeBase::HandleMerchantDespawnTimer()
+{
+	if (bEndingPlay || GameState != EGameState::Playing)
+	{
+		return;
+	}
+
+	DespawnActiveMerchant(EMerchantDespawnReason::DurationExpired);
+}
+
+bool ABornToEndureGameModeBase::TrySpawnPeriodicMerchantInternal(bool bScheduleRetryOnFailure)
+{
+	UWorld* World = GetWorld();
+	if (bEndingPlay || !World || World->bIsTearingDown || GameState != EGameState::Playing
+		|| !MerchantSpawnSettings.bEnablePeriodicMerchant || HasActiveSpawnedMerchant())
+	{
+		return false;
+	}
+
+	UClass* SpawnClass = MerchantSpawnSettings.MerchantClass.Get();
+	if (!SpawnClass)
+	{
+		SpawnClass = AMerchant::StaticClass();
+	}
+
+	// 위치 제공자(커스텀 또는 기본 NavMesh/고정 포인트 선택기)로 유효 위치 탐색
+	const FDefaultMerchantSpawnLocationProvider DefaultProvider;
+	const IMerchantSpawnLocationProvider& Provider = CustomMerchantLocationProvider.IsValid()
+		? *CustomMerchantLocationProvider
+		: static_cast<const IMerchantSpawnLocationProvider&>(DefaultProvider);
+
+	const AActor* ReferenceActor = UGameplayStatics::GetPlayerPawn(World, 0);
+	FMerchantSpawnCandidateResult Candidate;
+	if (!Provider.TryResolveSpawnTransform(*World, MerchantSpawnSettings, ReferenceActor, LastMerchantSpawnPoint.Get(), Candidate)
+		|| !Candidate.bFound)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] 주기적 상인 스폰 위치 탐색 실패 (모드=%d)"),
+			static_cast<int32>(MerchantSpawnSettings.LocationMode));
+		if (bScheduleRetryOnFailure)
+		{
+			const float RetryDelay = FMath::IsFinite(MerchantSpawnSettings.RetryDelayOnPlacementFailureSeconds)
+				? FMath::Max(0.1f, MerchantSpawnSettings.RetryDelayOnPlacementFailureSeconds)
+				: 5.0f;
+			SchedulePeriodicMerchantSpawn(RetryDelay);
+		}
+		return false;
+	}
+
+	// 상인 액터 스폰 및 세대·유지 타이머 확정
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.Owner = this;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+
+	AMerchant* SpawnedMerchant = World->SpawnActor<AMerchant>(SpawnClass, Candidate.SpawnTransform, SpawnParams);
+	if (!IsValid(SpawnedMerchant))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[ABornToEndureGameModeBase] 주기적 상인 스폰 실패: 클래스=%s"), *SpawnClass->GetName());
+		if (bScheduleRetryOnFailure)
+		{
+			const float RetryDelay = FMath::IsFinite(MerchantSpawnSettings.RetryDelayOnPlacementFailureSeconds)
+				? FMath::Max(0.1f, MerchantSpawnSettings.RetryDelayOnPlacementFailureSeconds)
+				: 5.0f;
+			SchedulePeriodicMerchantSpawn(RetryDelay);
+		}
+		return false;
+	}
+
+	++MerchantSpawnGeneration;
+	SpawnedMerchant->MarkDynamicallySpawned(MerchantSpawnGeneration);
+	ActiveSpawnedMerchant = SpawnedMerchant;
+	LastMerchantSpawnPoint = Candidate.SelectedPoint;
+	LastMerchantSpawnLocation = Candidate.SpawnTransform.GetLocation();
+
+	const float ActiveDuration = FMath::IsFinite(MerchantSpawnSettings.ActiveDurationSeconds)
+		? FMath::Max(0.05f, MerchantSpawnSettings.ActiveDurationSeconds)
+		: 25.0f;
+	World->GetTimerManager().SetTimer(
+		MerchantDespawnTimerHandle,
+		this,
+		&ABornToEndureGameModeBase::HandleMerchantDespawnTimer,
+		ActiveDuration,
+		false);
+
+	// 상태 확정 후 구독자 및 안내 배너 알림
+	OnMerchantSpawnStateChanged.Broadcast(SpawnedMerchant, true);
+
+	if (MerchantSpawnSettings.bBroadcastAnnouncements)
+	{
+		FGameAnnouncementData SpawnNotice;
+		SpawnNotice.Title = FText::FromString(TEXT("상인 출현"));
+		SpawnNotice.Subtitle = FText::FromString(TEXT("전장 어딘가에 떠돌이 상인이 나타났습니다."));
+		SpawnNotice.DurationSeconds = 2.5f;
+		SpawnNotice.Kind = EGameAnnouncementKind::MerchantEvent;
+		BroadcastAnnouncement(SpawnNotice);
+	}
+
+	UE_LOG(LogTemp, Display, TEXT("[ABornToEndureGameModeBase] 주기적 상인 스폰 완료 세대=%u 위치=%s 유지=%.1f초"),
+		MerchantSpawnGeneration, *Candidate.SpawnTransform.GetLocation().ToCompactString(), ActiveDuration);
+	return true;
+}
+
+bool ABornToEndureGameModeBase::DespawnActiveMerchant(EMerchantDespawnReason Reason)
+{
+	if (bDespawningMerchant)
+	{
+		return false;
+	}
+
+	UWorld* World = GetWorld();
+	if (World)
+	{
+		World->GetTimerManager().ClearTimer(MerchantDespawnTimerHandle);
+	}
+
+	AMerchant* Target = ActiveSpawnedMerchant.Get();
+	if (!Target)
+	{
+		return false;
+	}
+
+	// 콜백 재진입과 중복 상호작용을 막기 위해 상태 먼저 확정
+	TGuardValue<bool> DespawnGuard(bDespawningMerchant, true);
+	ActiveSpawnedMerchant = nullptr;
+
+	if (IsValid(Target))
+	{
+		Target->BeginDespawn();
+	}
+
+	const bool bRestoreInput = (Reason != EMerchantDespawnReason::GameEnded && !bEndingPlay && GameState == EGameState::Playing);
+	if (World)
+	{
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			if (ADefaultPlayerController* Controller = Cast<ADefaultPlayerController>(It->Get()))
+			{
+				Controller->HandleMerchantDespawned(Target, bRestoreInput);
+			}
+		}
+	}
+
+	if (!bEndingPlay && World && !World->bIsTearingDown)
+	{
+		OnMerchantSpawnStateChanged.Broadcast(Target, false);
+	}
+
+	if (IsValid(Target) && !Target->IsActorBeingDestroyed())
+	{
+		Target->Destroy();
+	}
+
+	// 정상 진행 중 만료·수동 퇴장·외부 파괴 시 다음 등장 간격 예약
+	if (!bEndingPlay && GameState == EGameState::Playing && MerchantSpawnSettings.bEnablePeriodicMerchant
+		&& Reason != EMerchantDespawnReason::GameEnded)
+	{
+		if (Reason == EMerchantDespawnReason::DurationExpired && MerchantSpawnSettings.bBroadcastAnnouncements)
+		{
+			FGameAnnouncementData DespawnNotice;
+			DespawnNotice.Title = FText::FromString(TEXT("상인 퇴장"));
+			DespawnNotice.Subtitle = FText::FromString(TEXT("떠돌이 상인이 자리를 떠났습니다."));
+			DespawnNotice.DurationSeconds = 2.0f;
+			DespawnNotice.Kind = EGameAnnouncementKind::MerchantEvent;
+			BroadcastAnnouncement(DespawnNotice);
+		}
+
+		const float NextInterval = FMath::IsFinite(MerchantSpawnSettings.SpawnIntervalSeconds)
+			? FMath::Max(0.1f, MerchantSpawnSettings.SpawnIntervalSeconds)
+			: 40.0f;
+		SchedulePeriodicMerchantSpawn(NextInterval);
+	}
+
+	UE_LOG(LogTemp, Display, TEXT("[ABornToEndureGameModeBase] 주기적 상인 퇴장 완료 사유=%d"), static_cast<int32>(Reason));
+	return true;
+}
+
+void ABornToEndureGameModeBase::HandleMerchantActorEndPlay(AMerchant* MerchantActor)
+{
+	if (!MerchantActor || bDespawningMerchant || ActiveSpawnedMerchant.Get() != MerchantActor)
+	{
+		return;
+	}
+
+	DespawnActiveMerchant(bEndingPlay || GameState != EGameState::Playing
+		? EMerchantDespawnReason::GameEnded
+		: EMerchantDespawnReason::ExternalDestruction);
 }

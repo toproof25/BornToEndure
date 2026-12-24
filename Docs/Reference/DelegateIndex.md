@@ -9,7 +9,7 @@
 
 | Category | Discovered in `Source/` | Documented & Linked | Status / Coverage Notes |
 |---|---|---|---|
-| Active project `DECLARE_*DELEGATE*` declarations / member instances | **40** | **40** | 100% reconciled (includes 2 `BlueprintAssignable`, 9 C++-only dynamic multicast, 24 native multicast, 5 native single-cast; 4 dead `SoundDelegate`/`NiagaraDelegate` on `UPetCombatComponent` and `ABaseWeapon` removed in `FPresentationCue` unification) |
+| Active project `DECLARE_*DELEGATE*` declarations / member instances | **41** | **41** | 100% reconciled (includes 2 `BlueprintAssignable`, 9 C++-only dynamic multicast, 25 native multicast, 5 native single-cast; 4 dead `SoundDelegate`/`NiagaraDelegate` on `UPetCombatComponent` and `ABaseWeapon` removed in `FPresentationCue` unification; `FOnMerchantSpawnStateChanged` added for periodic Merchant spawning) |
 | Commented-out legacy `DECLARE_*DELEGATE*` declarations | **2** | **2** | `ABaseEnemy::OnEnemyHitSound`, `ABaseEnemy::OnEnemyHitNiagara` (`BaseEnemy.h`) |
 | Project `DECLARE_EVENT*` / sparse delegates | **0** | **0** | None exist in `Source/` |
 | Project async `TFunction` callback aliases / stored completion members | **4** | **4** | `FOnWeaponAssetsPrepared`, `FOnPetActiveSkillPrepared`, `UPetManagerComponent::FPendingPetSpawn::Completion`, `UPetItemComponent::FPendingWeaponPreparation::Completion` |
@@ -17,11 +17,11 @@
 | Engine & plugin delegate families bound in project code | **14** | **14** | Listed in Section 4 (`UEngine`, `AActor`, `UPrimitiveComponent`, `UButton`, `UEnhancedInputComponent`, `FTimerDelegate`, `FStreamableDelegate`/`FStreamableDelegateWithHandle`, `FImGuiDelegates`, `FImGuiModule`, `FWorldDelegates`, `FTSTicker`, `UPathFollowingComponent`, `FAutomationTestFramework`, plus 1 commented `UNiagaraComponent::OnSystemFinished`) |
 | Blueprint-side dynamic bindings (`BlueprintAssignable` / WBP event graphs) | **Unverified** | **Gap disclosed** | **UE-MCP unavailable during the original inspection**; only `ABaseEnemyCharacter::OnEnemyKilled` and `ABaseEnemyCharacter::OnEnemyDeactivated` carry `UPROPERTY(BlueprintAssignable)` in C++. Any Blueprint-graph bindings to those two delegates (or BP-defined event dispatchers in `.uasset` files) are **unverified**. |
 
-### Active Project Delegate Utilization Breakdown (40 Active Declarations)
+### Active Project Delegate Utilization Breakdown (41 Active Declarations)
 
 - **Actively emitted & subscribed in production runtime:** 34
 - **Subscribed in production runtime, currently emitted by Editor test target (`IPetInteractable`):** 1 (`FOnPetInteractionFinished` — bound in `APetCompanionAIController::StartInteraction`, emitted by `APetTestInteractionTarget`)
-- **Actively emitted, subscribed only in automated tests:** 1 (`UPetItemComponent::OnSynergyChanged`)
+- **Actively emitted, subscribed only in automated tests:** 2 (`UPetItemComponent::OnSynergyChanged`, `ABornToEndureGameModeBase::OnMerchantSpawnStateChanged`)
 - **Actively emitted, currently unsubscribed in C++:** 2 (`APetCompanionCharacter::OnPetHealthChanged`, `UPetItemComponent::OnItemRemoved`)
 - **Unused (neither emitted nor subscribed in C++):** 2 (`ABaseEnemyCharacter::OnEnemyDeactivated` [BP unverified], `UPetItemComponent::OnItemAdded`)
 - **Duplicate type names across different scopes (distinguished explicitly):**
@@ -29,7 +29,7 @@
 
 ---
 
-## 2. Project-Defined Delegates (All 40 Active + 2 Legacy)
+## 2. Project-Defined Delegates (All 41 Active + 2 Legacy)
 
 | # | Delegate Type & Member Instance | Kind & Macro | Owner & Declaration File | Exact Signature | Status | Canonical Entry |
 |---|---|---|---|---|---|---|
@@ -72,7 +72,8 @@
 | 37 | `UPetManagerComponent::FOnPetCommandSelectionChanged` / `OnPetCommandSelectionChanged` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_OneParam` | `UPetManagerComponent` (`Component/PetManagerComponent.h`) | `void(UPetManagerComponent*)` | Source-confirmed & P08-verified | [PetLifecycleAndProgression.md](../Systems/PetLifecycleAndProgression.md#upetmanagercomponentfonpetcommandselectionchanged--onpetcommandselectionchanged) |
 | 38 | `UPetManagerComponent::FOnPetCommandDispatched` / `OnPetCommandDispatched` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_OneParam` | `UPetManagerComponent` (`Component/PetManagerComponent.h`) | `void(const TArray<FPetCommandDispatchResult>&)` | Source-confirmed & P08-verified | [PetLifecycleAndProgression.md](../Systems/PetLifecycleAndProgression.md#upetmanagercomponentfonpetcommanddispatched--onpetcommanddispatched) |
 | 39 | `ADefaultPlayerController::FOnPetCommandFocusChanged` / `OnPetCommandFocusChanged` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_OneParam` | `ADefaultPlayerController` (`Core/DefaultPlayerController.h`) | `void(const TOptional<FPetCommandFocus>&)` | Combat Focus captures the current Enemy-side receiver generation. Actor-only Focus remains available. P02 verification pending. | [PetAIAndCommands.md](../Systems/PetAIAndCommands.md#adefaultplayercontrollerfonpetcommandfocuschanged--onpetcommandfocuschanged) |
-| 40 | `FOnGameAnnouncement` / `OnGameAnnouncement` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_OneParam` | `ABornToEndureGameModeBase` (`Core/BornToEndureGameModeBase.h`) | `void(const FGameAnnouncementData&)` | Source-confirmed (C01): emitted on GameStart, WaveStart, and custom event notices; subscribed by `UPlayerHUDWidget` | [GameFlowAndSession.md](../Systems/GameFlowAndSession.md#fongameannouncement--aborntoenduregamemodebaseongameannouncement) |
+| 40 | `FOnGameAnnouncement` / `OnGameAnnouncement` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_OneParam` | `ABornToEndureGameModeBase` (`Core/BornToEndureGameModeBase.h`) | `void(const FGameAnnouncementData&)` | Source-confirmed (C01): emitted on GameStart, WaveStart, MerchantEvent, and custom event notices; subscribed by `UPlayerHUDWidget` | [GameFlowAndSession.md](../Systems/GameFlowAndSession.md#fongameannouncement--aborntoenduregamemodebaseongameannouncement) |
+| 41 | `FOnMerchantSpawnStateChanged` / `OnMerchantSpawnStateChanged` | Native Multicast, `DECLARE_MULTICAST_DELEGATE_TwoParams` | `ABornToEndureGameModeBase` (`Core/BornToEndureGameModeBase.h`) | `void(AMerchant*, bool)` | Source-confirmed: emitted after periodic Merchant spawn/despawn state commits; test-subscribed | [GameFlowAndSession.md](../Systems/GameFlowAndSession.md#fonmerchantspawnstatechanged--aborntoenduregamemodebaseonmerchantspawnstatechanged) |
 | L1 | `//FOnEnemyHitSound` / `//OnEnemyHitSound` | Commented legacy single-cast | `ABaseEnemy` (`Character/Enemy/BaseEnemy.h`) | `void(FName, FVector)` | **Commented / legacy** | [EnemiesAndStatusEffects.md](../Systems/EnemiesAndStatusEffects.md#fonenemyhitsound--abaseenemycharacteronenemyhitsound) |
 | L2 | `//FOnEnemyHitNiagara` / `//OnEnemyHitNiagara` | Commented legacy single-cast | `ABaseEnemy` (`Character/Enemy/BaseEnemy.h`) | `void(FName, FVector)` | **Commented / legacy** | [EnemiesAndStatusEffects.md](../Systems/EnemiesAndStatusEffects.md#fonenemyhitniagara--abaseenemycharacteronenemyhitniagara) |
 

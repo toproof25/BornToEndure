@@ -413,6 +413,23 @@ AGameDebugActor::EGameDebugAction AGameDebugActor::DrawGameFlowTab(ABornToEndure
 		Action = EGameDebugAction::BroadcastTestAnnouncement;
 	}
 	ImGui::EndDisabled();
+
+	const bool bCanSpawnMerchant = bCanCall && GameMode->GetGameState() == EGameState::Playing
+		&& GameMode->IsPeriodicMerchantEnabled() && !GameMode->HasActiveSpawnedMerchant();
+	const bool bCanDespawnMerchant = bCanCall && GameMode->HasActiveSpawnedMerchant();
+	ImGui::BeginDisabled(!bCanSpawnMerchant);
+	if (ImGui::Button("상인 즉시 소환", ImVec2(125.0f, 0.0f)))
+	{
+		Action = EGameDebugAction::SpawnMerchantNow;
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	ImGui::BeginDisabled(!bCanDespawnMerchant);
+	if (ImGui::Button("상인 퇴장", ImVec2(125.0f, 0.0f)))
+	{
+		Action = EGameDebugAction::DespawnMerchantNow;
+	}
+	ImGui::EndDisabled();
 	ImGui::TextDisabled("최근 호출: %s", TCHAR_TO_UTF8(*LastActionMessage));
 	if (ImGui::IsItemHovered())
 	{
@@ -768,6 +785,27 @@ void AGameDebugActor::DrawGameStatus(ABornToEndureGameModeBase* GameMode)
 	{
 		ImGui::ProgressBar(0.0f, ImVec2(-1.0f, 22.0f), "--");
 	}
+
+	// 주기적 상인 상태 표시
+	ImGui::Spacing();
+	if (!GameMode->IsPeriodicMerchantEnabled())
+	{
+		ImGui::TextDisabled("● 주기적 상인: 비활성");
+	}
+	else if (GameMode->HasActiveSpawnedMerchant())
+	{
+		ImGui::TextColored(ImVec4(0.35f, 0.9f, 1.0f, 1.0f), "● 떠돌이 상인: 출현 중 (남은 %.1f초, 세대 %u)",
+			GameMode->GetMerchantActiveRemaining(), GameMode->GetMerchantSpawnGeneration());
+	}
+	else if (GameMode->GetMerchantNextSpawnRemaining() > 0.f)
+	{
+		ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.35f, 1.0f), "● 떠돌이 상인: 다음 등장까지 %.1f초",
+			GameMode->GetMerchantNextSpawnRemaining());
+	}
+	else
+	{
+		ImGui::TextDisabled("● 떠돌이 상인: 대기 중");
+	}
 }
 
 void AGameDebugActor::ExecuteGameAction(EGameDebugAction Action)
@@ -864,6 +902,13 @@ void AGameDebugActor::ExecuteGameAction(EGameDebugAction Action)
 	case EGameDebugAction::EndGame:
 		LastActionMessage = TEXT("EndGame()");
 		GameMode->EndGame();
+		break;
+	case EGameDebugAction::SpawnMerchantNow:
+		LastActionMessage = GameMode->TrySpawnPeriodicMerchantNow() ? TEXT("상인 즉시 소환 완료") : TEXT("상인 소환 불가");
+		break;
+	case EGameDebugAction::DespawnMerchantNow:
+		LastActionMessage = GameMode->DespawnActiveMerchant(EMerchantDespawnReason::ManualDebug)
+			? TEXT("상인 퇴장 완료") : TEXT("퇴장할 활성 상인 없음");
 		break;
 	case EGameDebugAction::BroadcastTestAnnouncement:
 	{

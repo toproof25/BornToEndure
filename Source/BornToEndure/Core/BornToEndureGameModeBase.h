@@ -8,10 +8,13 @@
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
 #include "Engine/CurveTable.h"
+#include "Core/MerchantSpawnTypes.h"
 
 #include "BornToEndureGameModeBase.generated.h"
 
 class AEnemySpawnDirector;
+class AMerchant;
+class AMerchantSpawnPoint;
 
 UENUM(BlueprintType)
 enum EGameState : uint8
@@ -77,6 +80,7 @@ struct BORNTOENDURE_API FGameAnnouncementData
 };
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnGameAnnouncement, const FGameAnnouncementData&);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnMerchantSpawnStateChanged, AMerchant*, bool);
 
 UCLASS()
 class BORNTOENDURE_API ABornToEndureGameModeBase : public AGameModeBase
@@ -86,6 +90,7 @@ class BORNTOENDURE_API ABornToEndureGameModeBase : public AGameModeBase
 public:
 
 	FOnGameAnnouncement OnGameAnnouncement;
+	FOnMerchantSpawnStateChanged OnMerchantSpawnStateChanged;
 
 	void StartGame();
 	void EndGame();
@@ -120,6 +125,10 @@ protected:
 	/** 각 웨이브 시작 전 준비 대기 시간(초)입니다. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GameFlow", meta = (ClampMin = "0.0"))
 	float WaveWarmupSeconds = 10.0f;
+
+	/** 주기적 상인 스폰·퇴장 및 위치 선택 설정입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Merchant")
+	FMerchantSpawnSettings MerchantSpawnSettings;
 
 private:
 
@@ -158,13 +167,30 @@ private:
 	bool bWaveActive = false;
 	bool bEndingPlay = false;
 
+	UPROPERTY(Transient)
+	TObjectPtr<AMerchant> ActiveSpawnedMerchant;
+
+	TWeakObjectPtr<AMerchantSpawnPoint> LastMerchantSpawnPoint;
+	TSharedPtr<const IMerchantSpawnLocationProvider> CustomMerchantLocationProvider;
+	uint32 MerchantSpawnGeneration = 0;
+	FVector LastMerchantSpawnLocation = FVector::ZeroVector;
+	bool bDespawningMerchant = false;
+
 	void HandlePreStartCountdownComplete();
 	void PrepareWave(bool bSkipWarmup);
 	void AdvanceWave(bool bSkipWarmup);
 	void TryStartPreparedWave();
 
+	void SuppressMapPlacedMerchants();
+	void SchedulePeriodicMerchantSpawn(float DelaySeconds);
+	void HandleMerchantSpawnTimer();
+	void HandleMerchantDespawnTimer();
+	bool TrySpawnPeriodicMerchantInternal(bool bScheduleRetryOnFailure);
+
 	FTimerHandle PreStartTimerHandle;
 	FTimerHandle WaveTimerHandle;
+	FTimerHandle MerchantSpawnTimerHandle;
+	FTimerHandle MerchantDespawnTimerHandle;
 
 	bool UpdateWaveDifficulty(bool bRequireAllCurves);
 
@@ -183,5 +209,33 @@ public:
 		bAutoStartGameOnBeginPlay = bAutoStart;
 		PreStartDelaySeconds = FMath::Max(0.f, DelaySeconds);
 	}
+
+	/** 주기적 상인 스폰이 활성화되었는지 반환합니다. */
+	bool IsPeriodicMerchantEnabled() const { return MerchantSpawnSettings.bEnablePeriodicMerchant; }
+
+	/** 현재 동적으로 스폰되어 활성화된 상인을 반환합니다. */
+	AMerchant* GetActiveSpawnedMerchant() const { return ActiveSpawnedMerchant.Get(); }
+
+	bool HasActiveSpawnedMerchant() const;
+	float GetMerchantNextSpawnRemaining() const;
+	float GetMerchantActiveRemaining() const;
+	uint32 GetMerchantSpawnGeneration() const { return MerchantSpawnGeneration; }
+	const FVector& GetLastMerchantSpawnLocation() const { return LastMerchantSpawnLocation; }
+	const FMerchantSpawnSettings& GetMerchantSpawnSettings() const { return MerchantSpawnSettings; }
+
+	/** Playing 상태에서 즉시 상인을 스폰합니다. 이미 활성 상인이 있으면 false를 반환합니다. */
+	bool TrySpawnPeriodicMerchantNow();
+
+	/** 현재 동적 스폰된 상인을 안전하게 퇴장시킵니다. */
+	bool DespawnActiveMerchant(EMerchantDespawnReason Reason = EMerchantDespawnReason::ManualDebug);
+
+	/** 동적 상인이 외부에서 파괴될 때 GameMode 상태를 복구합니다. */
+	void HandleMerchantActorEndPlay(AMerchant* MerchantActor);
+
+	/** 테스트 또는 향후 커스텀 맵 전략을 위해 상인 위치 제공자를 교체합니다. */
+	void SetMerchantSpawnLocationProvider(TSharedPtr<const IMerchantSpawnLocationProvider> Provider);
+
+	/** 테스트용으로 주기적 상인 설정을 적용합니다. */
+	void ConfigurePeriodicMerchantForTest(const FMerchantSpawnSettings& InSettings);
 
 };
