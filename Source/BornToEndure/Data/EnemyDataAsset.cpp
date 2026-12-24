@@ -16,13 +16,38 @@
 bool UEnemyDataAsset::ValidatePreparedPresentation(bool bRequireWalk, FString& OutError) const
 {
 	OutError.Reset();
-	const USkeletalMesh* Mesh = EnemyMesh.Get();
-	if (!Mesh || !Mesh->GetSkeleton() || Mesh->GetImportedBounds().BoxExtent.GetMin() <= 0.0
-		|| (!EnemyMaterial.IsNull() && (!EnemyMaterial.IsValid() || Mesh->GetMaterials().IsEmpty()))
-		|| MeshOffset.ContainsNaN() || !MeshOffset.IsRotationNormalized() || MeshOffset.GetScale3D().GetMin() <= 0.0
+
+	// 공통 트랜스폼·Swift 배율·보조 번들·색상 검증
+	const bool bInvalidTint = bApplyTintColor
+		&& (!FMath::IsFinite(TintColor.R) || !FMath::IsFinite(TintColor.G)
+			|| !FMath::IsFinite(TintColor.B) || !FMath::IsFinite(TintColor.A));
+	if (MeshOffset.ContainsNaN() || !MeshOffset.IsRotationNormalized() || MeshOffset.GetScale3D().GetMin() <= 0.0
 		|| !FMath::IsFinite(SwiftMeshScale) || SwiftMeshScale <= 0.f
 		|| (!SwiftAura.IsNull() && !SwiftAura.IsValid())
-		|| (!BonusGoldMesh.IsNull() && !BonusGoldMesh.IsValid()))
+		|| (!BonusGoldMesh.IsNull() && !BonusGoldMesh.IsValid())
+		|| bInvalidTint)
+	{
+		OutError = TEXT("적 메시 또는 Game 번들의 외형 설정 오류");
+		return false;
+	}
+
+	// 정적/기본 도형 메시 외형 검증 (걷기 애니메이션 불필요)
+	if (UsesStaticMeshPresentation())
+	{
+		const UStaticMesh* StaticMesh = StaticEnemyMesh.Get();
+		if (!StaticMesh || StaticMesh->GetBoundingBox().GetExtent().GetMin() <= 0.0
+			|| (!EnemyMaterial.IsNull() && (!EnemyMaterial.IsValid() || StaticMesh->GetStaticMaterials().IsEmpty())))
+		{
+			OutError = TEXT("정적/도형 적 메시 또는 머티리얼 설정 오류");
+			return false;
+		}
+		return true;
+	}
+
+	// 기존 스켈레탈 메시 외형 검증
+	const USkeletalMesh* Mesh = EnemyMesh.Get();
+	if (!Mesh || !Mesh->GetSkeleton() || Mesh->GetImportedBounds().BoxExtent.GetMin() <= 0.0
+		|| (!EnemyMaterial.IsNull() && (!EnemyMaterial.IsValid() || Mesh->GetMaterials().IsEmpty())))
 	{
 		OutError = TEXT("적 메시 또는 Game 번들의 외형 설정 오류");
 		return false;

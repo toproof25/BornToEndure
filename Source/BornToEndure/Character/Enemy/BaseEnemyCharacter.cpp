@@ -23,6 +23,7 @@
 #include "Components/CapsuleComponent.h"
 #include "TimerManager.h"
 #include "Components/BoxComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Data/DataTableRow/EnemyDataRow.h"
 #include "Data/EnemyDataAsset.h"
 #include "Data/EnemyPreparedValues.h"
@@ -31,6 +32,7 @@
 #include "Data/CombatDamageEvent.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
@@ -61,6 +63,14 @@ ABaseEnemyCharacter::ABaseEnemyCharacter()
 	AttackRangeCollision = CreateDefaultSubobject<UBoxComponent>(TEXT("AttackRangeCollision"));
 	AttackRangeCollision->SetupAttachment(RootComponent);
 	AttackRangeCollision->SetGenerateOverlapEvents(true);
+
+	StaticPresentationMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("StaticPresentationMesh"));
+	StaticPresentationMesh->SetupAttachment(RootComponent);
+	StaticPresentationMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	StaticPresentationMesh->SetGenerateOverlapEvents(false);
+	StaticPresentationMesh->SetHiddenInGame(true);
+	StaticPresentationMesh->SetVisibility(false);
+	StaticPresentationMesh->PrimaryComponentTick.bCanEverTick = false;
 }
 
 #if WITH_EDITOR
@@ -195,16 +205,10 @@ bool ABaseEnemyCharacter::TryInitializeEnemy(const FEnemyDataRow& EnemyData, con
 	CurrentEnemyDataAsset = EnemyDataAsset;
 
 
-	// EnemySpawnDiretor에서 미리 로드된 EnemyDataAsset을 가져와서 Mesh와 Material 설정
+	// EnemySpawnDirector에서 미리 로드된 EnemyDataAsset을 가져와서 Mesh와 Material 설정
 	if (CurrentEnemyDataAsset)
 	{
-		//UEnemyDataAsset* EnemyDataAsset = Cast<UEnemyDataAsset>(EnemyData.EnemyPrimaryDataAsset.Get());
-		USkeletalMesh* DA_Mesh = CurrentEnemyDataAsset->EnemyMesh.Get();
-		UMaterialInterface* DA_Material = CurrentEnemyDataAsset->EnemyMaterial.Get();
-
-		GetMesh()->EmptyOverrideMaterials(); /// 기존에 사용하던 Material 제거
-		GetMesh()->SetSkeletalMesh(DA_Mesh);
-		GetMesh()->SetMaterial(0, DA_Material);
+		ApplyPresentationFromDataAsset(*CurrentEnemyDataAsset, false, false);
 
 		HitEnemySoundId = CurrentEnemyDataAsset->HitEnemySoundId;
 		HitEnemyNiagaraId = CurrentEnemyDataAsset->HitEnemyNiagaraId;
@@ -262,26 +266,7 @@ bool ABaseEnemyCharacter::TryInitializePreparedEnemy(const FPrimaryAssetId& Defi
 	bPreparedSwift = Values.bSwift;
 	ElementCombatComp->InitializeElementResistance(Values.Resistances);
 
-	USkeletalMeshComponent* Presentation = GetMesh();
-	Presentation->EmptyOverrideMaterials();
-	Presentation->SetSkeletalMesh(Definition->EnemyMesh.Get(), true);
-	if (Definition->EnemyMaterial.IsValid())
-	{
-		Presentation->SetMaterial(0, Definition->EnemyMaterial.Get());
-	}
-	FTransform Offset = Definition->MeshOffset;
-	if (Values.bSwift)
-	{
-		Offset.SetScale3D(Offset.GetScale3D() * Definition->SwiftMeshScale);
-	}
-	Presentation->SetRelativeTransform(Offset);
-	if (UAnimSequence* Walk = Definition->WalkAnimation.Get())
-	{
-		Presentation->PlayAnimation(Walk, true);
-		PreparedWalkReferenceSpeed = Definition->WalkReferenceSpeed;
-		Presentation->SetPlayRate(0.f);
-		Presentation->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
-	}
+	ApplyPresentationFromDataAsset(*Definition, true, Values.bSwift);
 
 	bEnemyDataInitialized = IsActiveEnemyGeneration(Life) && !IsActorBeingDestroyed();
 	return bEnemyDataInitialized;
@@ -315,12 +300,126 @@ void ABaseEnemyCharacter::DiscardPreparedReward()
 	PreparedRewardRecipient.Reset();
 }
 
+USceneComponent* ABaseEnemyCharacter::GetActivePresentationComponent() const
+{
+	if (CurrentEnemyDataAsset && CurrentEnemyDataAsset->UsesStaticMeshPresentation() && StaticPresentationMesh)
+	{
+		return StaticPresentationMesh.Get();
+	}
+	return GetMesh();
+}
+
+void ABaseEnemyCharacter::ResetStaticPresentationMesh()
+{
+	if (!StaticPresentationMesh)
+	{
+		return;
+	}
+
+	StaticPresentationMesh->EmptyOverrideMaterials();
+	StaticPresentationMesh->SetStaticMesh(nullptr);
+	StaticPresentationMesh->SetRelativeTransform(FTransform::Identity);
+	StaticPresentationMesh->SetHiddenInGame(true);
+	StaticPresentationMesh->SetVisibility(false);
+}
+
+void ABaseEnemyCharacter::ApplyPresentationFromDataAsset(const UEnemyDataAsset& Definition, bool bApplyPreparedAnimation, bool bIsSwift)
+{
+	USkeletalMeshComponent* SkeletalPresentation = GetMesh();
+	FTransform Offset = Definition.MeshOffset;
+	if (bIsSwift && FMath::IsFinite(Definition.SwiftMeshScale) && Definition.SwiftMeshScale > 0.f)
+	{
+		Offset.SetScale3D(Offset.GetScale3D() * Definition.SwiftMeshScale);
+	}
+
+	const auto ApplyMaterialAndTint = [&Definition](UMeshComponent* TargetMesh)
+	{
+		if (!TargetMesh)
+		{
+			return;
+		}
+		TargetMesh->EmptyOverrideMaterials();
+		if (UMaterialInterface* OverrideMat = Definition.EnemyMaterial.Get())
+		{
+			TargetMesh->SetMaterial(0, OverrideMat);
+		}
+		if (Definition.bApplyTintColor)
+		{
+			UMaterialInterface* BaseMat = TargetMesh->GetMaterial(0);
+			if (BaseMat)
+			{
+				UMaterialInstanceDynamic* MID = TargetMesh->CreateAndSetMaterialInstanceDynamicFromMaterial(0, BaseMat);
+				if (MID)
+				{
+					const FName ParamName = Definition.TintColorParameterName.IsNone()
+						? FName(TEXT("Color"))
+						: Definition.TintColorParameterName;
+					MID->SetVectorParameterValue(ParamName, Definition.TintColor);
+				}
+			}
+		}
+	};
+
+	if (Definition.UsesStaticMeshPresentation())
+	{
+		// 스켈레탈 메시는 숨기고 정적/도형 메시 컴포넌트를 활성화 (자식 상태이상 FX는 유지)
+		if (SkeletalPresentation)
+		{
+			SkeletalPresentation->Stop();
+			SkeletalPresentation->SetAnimation(nullptr);
+			SkeletalPresentation->EmptyOverrideMaterials();
+			SkeletalPresentation->SetSkeletalMesh(nullptr);
+			SkeletalPresentation->SetHiddenInGame(true, false);
+			SkeletalPresentation->SetVisibility(false, false);
+			SkeletalPresentation->SetComponentTickEnabled(false);
+		}
+		PreparedWalkReferenceSpeed = 0.f;
+
+		if (StaticPresentationMesh)
+		{
+			StaticPresentationMesh->SetStaticMesh(Definition.StaticEnemyMesh.Get());
+			ApplyMaterialAndTint(StaticPresentationMesh.Get());
+			StaticPresentationMesh->SetRelativeTransform(Offset);
+			StaticPresentationMesh->SetHiddenInGame(false);
+			StaticPresentationMesh->SetVisibility(true);
+		}
+		return;
+	}
+
+	// 스켈레탈 메시 외형 적용 및 정적 메시 컴포넌트 정리
+	ResetStaticPresentationMesh();
+	if (SkeletalPresentation)
+	{
+		SkeletalPresentation->SetHiddenInGame(false, false);
+		SkeletalPresentation->SetVisibility(true, false);
+		SkeletalPresentation->SetComponentTickEnabled(true);
+		SkeletalPresentation->SetSkeletalMesh(Definition.EnemyMesh.Get(), bApplyPreparedAnimation);
+		ApplyMaterialAndTint(SkeletalPresentation);
+		if (bApplyPreparedAnimation)
+		{
+			SkeletalPresentation->SetRelativeTransform(Offset);
+			if (UAnimSequence* Walk = Definition.WalkAnimation.Get())
+			{
+				SkeletalPresentation->PlayAnimation(Walk, true);
+				PreparedWalkReferenceSpeed = Definition.WalkReferenceSpeed;
+				SkeletalPresentation->SetPlayRate(0.f);
+				SkeletalPresentation->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+			}
+			else
+			{
+				PreparedWalkReferenceSpeed = 0.f;
+			}
+		}
+	}
+}
+
 void ABaseEnemyCharacter::ReleasePreparedPresentation()
 {
 	if (!PreparedAssetLease)
 	{
 		return;
 	}
+	ResetStaticPresentationMesh();
 	USkeletalMeshComponent* Presentation = GetMesh();
 	Presentation->Stop();
 	Presentation->SetAnimation(nullptr);
@@ -331,6 +430,8 @@ void ABaseEnemyCharacter::ReleasePreparedPresentation()
 	Presentation->SetAnimationMode(Defaults->GetAnimationMode());
 	Presentation->SetAnimInstanceClass(Defaults->GetAnimClass());
 	Presentation->VisibilityBasedAnimTickOption = Defaults->VisibilityBasedAnimTickOption;
+	Presentation->SetHiddenInGame(false, false);
+	Presentation->SetVisibility(true, false);
 	AttackRangeCollision->SetBoxExtent(GetClass()->GetDefaultObject<ABaseEnemyCharacter>()->AttackRangeCollision->GetUnscaledBoxExtent(), false);
 	PreparedWalkReferenceSpeed = 0.f;
 	if (UNiagaraComponent* Aura = PreparedSwiftAura.Get())
@@ -433,6 +534,9 @@ void ABaseEnemyCharacter::ActivateActor_Implementation()
 	GetWorldTimerManager().ClearTimer(AttackTimerHandle);
 	SetActorEnableCollision(false);
 	SetActorHiddenInGame(false);
+	ResetStaticPresentationMesh();
+	GetMesh()->SetHiddenInGame(false, false);
+	GetMesh()->SetVisibility(true, false);
 	GetMesh()->SetComponentTickEnabled(true);
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
@@ -481,7 +585,7 @@ bool ABaseEnemyCharacter::MarkEnemyCombatReady()
 		if (bPreparedSwift && CurrentEnemyDataAsset && CurrentEnemyDataAsset->SwiftAura.IsValid())
 		{
 			PreparedSwiftAura = UEffectSubsystem::SpawnAttachedNiagara(
-				GetMesh(), CurrentEnemyDataAsset->SwiftAura.Get());
+				GetActivePresentationComponent(), CurrentEnemyDataAsset->SwiftAura.Get());
 		}
 	}
 	else if (ABaseEnemyAIController* AI = Cast<ABaseEnemyAIController>(GetController()))
