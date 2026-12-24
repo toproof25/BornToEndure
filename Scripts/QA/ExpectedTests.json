@@ -1198,6 +1198,44 @@
       "expectedOutcome": "Pass"
     },
     {
+      "nativeId": "BornToEndure.Stats.MultiPetInstanceSeparation",
+      "scenarioId": null,
+      "owner": "Game flow and session",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/PetCombatStatsTests.cpp#FPetMultiInstanceCombatStatsTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Test-owned isolated world verifying two same-species Pet GUIDs sharing weapon, skill, explosion effect, and status DoT attribution plus kill counts",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.Stats.ResetTeardownAndUIFormat",
+      "scenarioId": null,
+      "owner": "User interface",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/PetCombatStatsTests.cpp#FPetCombatStatsResetAndUITest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Test-owned isolated world verifying ACombatPlayerState run reset, EndPlay teardown, and UGameStatusRowWidget display formatting",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
       "nativeId": "BornToEndure.Combat.Receiver",
       "scenarioId": null,
       "owner": "Combat and weapons",

@@ -101,7 +101,8 @@ void UStatusWeaponEffectDataAsset::ExecuteOnHit(FWeaponEffectExecution& Executio
 {
 	if (const UCombatStatusEffectDataAsset* Status = StatusDefinition.Get(); IsValid(Status))
 	{
-		if (Execution.ApplyStatus(Status->EffectSpec, &Status->LoopCue, &Status->TickCue))
+		if (Execution.ApplyStatusWithMetadata(Status->EffectSpec, Status->GetFName(), Status->DisplayName,
+			&Status->LoopCue, &Status->TickCue))
 		{
 			if (const AActor* TargetActor = Execution.GetHit().Target.Actor.Get(); IsValid(TargetActor))
 			{

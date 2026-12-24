@@ -29,6 +29,12 @@ public:
 		const FCombatStatusEffectSpec& Spec,
 		const FPresentationCue* LoopCue = nullptr,
 		const FPresentationCue* TickCue = nullptr) const;
+	bool ApplyStatusWithMetadata(
+		const FCombatStatusEffectSpec& Spec,
+		FName StatusSourceId,
+		const FText& StatusDisplayName,
+		const FPresentationCue* LoopCue = nullptr,
+		const FPresentationCue* TickCue = nullptr) const;
 
 	bool CanCreateChild(float DamageMultiplier) const;
 	/** 후보를 탐색하고 실제로 제출할 단일 자식 요청으로 수신 가능 여부를 검사합니다. */

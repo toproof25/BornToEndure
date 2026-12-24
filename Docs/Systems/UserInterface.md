@@ -74,8 +74,8 @@ flowchart TD
 | **Store** | `UItemStoreWidget` | `ADefaultPlayerController` (Z=50) | `NativeOnInitialized`, `NativeDestruct` (`Shutdown`) | `PetListBox`, `TitleText`, `GoldText`, `ItemHorizontalBox`, `RerollButton`, `CloseButton`, `ItemTooltipWidget` | `PetEntryWidgetClass`, `EntryWidgetClass` |
 | **Store** | `UItemStoreEntryWidget` | `UItemStoreWidget` | `NativeOnInitialized` | `SelectionBorder`, `ItemSlotWidget`, `PriceText`, `PurchaseButton` | — |
 | **Game Over** | `UGameOverWidget` | `UPlayerHUDWidget` | `NativeOnInitialized`, `NativeDestruct` | `ExitDescriptionText`, `ExitButton` | — |
-| **Game Over** | `UGameStatusWidget` | `UPlayerHUDWidget` | `NativeDestruct` | `GameStatusList` (`UVerticalBox`) | `GameStatusRowWidgetClass` |
-| **Game Over** | `UGameStatusRowWidget` | `UGameStatusWidget` | None | `Icon`, `Name`, `TotalCount`, `TotalDamage` | — |
+| **Game Over** | `UGameStatusWidget` | `UPlayerHUDWidget` | `NativeDestruct` | `GameStatusList` (`UVerticalBox`); `BindWidgetOptional`: `RunSummaryText` (`UTextBlock`) | `GameStatusRowWidgetClass` |
+| **Game Over** | `UGameStatusRowWidget` | `UGameStatusWidget` | None | `Icon`, `Name`, `TotalCount`, `TotalDamage`; `BindWidgetOptional`: `BreakdownList` (`UVerticalBox`), `BreakdownSummaryText` (`UTextBlock`) | — |
 
 ---
 
@@ -104,9 +104,9 @@ flowchart TD
    - Displays player Gold (`BindCurrency` → `OnGoldChanged`), owned Pets (`UPetEntryWidget`, no auto-select), up to 3 offers (`UItemStoreEntryWidget`), and hover/click tooltip (`UPetItemTooltipWidget`).
    - All business logic (reroll, Pet selection, async purchase, gold deduction, close) delegates back to `ADefaultPlayerController`.
 5. **Game Over & Damage Breakdown (`UGameOverWidget`, `UGameStatusWidget`, `UGameStatusRowWidget`):**
-   - Both subscribe to `UPlayerHealthComponent::OnPlayerDeath`.
+   - Both subscribe to `UPlayerHealthComponent::OnPlayerDeath` (`UGameStatusWidget` holds `TWeakObjectPtr` references to `UPlayerHealthComponent` and `ACombatPlayerState` and unbinds prior delegates on re-init and `NativeDestruct`).
    - `UGameOverWidget::OnGameOver` shows the panel and switches to `SetUIInputMode(this, true)`; `ExitButton` calls `ADefaultPlayerController::TravelToLobbyLevel()`.
-   - `UGameStatusWidget::UpdateGameStatus` reads `ACombatPlayerState::GetPetDamageStats()` and populates `UGameStatusRowWidget` rows.
+   - `UGameStatusWidget::UpdateGameStatus` reads `ACombatPlayerState::GetSortedPetInstanceCombatStats()` (sorted descending by total damage, then kills, then ordinal), updates optional `RunSummaryText` with total run kills and damage, resolves each Pet's icon via `UItemPoolSubsystem::GetPetDataRowByID`, appends `#1`/`#2` ordinals when multiple instances share a species, and populates `UGameStatusRowWidget::InitializeWithPetStats` (showing kills, total damage, and descending per-source breakdown rows tagged by `Weapon`, `ActiveSkill`, `WeaponEffect`, and `StatusEffect` in `BreakdownList` or programmatic `BreakdownSummaryText` fallback). When only legacy `GetPetDamageStats()` data is present, it falls back cleanly to `InitializeWidget`. `/Game/UI/GameOver/WBP_GameStatusWidget` wires `RunSummaryText` + `ScrollBox_0` -> `GameStatusList`, and `/Game/UI/GameOver/WBP_GameStatusRowWidget` wires `BreakdownList`.
 
 ---
 
@@ -119,8 +119,7 @@ flowchart TD
   - `UGameOverWidget` binds `ExitButton->OnClicked` in `NativeOnInitialized` (once) but unbinds it in `NativeDestruct` (every removal from viewport).
   - `UPetItemWidget` never clears `PetWeaponSlotWidget` when switching to a weaponless Pet, does not check `bIsHovered` in `HandleItemSlotHovered` (unconditionally calling `UpdateTooltip` on both hover and unhover and never hiding `PetItemTooltipWidget`), and does not unbind dynamically created stat slots before `ClearChildren()`.
   - `UPetStatWidget::AddStatRow` calls `GetFont()`/`SetFont()` on `LabelTextBlock`/`ValueTextBlock` before null-checking them.
-  - `UGameStatusWidget` passes `nullptr` icon and hardcoded `0` kill count to `UGameStatusRowWidget`, truncates `float` damage to `int32`, and omits a null check on `GameStatusRowWidgetClass`.
-  - Several widgets hold raw non-`UPROPERTY()` pointers to UObjects (`UPlayerExpBarWidget::PlayerExperienceComp`, `UGameOverWidget::PlayerHealthComp`, `UGameStatusWidget::PlayerHealthComp`/`CombatPlayerState`, `UItemEntryWidget::ParentWidget`, `ULevelUpRewardWidget::SelectedPetWidget`/`SelectedItemWidget`, and non-`UPROPERTY` `TObjectPtr` `UPlayerHealthBarWidget::PlayerHealthComp`).
+  - Several widgets hold raw non-`UPROPERTY()` pointers to UObjects (`UPlayerExpBarWidget::PlayerExperienceComp`, `UGameOverWidget::PlayerHealthComp`, `UItemEntryWidget::ParentWidget`, `ULevelUpRewardWidget::SelectedPetWidget`/`SelectedItemWidget`, and non-`UPROPERTY` `TObjectPtr` `UPlayerHealthBarWidget::PlayerHealthComp`). (`UGameStatusWidget` was migrated to `TWeakObjectPtr`.)
 
 ---
 

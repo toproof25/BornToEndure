@@ -7,6 +7,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DamageEvents.h"
 #include "GameplayTagContainer.h"
+#include "Data/CombatStatisticsTypes.h"
 
 class AActor;
 class ABaseEnemyCharacter;
@@ -55,12 +56,17 @@ struct BORNTOENDURE_API FCombatDamageContext
 
 	void CapturePlayerCredit(const AActor* Source);
 	FName SourcePetRowName = NAME_None;
+	FText SourcePetDisplayName;
 	FGuid SourcePetInstanceId;
 	/** 발사 시 고정한 진영과 Pet 이외의 출처 인스턴스입니다. */
 	ECombatSide SourceSide = ECombatSide::Unspecified;
 	FGuid SourceInstanceId;
 	FGameplayTag Element;
 	ECombatAttackOrigin Origin = ECombatAttackOrigin::BasicAttack;
+	/** 통계 집계를 위한 피해 출처 분류·식별자·표시 이름입니다. */
+	ECombatDamageSourceCategory DamageSourceCategory = ECombatDamageSourceCategory::Unknown;
+	FName DamageSourceId = NAME_None;
+	FText DamageSourceDisplayName;
 	FCombatTargetRef Target;
 
 	ECombatSide GetSourceSide() const;

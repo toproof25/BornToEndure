@@ -22,7 +22,10 @@
 #include "Combat/WeaponEffectAssetPreloader.h"
 
 #include "Subsystem/EffectSubsystem.h"
+#include "Subsystem/ItemPoolSubsystem.h"
 #include "Subsystem/ObjectPoolSubsystem.h"
+#include "Engine/GameInstance.h"
+#include "Data/DataTableRow/PetDataRow.h"
 
 #include "Interface/PetStatProviderInterface.h"
 #include "Interface/PetItemProviderInterface.h"
@@ -503,6 +506,25 @@ bool UPetCombatComponent::TryUseActiveSkillWithGeneration(const FCombatTargetRef
 	Attack.DamageContext.SourcePetRowName = Pet->GetPetRowName();
 	Attack.DamageContext.Target = Target;
 	Attack.DamageContext.Origin = ECombatAttackOrigin::Direct;
+	Attack.DamageContext.DamageSourceCategory = ECombatDamageSourceCategory::ActiveSkill;
+	Attack.DamageContext.DamageSourceId = !Skill->SkillId.IsNone() ? Skill->SkillId : Skill->GetFName();
+	Attack.DamageContext.DamageSourceDisplayName = !Skill->DisplayName.IsEmpty()
+		? Skill->DisplayName
+		: FText::FromName(Attack.DamageContext.DamageSourceId);
+	if (UWorld* World = GetWorld(); World && World->GetGameInstance())
+	{
+		if (UItemPoolSubsystem* Pool = World->GetGameInstance()->GetSubsystem<UItemPoolSubsystem>())
+		{
+			if (const FPetDataRow* PetRow = Pool->GetPetDataRowByID(Pet->GetPetRowName()))
+			{
+				Attack.DamageContext.SourcePetDisplayName = PetRow->Name;
+			}
+		}
+	}
+	if (Attack.DamageContext.SourcePetDisplayName.IsEmpty())
+	{
+		Attack.DamageContext.SourcePetDisplayName = FText::FromName(Pet->GetPetRowName());
+	}
 
 	const FInstancedStruct& Effect = Skill->Effects[0];
 	const auto* Projectile = Effect.GetPtr<FPetSkillProjectileEffect>();
@@ -1183,6 +1205,43 @@ FPetAttackInfo UPetCombatComponent::BuildAttackInfo() const
 	DamageContext.SourcePetInstanceId = Pet->GetPetInstanceId();
 	DamageContext.SourceSide = ECombatSide::PlayerSide;
 	DamageContext.Element = DefaultWeaponClassTest->GetAttackElement();
+	DamageContext.DamageSourceCategory = ECombatDamageSourceCategory::Weapon;
+
+	// 무기 및 펫 표시 이름·식별자를 공격 문맥에 고정
+	const UPetItemComponent* ItemComp = Pet->GetItemComponent();
+	const FName EquippedWeaponRow = IsValid(ItemComp) ? ItemComp->GetEquippedWeaponRowName() : NAME_None;
+	const UPetWeaponItemDataAsset* WeaponAssetForStats = DefaultWeaponClassTest->GetEffectAssetLease()
+		? DefaultWeaponClassTest->GetEffectAssetLease()->GetWeapon()
+		: nullptr;
+	DamageContext.DamageSourceId = !EquippedWeaponRow.IsNone()
+		? EquippedWeaponRow
+		: (IsValid(WeaponAssetForStats) ? WeaponAssetForStats->GetFName() : DefaultWeaponClassTest->GetClass()->GetFName());
+
+	if (UWorld* World = GetWorld(); World && World->GetGameInstance())
+	{
+		if (UItemPoolSubsystem* Pool = World->GetGameInstance()->GetSubsystem<UItemPoolSubsystem>())
+		{
+			if (const FPetDataRow* PetRow = Pool->GetPetDataRowByID(Pet->GetPetRowName()))
+			{
+				DamageContext.SourcePetDisplayName = PetRow->Name;
+			}
+			if (!EquippedWeaponRow.IsNone())
+			{
+				if (const FWeaponItemDataRow* WeaponRow = Pool->GetWeaponItemDataRowByID(EquippedWeaponRow))
+				{
+					DamageContext.DamageSourceDisplayName = WeaponRow->ItemText.Name;
+				}
+			}
+		}
+	}
+	if (DamageContext.SourcePetDisplayName.IsEmpty())
+	{
+		DamageContext.SourcePetDisplayName = FText::FromName(Pet->GetPetRowName());
+	}
+	if (DamageContext.DamageSourceDisplayName.IsEmpty())
+	{
+		DamageContext.DamageSourceDisplayName = FText::FromName(DamageContext.DamageSourceId);
+	}
 
 	// 준비된 장착 효과를 이번 공격에 고정
 	Info.AssetLease = DefaultWeaponClassTest->GetEffectAssetLease();
