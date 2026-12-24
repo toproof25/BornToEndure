@@ -752,6 +752,7 @@ FCombatHitResult ABaseEnemyCharacter::CommitCombatHit(float Amount, const FComba
 	if (bPetSource && (!bPrepared || bOwned))
 	{
 		EnemyRewardPayload.RegisterDamage(Context.SourcePetRowName, Result.AppliedDamage);
+		EnemyRewardPayload.RegisterInstanceDamage(Context, Result.AppliedDamage);
 	}
 
 	const bool bLethal = CurrentHealth <= 0.f;
@@ -776,6 +777,10 @@ FCombatHitResult ABaseEnemyCharacter::CommitCombatHit(float Amount, const FComba
 		bCanAttack = false;
 		LastKilledGeneration = Generation;
 		EnemyRewardPayload.KillerPetId = bPetSource ? Context.SourcePetRowName : NAME_None;
+		EnemyRewardPayload.KillerPetInstanceId = (bPetSource && (!bPrepared || bOwned)) ? Context.SourcePetInstanceId : FGuid();
+		EnemyRewardPayload.KillerPetDisplayName = (bPetSource && (!bPrepared || bOwned))
+			? (!Context.SourcePetDisplayName.IsEmpty() ? Context.SourcePetDisplayName : FText::FromName(Context.SourcePetRowName))
+			: FText::GetEmpty();
 		GetWorldTimerManager().ClearTimer(AttackTimerHandle);
 		DeathListeners = OnEnemyDeathConfirmed;
 		if (bPrepared && bOwned)

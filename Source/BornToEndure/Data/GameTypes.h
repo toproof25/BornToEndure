@@ -12,6 +12,8 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Delegates/Delegate.h"
+#include "Data/CombatDamageEvent.h"
+#include "Data/CombatStatisticsTypes.h"
 #include "Data/DataTableRow/ItemDataRow.h"
 
 #include "GameTypes.generated.h"
@@ -38,7 +40,10 @@ struct BORNTOENDURE_API FEnemyRewardPayload
 
 	// Pet 정보 취합할 때 사용
 	FName KillerPetId = NAME_None;
+	FGuid KillerPetInstanceId;
+	FText KillerPetDisplayName;
 	FPetDamageMap PetDamageMap;
+	TMap<FGuid, FPetInstanceCombatStats> PetInstanceContributions;
 	float TotalDamageReceiced = 0.f;
 
 	//FGameplayTagContainer KillTags;
@@ -53,7 +58,10 @@ struct BORNTOENDURE_API FEnemyRewardPayload
 		ExpReward = 0.f;
 		GoldReward = 0;
 		KillerPetId = NAME_None;
+		KillerPetInstanceId.Invalidate();
+		KillerPetDisplayName = FText::GetEmpty();
 		PetDamageMap.Empty();
+		PetInstanceContributions.Empty();
 		TotalDamageReceiced = 0.f;
 	}
 
@@ -64,6 +72,48 @@ struct BORNTOENDURE_API FEnemyRewardPayload
 			PetDamageMap.FindOrAdd(DamageCauser) += DamageAmount;
 			TotalDamageReceiced += DamageAmount;
 		}
+	}
+
+	/** 개별 Pet 인스턴스(GUID)와 구체적 피해 출처(무기/스킬/무기 효과/상태이상)별로 기여 피해를 누적합니다. */
+	void RegisterInstanceDamage(const FCombatDamageContext& Context, float DamageAmount)
+	{
+		if (!Context.SourcePetInstanceId.IsValid() || !FMath::IsFinite(DamageAmount) || DamageAmount <= 0.f)
+		{
+			return;
+		}
+
+		FPetInstanceCombatStats& Stats = PetInstanceContributions.FindOrAdd(Context.SourcePetInstanceId);
+		Stats.PetInstanceId = Context.SourcePetInstanceId;
+		if (Stats.PetRowName.IsNone() && !Context.SourcePetRowName.IsNone())
+		{
+			Stats.PetRowName = Context.SourcePetRowName;
+		}
+		if (Stats.PetDisplayName.IsEmpty())
+		{
+			Stats.PetDisplayName = !Context.SourcePetDisplayName.IsEmpty()
+				? Context.SourcePetDisplayName
+				: FText::FromName(Context.SourcePetRowName);
+		}
+
+		ECombatDamageSourceCategory ResolvedCategory = Context.DamageSourceCategory;
+		FName ResolvedId = Context.DamageSourceId;
+		if (ResolvedCategory == ECombatDamageSourceCategory::Unknown)
+		{
+			if (Context.Origin == ECombatAttackOrigin::DamageOverTime)
+			{
+				ResolvedCategory = ECombatDamageSourceCategory::StatusEffect;
+			}
+			else if (Context.Origin == ECombatAttackOrigin::EffectChild || Context.Origin == ECombatAttackOrigin::AreaTick)
+			{
+				ResolvedCategory = ECombatDamageSourceCategory::WeaponEffect;
+			}
+			else if (Context.Origin == ECombatAttackOrigin::BasicAttack)
+			{
+				ResolvedCategory = ECombatDamageSourceCategory::Weapon;
+			}
+		}
+
+		Stats.AddDamage(ResolvedCategory, ResolvedId, Context.DamageSourceDisplayName, DamageAmount, 1);
 	}
 };
 

@@ -99,6 +99,12 @@ public:
 
     FGuid GetLastAddedInstanceId() const { return LastAddedInstanceId; }
 
+	/** 현재 장착 중인 무기의 DataTable 행 이름을 반환합니다. 미장착 시 NAME_None입니다. */
+	FName GetEquippedWeaponRowName() const
+	{
+		return EquippedWeaponItem.IsSet() ? EquippedWeaponItem->ItemDataHandle.ItemRowName : NAME_None;
+	}
+
 	/**
 	 * @brief Stat Modifier를 추가하고 해당 스탯을 재계산 후 최종 스탯 캐싱
 	 * @param Modifier StatModifier 구조체로, 어떤 스탯에 어떤 방식으로 얼마만큼의 증감할 지 정의함 (AttackPower +10% 등)

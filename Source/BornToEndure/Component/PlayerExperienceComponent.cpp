@@ -89,12 +89,22 @@ void UPlayerExperienceComponent::BeginEnemyRewardRun(const FGuid& RunId)
 	{
 		return;
 	}
+	const bool bHadPreviousRun = EnemyRewardRun.IsValid();
 	ClearEnemyBonuses();
 	EnemyRewardRun = RunId;
 	bEnemyRewardRunOpen = true;
 	LastSpawnSequence = 0;
 	OpenEnemyRewards.Reset();
 	CommittedEnemyRewards.Reset();
+
+	// 이전 런에서 새 런으로 전환할 때 전투 통계를 안전하게 초기화
+	if (bHadPreviousRun)
+	{
+		if (ACombatPlayerState* PS = Cast<ACombatPlayerState>(GetOwner()))
+		{
+			PS->ResetCombatStats();
+		}
+	}
 }
 
 void UPlayerExperienceComponent::EndEnemyRewardRun(const FGuid& RunId)
@@ -297,8 +307,8 @@ void UPlayerExperienceComponent::ApplyEnemyReward(const FEnemyRewardPayload& Pay
 
 	if (TObjectPtr<ACombatPlayerState> PS = Cast<ACombatPlayerState>(GetOwner()))
 	{
-		// PlayerState로 통계 데이터 전송
-		PS->UpdateDamageStats(Payload.KillerPetId, Payload.PetDamageMap, Payload.TotalDamageReceiced);
+		// PlayerState로 Pet 인스턴스별 세부 통계 및 레거시 행별 피해 통계 전송
+		PS->RecordEnemyRewardStats(Payload);
 	}
 
 }

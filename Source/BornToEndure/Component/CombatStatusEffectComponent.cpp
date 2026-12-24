@@ -456,6 +456,16 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 		Tick.DamageContext = Record->Source;
 		Tick.DamageContext.Origin = ECombatAttackOrigin::DamageOverTime;
 		Tick.DamageContext.Element = Damage.Element;
+		Tick.DamageContext.DamageSourceCategory = ECombatDamageSourceCategory::StatusEffect;
+		if (Tick.DamageContext.DamageSourceId.IsNone() || Record->Source.DamageSourceCategory != ECombatDamageSourceCategory::StatusEffect)
+		{
+			Tick.DamageContext.DamageSourceId = Record->Spec.StatusTag.GetTagName();
+			Tick.DamageContext.DamageSourceDisplayName = FText::FromName(Tick.DamageContext.DamageSourceId);
+		}
+		else if (Tick.DamageContext.DamageSourceDisplayName.IsEmpty())
+		{
+			Tick.DamageContext.DamageSourceDisplayName = FText::FromName(Tick.DamageContext.DamageSourceId);
+		}
 		Tick.AttackInstanceId = FGuid::NewGuid();
 		Tick.DamageBeforeTargetModifiers = static_cast<float>(FMath::Min(
 			Periodic.DamagePerStack * Record->Stacks, static_cast<double>(MAX_flt)));

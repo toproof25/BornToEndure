@@ -8,6 +8,7 @@
 #include "Combat/CombatReceiver.h"
 #include "Combat/RootAttackRuntimeState.h"
 #include "Combat/WeaponAreaActor.h"
+#include "Data/CombatStatusEffectTypes.h"
 #include "Data/CombatTypes.h"
 #include "Data/WeaponEffectDataAsset.h"
 #include "Engine/OverlapResult.h"
@@ -121,8 +122,31 @@ bool FWeaponEffectExecution::ApplyStatus(
 	const FPresentationCue* LoopCue,
 	const FPresentationCue* TickCue) const
 {
-	return bExecutionAuthorized && CanApplyStatus()
-		&& Cast<ICombatReceiver>(Hit.Target.Actor.Get())->TryApplyCombatStatusWithCues(Spec, Context, LoopCue, TickCue);
+	return ApplyStatusWithMetadata(Spec, Spec.StatusTag.GetTagName(), FText::GetEmpty(), LoopCue, TickCue);
+}
+
+bool FWeaponEffectExecution::ApplyStatusWithMetadata(
+	const FCombatStatusEffectSpec& Spec,
+	FName StatusSourceId,
+	const FText& StatusDisplayName,
+	const FPresentationCue* LoopCue,
+	const FPresentationCue* TickCue) const
+{
+	if (!bExecutionAuthorized || !CanApplyStatus())
+	{
+		return false;
+	}
+
+	// 주기 피해(DoT) 귀속을 위해 상태이상 출처 메타데이터를 문맥 사본에 기록
+	FCombatDamageContext StatusContext = Context;
+	StatusContext.DamageSourceCategory = ECombatDamageSourceCategory::StatusEffect;
+	StatusContext.DamageSourceId = !StatusSourceId.IsNone() ? StatusSourceId : Spec.StatusTag.GetTagName();
+	StatusContext.DamageSourceDisplayName = !StatusDisplayName.IsEmpty()
+		? StatusDisplayName
+		: FText::FromName(StatusContext.DamageSourceId);
+
+	return Cast<ICombatReceiver>(Hit.Target.Actor.Get())->TryApplyCombatStatusWithCues(
+		Spec, StatusContext, LoopCue, TickCue);
 }
 
 bool FWeaponEffectExecution::CanCreateChild(float DamageMultiplier) const
@@ -396,6 +420,9 @@ FCombatAttackSpec FWeaponEffectExecutor::MakeChildSpec(const FCombatAttackSpec& 
 	Child.DamageContext = Context;
 	Child.DamageContext.SourceSide = Context.GetSourceSide();
 	Child.DamageContext.Origin = Origin;
+	Child.DamageContext.DamageSourceCategory = ECombatDamageSourceCategory::WeaponEffect;
+	Child.DamageContext.DamageSourceId = Definition.GetFName();
+	Child.DamageContext.DamageSourceDisplayName = FPetInstanceCombatStats::FormatWeaponEffectDisplayName(Definition.GetFName());
 	Child.DamageContext.AttackId.Invalidate();
 	Child.DamageContext.Target = {};
 	Child.DamageBeforeTargetModifiers = Damage;
