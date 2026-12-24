@@ -1,6 +1,6 @@
 # BornToEndure — Living System Documentation Index
 
-**Latest topic · 2026-12-21** — [Pet combat, content authoring and progression](./Plans/GameplayProgressionContext.md) · Planning context only.
+**Latest topic · 2026-12-24** — [Gameplay Cycle Foundation & Playtest Balance Pass](./Plans/GameplayCycleFoundation/INDEX.md#7-progress-record-sole-record) (`Focused-Tested` on `feat/gameplay-balance-tuning`; next planned task: Unified Presentation Cue Struct analysis & Delivery A plan). Historical planning baseline: [Pet combat, content authoring and progression](./Plans/GameplayProgressionContext.md).
 
 > **Provenance:** Source-verified against Unreal Engine **5.8** (`BornToEndure.uproject`) on branch `feat/pet-ai-system` (`HEAD` `80d08a6`, including uncommitted Pet AI StateTree, `ReducePetCommand` (`PetCommandPolicy`), `PetStateTreeTasks`, P04 Return/Navigation, and `BornToEndurePetAITests` worktree changes).
 > **Authority Rule:** Source code and assets remain authoritative for implementation facts; observed runtime results are authoritative for execution claims. Blueprint graphs, `.uasset` row/property values and PIE behavior remain unverified wherever current inspection or execution evidence is unavailable. See [Development Environment](./Reference/DevelopmentEnvironment.md) for backend capabilities and limitations.

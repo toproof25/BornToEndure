@@ -32,15 +32,15 @@
 
 Drive Folder: `https://drive.google.com/drive/folders/1eF0ErXBsPn3o0vqbE-WaulQfI70XXVHX`
 
-| Sheet / Table | Spreadsheet ID | Verified Snapshot (2026-12-23) | Planned Action |
+| Sheet / Table | Spreadsheet ID | Verified Snapshot (2026-12-24 Balance Pass) | Sync Status |
 |---|---|---|---|
-| `CT_WaveDifficulty` | `1hfe39yv0nB2M0gOLHrqjPgvo3FYld38efNgnNI-Qw2A` | 30 wave rows × 6 multipliers (`Health`, `Attack`, `Defense`, `Speed`, `Exp`, `Gold`) | Reuse as-is |
-| `DT_EnemyData` | `19nCthTNc32xeeiPMLF1sowbE3qGZN38H3Ejj5oQDecg` | `Test_1..3` + `Enemy_Slime` (40 HP, 1 XP, 2g), `Enemy_Cactus` (80 HP, 2 XP, 4g), `Enemy_SlimeRunner` (25 HP, 1 XP, 2g) | Expand with diverse test enemies in C05 |
-| `DT_EnemySpawnWave` | `1deiuFnL64aHI6PhHnqQJksaM2UHG09aOrG0dCXv7qkc` | `Wave_01`–`Wave_03` (`bFinalWave=TRUE` on `Wave_03`, 60 s each) | Adjust/expand waves in C05 |
-| `DT_Pet` | `13omT6Kt4S0fIiN5NOIMIaoIgBcfbbwfsu4e7SQ-fEeU` | `Pet_01` (`DA_Pet_AI_Pilot`), `Pet_02` (`DA_Pet_Test_02`) | Add diverse test Pets in C05 |
-| `DT_StatItem` | `1G8bDNE5VLpEmA5RSor7tYxLXgwBpeGEDgNoSj-TgguQ` | 16 rows updated (2026-12-24): `bDebugOnly` (`FALSE`) column added, `ItemCost` set (`15`–`30`g), UTF-8 Korean `ItemText` restored | Applied in-place & saved to `/Game/Data/DataTableRow/DT_StatItem` (2026-12-24) |
-| `DT_WeaponItem` | `1OCNn_N3rLFS1dpkb7zay8BFP7u8jDX6wFGc4fjpbMbk` | 5 normal weapons (`10–50g`) + 3 `bDebugOnly=TRUE` test weapons | Add diverse test weapons in C05 |
-| `CT_PlayerLevelExp` *(created)* | `1QJr9qpbM2MQKO2bXU42A9k5_NkftCiDdheIvw6uCfE0` | Created & moved into `UE DataTables` (2026-12-24): row `RequiredExp`, Levels 1–20 (`10`→`750`) | Created & saved `/Game/Data/CurveTable/CT_PlayerLevelExp` and bound on `/Game/Core/BP_CombatPlayerState` (2026-12-24) |
+| `CT_WaveDifficulty` | `1hfe39yv0nB2M0gOLHrqjPgvo3FYld38efNgnNI-Qw2A` | 30 wave rows × 6 multipliers (`Health`, `Attack`, `Defense`, `Speed`, `Exp`, `Gold`) | Audited — 100% parity, unchanged |
+| `DT_EnemyData` | `19nCthTNc32xeeiPMLF1sowbE3qGZN38H3Ejj5oQDecg` | `Test_1..3` preserved (clean UTF-8 text) + `Enemy_Slime` (`55 HP / 8 Atk / 0 Def / 4 XP / 3g`), `Enemy_Cactus` (`110 HP / 13 Atk / 25 Def / 8 XP / 6g`), `Enemy_SlimeRunner` (`35 HP / 9 Atk / 0 Def / 390 Spd / 5 XP / 4g`) | Synced Sheets ↔ `/Game/Data/DataTableRow/DT_EnemyData` |
+| `DT_EnemySpawnWave` | `1deiuFnL64aHI6PhHnqQJksaM2UHG09aOrG0dCXv7qkc` | `Wave_01`–`Wave_03` (`bFinalWave=TRUE` on `Wave_03`, `60s / 1.0s / max 50`) | Audited — 100% parity, unchanged |
+| `DT_Pet` | `13omT6Kt4S0fIiN5NOIMIaoIgBcfbbwfsu4e7SQ-fEeU` | `Pet_01` (`불꽃 슬라임` → `DA_Pet_AI_Pilot`), `Pet_02` (`수호 거북` → `DA_Pet_Test_02`), clean UTF-8 Korean | Synced Sheets ↔ `/Game/Data/DataTableRow/DT_Pet` (+ Pet DAs tuned) |
+| `DT_StatItem` | `1G8bDNE5VLpEmA5RSor7tYxLXgwBpeGEDgNoSj-TgguQ` | 16 rows rebalanced (`bDebugOnly=FALSE`, `ItemCost` `45`–`105`g, scaled `StatModifiers`, `PoisonSet` tag wired, clean UTF-8 Korean) | Synced Sheets ↔ `/Game/Data/DataTableRow/DT_StatItem` |
+| `DT_WeaponItem` | `1OCNn_N3rLFS1dpkb7zay8BFP7u8jDX6wFGc4fjpbMbk` | 5 normal weapons (`75`–`115`g) + 3 `bDebugOnly=TRUE` test weapons, zero mojibake, descriptions matched to verified `DA_Weapon_*` | Synced Sheets ↔ `/Game/Data/DataTableRow/DT_WeaponItem` |
+| `CT_PlayerLevelExp` | `1QJr9qpbM2MQKO2bXU42A9k5_NkftCiDdheIvw6uCfE0` | Single `RequiredExp` row, Levels 1–20 (`32`→`1280`), bound on `BP_CombatPlayerState` | Synced Sheets ↔ `/Game/Data/CurveTable/CT_PlayerLevelExp` |
 
 ---
 
@@ -102,3 +102,11 @@ See [Architecture.md](Architecture.md) for ownership, contracts, FX matrix, and 
   - **Audited — No Mutation Needed:** `DT_EnemySpawnWave` (3 rows) and `CT_WaveDifficulty` (6 rows × 30 waves) matched 100%. `DT_Pet` (2 rows), `DT_WeaponItem` (8 rows), and `DT_EnemyData` (6 rows) matched 100% on all numeric/tag/asset fields; existing clean Korean text in Unreal was preserved because those three Google Sheets still contain mojibake strings.
   - **BP Binding Completed (2026-12-24 KST):** Added `UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Experience", meta = (AllowPrivateAccess = "true"))` to `ACombatPlayerState::PlayerExperienceComponent` (`CombatPlayerState.h`). After user rebuild and manual binding in `/Game/Core/BP_CombatPlayerState`, live `unreal-mcp` readback verified `levelExpCurve = (/Game/Data/CurveTable/CT_PlayerLevelExp.CT_PlayerLevelExp, RequiredExp)`, `is_dirty=false`, and `CT_PlayerLevelExp` referencer link.
   - **Remaining C05 Work:** Configure `BP_BornToEndureGameModeBase` (`bAutoStartGameOnBeginPlay`), author diverse test DA/DT content, and run unassisted one-cycle PIE verification.
+- **2026-12-24 KST — Lightweight Playtest Balance Pass (`feat/gameplay-balance-tuning`) — `Focused-Tested`.**
+  - Tuned cohesive playtest progression across Google Sheets (`UE DataTables`) first and synced in-place to Unreal Editor assets (`DT_EnemyData`, `DT_Pet`, `CT_PlayerLevelExp`, `DT_StatItem`, `DT_WeaponItem`, `DA_Pet_AI_Pilot`, `DA_Pet_Test_02`), auditing `DT_EnemySpawnWave` and `CT_WaveDifficulty` as harmonized without mutation.
+  - Restored clean UTF-8 Korean with zero mojibake across all 7 Google Sheets and verified UTF-16LE / binary float32 persistence in all saved `.uasset` files (`is_dirty=false`, `LogCSVImportFactory` `0 Problems`, all icons/DAs/referencers and `BP_CombatPlayerState.PlayerExperienceComponent.LevelExpCurve` preserved).
+  - **Native QA Evidence (`BTEAutomationLogic` NullRHI):** Initial run [Summary.json](../../../Saved/QA/Runs/20261224T034628204Z-BTEAutomationLogic-99be9c11/Summary.json) identified 5 `DA_Pet_Test_02` legacy test-contract assertions (`AttackSpeed >= 2.05`, `FireDamageBonus=0.1`, `IceDamageBonus=0.2`, `CriticalDamage=1.5`, no `Combat.Element.Normal` resistance); after adjusting `DA_Pet_Test_02` (`ATK 11`, `AtkSpd 2.2`, `MaxHP 300`, `Def 40`, `WaterRes 0.25`, `IceRes 0.15`), linked retry [Summary.json](../../../Saved/QA/Runs/20261224T041318721Z-BTEAutomationLogic-5ec3e98b/Summary.json) passed **`72/72`** (`30` clean + `42` `passedWithWarnings`, `0` failed, `0` errors, `Cleanup=Passed`).
+  - **Pending Manual Checks:** Attended PIE playtest of Wave 1–3+ pacing, starter Pet role feel (`불꽃 슬라임` vs `수호 거북`), level-up cadence, and Merchant Store purchasing.
+  - **Design Premise & Next Planned Milestone (2026-12-24 KST):**
+    - Confirmed Pet weapon premise: Pets treat equipped weapons as internal combat-behavior slots only (no external handheld weapon mesh/attachment visibility planned).
+    - **Next Task:** **Unified Presentation Cue Struct** (unifying the dual legacy `FPrimaryAssetId` `USoundDataAsset`/`UNiagaraDataAsset` + `UEffectSubsystem` cue pipeline and the C03 direct `TSoftObjectPtr<UNiagaraSystem|USoundBase>` cue slots into one shared, reusable cue struct across Enemy, Pet, Weapon, Projectile, Weapon Effects, Active Skills, and Status Effects). Starts with branch-management verification (`feat/gameplay-balance-tuning` uncommitted changes vs `main`), followed by read-only code/asset analysis and a Delivery A approval plan.

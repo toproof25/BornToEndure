@@ -22,7 +22,7 @@ All runtime DataTables are loaded either via `UBornToEndureGameInstance` into `U
 
 - **`FItemDataHandle`** (`Source/BornToEndure/Data/DataTableRow/ItemDataRow.h`): Lightweight value reference (`EItemType ItemType`, `FName ItemRowName`) passed across `UItemPoolSubsystem`, UI widgets (`UItemEntryWidget`, `UItemStoreWidget`, `UPetItemSlotWidget`), `ADefaultPlayerController`, and `UPetManagerComponent::TryGiveItemToPet`.
 - **`CT_WaveDifficulty`** (`Content/Data/CurveTable/CT_WaveDifficulty.uasset`): Bound via `FCurveTableRowHandle` (`HealthCurve`, `GoldCurve`, `ExpCurve`, `AttackCurve`, `DefenseCurve`, `SpeedCurve`) on `ABornToEndureGameModeBase` to evaluate `FWaveDifficultyValues` per wave. See [Game Flow and Session](../Systems/GameFlowAndSession.md).
-- **`CT_PlayerLevelExp`** (`Content/Data/CurveTable/CT_PlayerLevelExp.uasset`, Google Sheet `1QJr9qpbM2MQKO2bXU42A9k5_NkftCiDdheIvw6uCfE0`, verified 2026-12-24 KST via `unreal-mcp`: single `RequiredExp` row, Lv 1–20 = `10`→`750`): Bound via `UPlayerExperienceComponent::LevelExpCurve` (`RequiredExp` row) to scale required player EXP per level, falling back to `DefaultMaxExpForLevelUp` (`6000.f`) when unset. See [Player and Progression](../Systems/PlayerAndProgression.md).
+- **`CT_PlayerLevelExp`** (`Content/Data/CurveTable/CT_PlayerLevelExp.uasset`, Google Sheet `1QJr9qpbM2MQKO2bXU42A9k5_NkftCiDdheIvw6uCfE0`, verified 2026-12-24 KST via `unreal-mcp`: single `RequiredExp` row, Lv 1–20 = `32`→`1280`): Bound via `UPlayerExperienceComponent::LevelExpCurve` (`RequiredExp` row) to scale required player EXP per level, falling back to `DefaultMaxExpForLevelUp` (`6000.f`) when unset. See [Player and Progression](../Systems/PlayerAndProgression.md).
 
 ---
 
@@ -135,4 +135,9 @@ Configured in `Config/DefaultEngine.ini`:
 ## 5. Validation and Limitations
 
 - **Source-confirmed:** All row structs, DataAsset UPROPERTY definitions, `PrimaryAssetType` paths, GameplayTags, and custom collision channels above are verified directly from C++ headers and `Config/*.ini`.
-- **Unverified (UE-MCP unavailable during the original inspection):** Actual row keys/values inside `DT_*.uasset`, curve keys inside `CT_WaveDifficulty.uasset`, asset property assignments inside `DA_*.uasset`, and Blueprint collision preset overrides on `BP_*` actors were not inspected.
+- **Live-verified (2026-12-24 KST via `unreal-mcp` & `gsheets` CLI, branch `feat/gameplay-balance-tuning`):**
+  - All 7 tables (`DT_EnemyData` 6 rows, `DT_Pet` 2 rows, `DT_StatItem` 16 rows, `DT_WeaponItem` 8 rows, `DT_EnemySpawnWave` 3 rows, `CT_WaveDifficulty` 6×30 keys, `CT_PlayerLevelExp` `RequiredExp` Lv 1–20 = `32`→`1280`) verified 1:1 between Google Sheets (`UE DataTables`) and saved `.uasset` files (`is_dirty=false`, clean UTF-8/UTF-16LE Korean text, preserved referencers and icons).
+  - Starter Pet DataAssets verified and saved: `DA_Pet_AI_Pilot` (`Pet_01` Fire striker: `ATK 16`, `MaxHP 220`, `Def 15`, `CritRate 0.15`, `CritDmg 1.5`, `AtkSpd 2.0`, `MoveSpd 480`, `FireBonus 0.15`, `FireRes 0.25`) and `DA_Pet_Test_02` (`Pet_02` Guardian/Support: `ATK 11`, `MaxHP 300`, `Def 40`, `CritRate 0.5`, `CritDmg 1.5`, `AtkSpd 2.2`, `MoveSpd 430`, `FireBonus 0.1`, `IceBonus 0.2`, `WaterRes 0.25`, `IceRes 0.15`), with `ReturnSettings`/`RoamSettings`/`CombatSettings` and `ST_PetCommand` unchanged.
+  - `/Game/Core/BP_CombatPlayerState` `PlayerExperienceComponent.LevelExpCurve` verified bound to `CT_PlayerLevelExp` / `RequiredExp`.
+  - Automated regression `BTEAutomationLogic` NullRHI passed (`72/72`, 0 errors, `Cleanup=Passed`; run `20261224T041318721Z-BTEAutomationLogic-5ec3e98b`).
+- **Remaining unverified:** Blueprint collision preset overrides on `BP_*` actors and live interactive PIE playtest feel remain pending manual verification.
