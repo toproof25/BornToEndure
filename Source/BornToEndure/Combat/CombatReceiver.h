@@ -12,6 +12,7 @@
 struct FCombatStatusEffectSpec;
 struct FCombatHitResolver;
 struct FCombatHitDispatch;
+struct FPresentationCue;
 
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))
 class UCombatReceiver : public UInterface
@@ -29,6 +30,15 @@ public:
 	virtual ECombatSide GetCombatSide() const = 0;
 	virtual bool WasCombatGenerationKilled(uint32 Generation) const { return false; }
 	virtual bool TryApplyCombatStatus(const FCombatStatusEffectSpec& Spec, const FCombatDamageContext& Context) { return false; }
+	/** 선택적 지속·주기 틱 연출 큐를 함께 전달해 상태이상을 적용합니다. */
+	virtual bool TryApplyCombatStatusWithCues(
+		const FCombatStatusEffectSpec& Spec,
+		const FCombatDamageContext& Context,
+		const FPresentationCue* LoopCue,
+		const FPresentationCue* TickCue)
+	{
+		return TryApplyCombatStatus(Spec, Context);
+	}
 	virtual bool SupportsCombatStatus() const { return false; }
 	static ECombatSide GetSide(const AActor* Actor);
 

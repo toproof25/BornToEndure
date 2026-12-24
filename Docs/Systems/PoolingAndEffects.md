@@ -21,7 +21,8 @@ This system provides two world-scoped runtime infrastructure subsystems that dec
 |---|---|---|
 | `UObjectPoolSubsystem` (`UWorldSubsystem`) | Manages class-keyed actor pools, `UsePoolCount` reference counts, and `RetiringPoolClasses` deferred cleanup | `Source/BornToEndure/Subsystem/ObjectPoolSubsystem.h`, `Source/BornToEndure/Subsystem/ObjectPoolSubsystem.cpp` |
 | `IPoolable` (`UInterface`) | Blueprint-native contract (`ActivateActor`, `DeactivateActor`) required by pooled actors | `Source/BornToEndure/Interface/Poolable.h`, `Source/BornToEndure/Interface/Poolable.cpp` |
-| `UEffectSubsystem` (`UWorldSubsystem`) | Reference-counted `PrimaryAssetId` preloading/unloading and location-based Sound/Niagara spawning | `Source/BornToEndure/Subsystem/EffectSubsystem.h`, `Source/BornToEndure/Subsystem/EffectSubsystem.cpp` |
+| `UEffectSubsystem` (`UWorldSubsystem`) | Unified `FPresentationCue` playback helpers (`PlayCueAtLocation`, `PlayCueWithLegacyFallback`, `SpawnAttachedNiagara`, `SpawnAttachedCue`, `SpawnPersistentCueAtLocation`, `ApplyCueToComponents`), `AreCombatCuesEnabled`, `Deinitialize` cleanup, and legacy `PrimaryAssetId` ref-counted preloading/unloading | `Source/BornToEndure/Subsystem/EffectSubsystem.h`, `Source/BornToEndure/Subsystem/EffectSubsystem.cpp` |
+| `FPresentationCue` (`USTRUCT`) | Shared optional cue slot (`Niagara`, `Sound`, `LocationOffset`, `NiagaraScale`, `VolumeMultiplier`, `PitchMultiplier`) with non-blocking path collection and legacy channel fallback merging | `Source/BornToEndure/Data/PresentationCueTypes.h`, `Source/BornToEndure/Data/PresentationCueTypes.cpp` |
 | `ANiagaraEffect` (`AActor`, `IPoolable`) | Stub/legacy poolable Niagara actor (empty `ActivateActor`/`DeactivateActor`, commented-out `OnSystemFinished` hook) | `Source/BornToEndure/Item/Niagara/NiagaraEffect.h`, `Source/BornToEndure/Item/Niagara/NiagaraEffect.cpp` |
 | `USoundDataAsset` / `UNiagaraDataAsset` | `UPrimaryDataAsset` wrappers for sound and Niagara assets | `Source/BornToEndure/Data/SoundDataAsset.h`, `Source/BornToEndure/Data/NiagaraDataAsset.h` |
 
@@ -78,14 +79,20 @@ Key behavioral contracts:
 
 Prepared Enemies retain the wave streamable bundle through retirement. The XP component owns a shared pool reference for `AEnemyGoldPickup`, tracks pending bonus claims and releases its reference at run teardown. Pickup collection and expiry close the actor's sequence and disable collision before settling. Prepared death cues are detached from the recycled Enemy.
 
-### 3.2 `UEffectSubsystem` Preloading and Playback
+### 3.2 `UEffectSubsystem` Unified Cue Playback and Legacy Preloading
 
-- **Reference-counted preloading (`PreloadEffectAssets` / `UnloadEffectAssets`):**
+- **Unified `FPresentationCue` playback (preferred path):**
+  - `PlayCueAtLocation` / `PlayCueWithLegacyFallback` check `AreCombatCuesEnabled(World)` and `!World->bIsTearingDown`, resolve only already-loaded soft assets (`.Get()` — no blocking load), spawn Niagara with `ENCPoolMethod::AutoRelease`, `LocationOffset`, and `NiagaraScale`, and play Sound with `VolumeMultiplier` and `PitchMultiplier`.
+  - `PlayCueWithLegacyFallback` prefers unified `FPresentationCue` channels and falls back per empty channel to legacy `FPrimaryAssetId` (`USoundDataAsset`/`UNiagaraDataAsset`).
+  - `SpawnAttachedNiagara` / `SpawnAttachedCue` handle attached VFX (e.g., Enemy `SwiftAura` and `UCombatStatusEffectComponent` persistent `LoopCue` attachments) and `SpawnPersistentCueAtLocation` handles caller-owned persistent cues (e.g., `APetSkillHealingAreaActor`, `bAutoDestroy = false`, `ENCPoolMethod::None`). Under `WITH_DEV_AUTOMATION_TESTS`, `SpawnAttachedNiagara` creates a transient non-auto-destroy `UNiagaraComponent` when `GIsAutomationTesting && !FApp::CanEverRender()` so `-NullRHI` automation can verify attachment, reuse, replacement, and teardown contracts without altering rendered or Shipping builds.
+  - `ApplyCueToComponents` configures pooled/component-based actors (`ABaseProjectile`, `APetSkillProjectile`, `AWeaponAreaActor`), guarding `SetRelativeLocation` to non-root components so actor world coordinates are never displaced.
+- **Reference-counted legacy preloading (`PreloadEffectAssets` / `UnloadEffectAssets` / `Deinitialize`):**
   - Stored in `TMap<FPrimaryAssetId, FLoadedAsset> PreloadAsset`, where `FLoadedAsset` holds `TSharedPtr<FStreamableHandle> StreamableHandle` and `int32 Count`.
   - Repeated calls for the same `FPrimaryAssetId` increment `Count` without creating new handles.
   - `UnloadEffectAssets` decrements `Count`; when `Count <= 0`, it calls `StreamableHandle->ReleaseHandle()`, `UAssetManager::Get().UnloadPrimaryAsset(PrimaryAssetId)`, and removes the map entry.
-  - Callers include `ABaseProjectile` for registered impact cues, `ABaseEnemyCharacter`, `UPetCombatComponent` and legacy `ABaseEnemy`. In the P02 worktree, prepared weapon and projectile cues check `IsCueLoaded` before playback. Weapon leases retain available cues and required effect dependencies through impact and live areas. See [Combat, Weapons, and Skills](./CombatWeaponsAndSkills.md#33-async-asset-preloading-and-lease-ownership).
-- **Location playback (`SpawnSoundAtLocation` / `SpawnNiagaraAtLocation`):**
+  - `Deinitialize()` releases all remaining `PreloadAsset` handles and calls `UAssetManager::Get().UnloadPrimaryAsset` when `UAssetManager::IsInitialized()`, then clears `PreloadAsset`.
+  - Legacy callers include `ABaseProjectile`, `ABaseEnemyCharacter`, `ABaseWeapon` (legacy fallback), and legacy `ABaseEnemy`. Prepared weapon and projectile cues check `IsCueLoaded` before legacy playback. Weapon leases retain available cues and required effect dependencies through impact and live areas. See [Combat, Weapons, and Skills](./CombatWeaponsAndSkills.md#33-async-asset-preloading-and-lease-ownership).
+- **Legacy location playback (`SpawnSoundAtLocation` / `SpawnNiagaraAtLocation`):**
   - Constructs `FPrimaryAssetId("SoundDataAsset", SoundName)` or `FPrimaryAssetId("NiagaraDataAsset", NiagaraName)`.
   - Fast path: If `UAssetManager::Get().GetPrimaryAssetObject(AssetId)` is already loaded, plays immediately (`UGameplayStatics::PlaySoundAtLocation` or `UNiagaraFunctionLibrary::SpawnSystemAtLocation` with `bAutoDestroy=true`, `bAutoActivate=true`, `ENCPoolMethod::AutoRelease`, `bPreCullCheck=true`).
   - Async fallback: Calls `AssetManager.LoadPrimaryAsset(AssetId)` and binds `FStreamableDelegate::CreateUObject(this, &UEffectSubsystem::OnSoundLoaded / OnNiagaraLoaded, AssetId, Location)` to play upon completion.
@@ -94,11 +101,11 @@ Prepared Enemies retain the wave streamable bundle through retirement. The XP co
 
 ## 4. Contracts, Ownership, and Dependencies
 
-- **World lifetime & `UEffectSubsystem` teardown gap:** Both `UObjectPoolSubsystem` and `UEffectSubsystem` are `UWorldSubsystem` instances, so their containers are per-`UWorld`. However, `UEffectSubsystem` does **not** override `Deinitialize()` and does **not** track or cancel pending async fallback loads: any entries remaining in `PreloadAsset` at world teardown do not call `UAssetManager::UnloadPrimaryAsset`, and on-demand fallback loads (`LoadPrimaryAsset` with default `bManageActiveHandle = true`) remain retained in the engine-global `UAssetManager` indefinitely.
+- **World lifetime & `UEffectSubsystem` teardown:** Both `UObjectPoolSubsystem` and `UEffectSubsystem` are `UWorldSubsystem` instances, so their containers are per-`UWorld`. `UEffectSubsystem::Deinitialize()` releases all remaining `PreloadAsset` handles and unloads their primary assets on world teardown; on-demand legacy fallback loads (`LoadPrimaryAsset` with default `bManageActiveHandle = true`) remain unmanaged until legacy `FPrimaryAssetId` wrappers are retired in Phase 2.
 - **C++ `IPoolable` & spawn collision constraints:** `UObjectPoolSubsystem::InitializePoolForClass` and `RequestPoolActor` use C++ `Cast<IPoolable>` (rejecting Blueprint-only `IPoolable` implementations, unlike `ReturnPoolActor`'s `ImplementsInterface`), and `InitializePoolForClass` spawns at `ZeroVector` with default collision handling (unlike pool growth, which uses `AlwaysSpawn`).
 - **GC note (observed static behavior):** `UObjectPoolSubsystem::ActorPools` (`TMap<TSubclassOf<AActor>, TArray<AActor*>>`), `PoolSizes`, and `UsePoolCount` are not marked `UPROPERTY()`, while `RetiringPoolClasses` is `UPROPERTY(Transient)`. Pooled actors remain alive because they are spawned in the `UWorld`'s level actor list, and `IsValid()` checks guard most access paths.
 - **Sound playback:** Resident and asynchronously resolved sounds use `OnSoundLoaded`. After validating the data asset and sound, it passes `USoundDataAsset::VolumeMultiplier` to `UGameplayStatics::PlaySoundAtLocation`, including enemy hit and death cues. Other wrapper settings remain unused by this call.
-- **Manual comparison:** `UEffectSubsystem::AreCombatCuesEnabled` defaults to true. A Development Editor PIE world can suppress location sound and Niagara requests and their completion callbacks, attached Swift auras, weapon explosions and direct Pet skill and healing area cues. Only presentation is skipped. Asset leases, contact, healing timers, damage, pickup meshes and settlement stay active. See [manual comparison](../Reference/TestingAndDebugging.md#manual-combat-cue-comparison).
+- **Manual comparison:** `UEffectSubsystem::AreCombatCuesEnabled` defaults to true. A Development Editor PIE world can suppress location sound and Niagara requests and their completion callbacks, attached Swift auras, persistent status `LoopCue`/`TickCue` visuals, weapon explosions and direct Pet skill and healing area cues. Only presentation is skipped. Asset leases, contact, status gameplay/DoT/stat modifiers, healing timers, damage, pickup meshes and settlement stay active. See [manual comparison](../Reference/TestingAndDebugging.md#manual-combat-cue-comparison).
 - **Debug & stats integration:** `UDebugImGuiComponent` inspects `UObjectPoolSubsystem::GetActorPools()` directly and `UEffectSubsystem::GetPreloadAssetCounts()`, intentionally avoiding `UObjectPoolSubsystem::GetPoolStats()` because `GetPoolStats()` counts null/invalid array entries as active (`AFireWeapon` and `AEnemySpawner` are the actual callers of `GetPoolStats()`). See [Testing and Debugging](../Reference/TestingAndDebugging.md).
 
 ---
@@ -127,8 +134,6 @@ Prepared Enemies retain the wave streamable bundle through retirement. The XP co
    - `UEffectSubsystem::SpawnSoundAtLocation` and `SpawnNiagaraAtLocation` are bound as receivers to:
      - `ABaseEnemyCharacter::OnEnemyHitSound` / `OnEnemyHitNiagara` — see [Enemies and Status Effects](./EnemiesAndStatusEffects.md#5-delegates-and-events)
      - `ABaseProjectile::OnProjectileHitSound` / `OnProjectileHitNiagara` — see [Combat, Weapons, and Skills](./CombatWeaponsAndSkills.md#5-delegates-and-events)
-     - `ABaseWeapon::SoundDelegate` / `NiagaraDelegate` — see [Combat, Weapons, and Skills](./CombatWeaponsAndSkills.md#5-delegates-and-events)
-     - `UPetCombatComponent::SoundDelegate` / `NiagaraDelegate` — see [Combat, Weapons, and Skills](./CombatWeaponsAndSkills.md#5-delegates-and-events)
 
 ---
 

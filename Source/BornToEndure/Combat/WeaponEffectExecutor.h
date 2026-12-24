@@ -25,7 +25,10 @@ public:
 	const FCombatHitResult& GetHit() const { return Hit; }
 	const FCombatDamageContext& GetSource() const { return Context; }
 	bool CanApplyStatus() const;
-	bool ApplyStatus(const FCombatStatusEffectSpec& Spec) const;
+	bool ApplyStatus(
+		const FCombatStatusEffectSpec& Spec,
+		const FPresentationCue* LoopCue = nullptr,
+		const FPresentationCue* TickCue = nullptr) const;
 
 	bool CanCreateChild(float DamageMultiplier) const;
 	/** 후보를 탐색하고 실제로 제출할 단일 자식 요청으로 수신 가능 여부를 검사합니다. */
@@ -33,7 +36,7 @@ public:
 	/** 공통 발동 게이트를 통과한 후 준비한 요청을 최대 한 번 제출합니다. */
 	FCombatHitResult HitSelectedTarget();
 	void HitRadialTargets(float RadiusCm, float DamageMultiplier, bool bRequireClearPath,
-		float KnockbackSpeedCmPerSecond, UNiagaraSystem* Niagara, USoundBase* Sound);
+		float KnockbackSpeedCmPerSecond, const FPresentationCue& ExplosionCue);
 
 	bool PrepareArea(const UAreaWeaponEffectDataAsset& Area);
 	void ActivateArea(const UAreaWeaponEffectDataAsset& Area);

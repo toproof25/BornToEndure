@@ -18,6 +18,7 @@ class UStaticMeshComponent;
 class UDamageType;
 class UNiagaraComponent;
 class UAudioComponent;
+struct FStreamableHandle;
 struct FTimerHandle;
 struct FPetAttackInfo;
 struct FCombatDeliveryLifetime;
@@ -80,6 +81,8 @@ public:
 	void SetHomingTarget(AActor* NewTarget);
 	/** DA에 지정된 비어 있지 않은 발사체 연출만 일시적으로 덮어씁니다. 풀 반환 시 원복됩니다. */
 	void ApplyPresentationOverrides(const FProjectilePresentationOverrides& Overrides);
+	/** 적중 시 재생할 통합 선택 큐 오버라이드를 지정합니다. 풀 반환 시 초기화됩니다. */
+	void ApplyHitCueOverride(const FPresentationCue& HitCue);
 	/** 적중 시 재생할 선택적 Niagara·Sound 오버라이드를 지정합니다. */
 	void ApplyHitPresentationOverrides(UNiagaraSystem* HitNiagara, USoundBase* HitSound);
 	void FireProjectile(const FProjectileData& ProjectileData, const FPetAttackInfo& AtkInfo, const FVector& Direction);
@@ -105,8 +108,13 @@ protected:
 
 	FPetAttackInfo CurrentAttackInfo;
 
+	/** 비행 연출 컴포넌트에 큐를 적용하기 전 BP 기본 스냅샷을 확보합니다. */
+	void ApplyTravelCue(const FPresentationCue& TravelCue, bool bApplyEmptyAssets);
+
 public:
-	/** 준비 단계에서 발사체 기본값의 피격 FX 경로를 조회합니다. */
+	/** 준비 단계에서 발사체 기본값의 통합 피격 큐 경로를 조회합니다. */
+	void AppendOptionalCuePaths(TArray<FSoftObjectPath>& OutPaths) const;
+	/** 준비 단계에서 발사체 기본값의 레거시 피격 FX 경로를 조회합니다. */
 	void AppendImpactEffectAssetIds(TArray<FPrimaryAssetId>& OutIds) const;
 
 private:
@@ -120,11 +128,19 @@ private:
 	FOnProjectileHitSound OnProjectileHitSound;
 	FOnProjectileHitNiagara OnProjectileHitNiagara;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Projectile | Effects | Sound", meta = (AllowedTypes = "SoundDataAsset"))
+	/** 발사체 BP 기본 적중 연출 큐입니다. DA 오버라이드가 비어 있을 때 사용합니다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Projectile | Presentation")
+	FPresentationCue DefaultHitCue;
+
+	/** @deprecated DefaultHitCue로 대체. 기존 BP 호환 폴백 전용입니다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Projectile | Legacy", meta = (AllowedTypes = "SoundDataAsset"))
 	FPrimaryAssetId HitSoundId;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Projectile | Effects | Niagara", meta = (AllowedTypes = "NiagaraDataAsset"))
+	/** @deprecated DefaultHitCue로 대체. 기존 BP 호환 폴백 전용입니다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Projectile | Legacy", meta = (AllowedTypes = "NiagaraDataAsset"))
 	FPrimaryAssetId HitNiagaraId;
+
+	TSharedPtr<FStreamableHandle> DefaultHitCueLoadHandle;
 
 	// 풀 반환 시 BP 기본값을 복구하기 위한 초기 스냅샷과 1회 발사 오버라이드
 	UPROPERTY(Transient)
@@ -136,9 +152,14 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<USoundBase> DefaultTravelSound = nullptr;
 
+	FVector DefaultNiagaraRelativeLocation = FVector::ZeroVector;
+	FVector DefaultNiagaraRelativeScale = FVector::OneVector;
+	float DefaultAudioVolumeMultiplier = 1.0f;
+	float DefaultAudioPitchMultiplier = 1.0f;
+
 	bool bDefaultPresentationCaptured = false;
-	TWeakObjectPtr<UNiagaraSystem> ActiveHitNiagaraOverride;
-	TWeakObjectPtr<USoundBase> ActiveHitSoundOverride;
+	FPresentationCue ActiveHitCueOverride;
+	bool bHasActiveHitCueOverride = false;
 
 	void CaptureDefaultPresentation();
 	void RestoreDefaultPresentation();

@@ -7,6 +7,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
+#include "Data/PresentationCueTypes.h"
 #include "EnemyDataAsset.generated.h"
 
 class USkeletalMesh;
@@ -48,21 +49,34 @@ public:
 	UPROPERTY(EditAnywhere, meta = (AssetBundles = "Game"))
 	TSoftObjectPtr<UStaticMesh> BonusGoldMesh;
 
-	UPROPERTY(EditAnywhere)
+	/** 피격·사망 시 재생할 통합 선택 연출 큐입니다. 비어 있는 채널만 레거시 PrimaryAssetId로 폴백합니다. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+	FPresentationCue HitCue;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+	FPresentationCue DeathCue;
+
+	/** @deprecated HitCue로 대체. 기존 .uasset 호환 폴백 전용입니다. */
+	UPROPERTY(EditAnywhere, Category = "Presentation|Legacy", meta = (AllowedTypes = "SoundDataAsset"))
 	FPrimaryAssetId HitEnemySoundId;
 
-	UPROPERTY(EditAnywhere)
+	/** @deprecated HitCue로 대체. 기존 .uasset 호환 폴백 전용입니다. */
+	UPROPERTY(EditAnywhere, Category = "Presentation|Legacy", meta = (AllowedTypes = "NiagaraDataAsset"))
 	FPrimaryAssetId HitEnemyNiagaraId;
 
-
-	UPROPERTY(EditAnywhere)
+	/** @deprecated DeathCue로 대체. 기존 .uasset 호환 폴백 전용입니다. */
+	UPROPERTY(EditAnywhere, Category = "Presentation|Legacy", meta = (AllowedTypes = "SoundDataAsset"))
 	FPrimaryAssetId DeathEnemySoundId;
 
-	UPROPERTY(EditAnywhere)
+	/** @deprecated DeathCue로 대체. 기존 .uasset 호환 폴백 전용입니다. */
+	UPROPERTY(EditAnywhere, Category = "Presentation|Legacy", meta = (AllowedTypes = "NiagaraDataAsset"))
 	FPrimaryAssetId DeathEnemyNiagaraId;
 
 	/** Game 번들이 준비된 후 필수 외형과 선택한 걷기 애니메이션을 검증합니다. */
 	bool ValidatePreparedPresentation(bool bRequireWalk, FString& OutError) const;
+
+	/** 웨이브 준비 시 비차단 선택 프리로드에 포함할 피격·사망 연출 경로를 수집합니다. */
+	void AppendOptionalCuePaths(TArray<FSoftObjectPath>& OutPaths) const;
 
 	virtual FPrimaryAssetId GetPrimaryAssetId() const override
 	{

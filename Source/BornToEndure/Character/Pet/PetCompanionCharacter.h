@@ -23,6 +23,7 @@ class UPetItemComponent;
 class UPetBaseDataAsset;
 class UStateTree;
 struct FCombatDamageContext;
+struct FPresentationCue;
 
 
 /**
@@ -43,6 +44,11 @@ public:
 	bool IsCombatLifeReady() const override { return IsPetReady() && IsPetAlive(); }
 	ECombatSide GetCombatSide() const override { return ECombatSide::PlayerSide; }
 	bool TryApplyCombatStatus(const FCombatStatusEffectSpec& Spec, const FCombatDamageContext& Context) override;
+	bool TryApplyCombatStatusWithCues(
+		const FCombatStatusEffectSpec& Spec,
+		const FCombatDamageContext& Context,
+		const FPresentationCue* LoopCue,
+		const FPresentationCue* TickCue) override;
 	bool SupportsCombatStatus() const override { return true; }
 
 protected:

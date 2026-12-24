@@ -58,6 +58,8 @@ private:
 	FWaveDifficultyValues PreparedDifficulty;
 	TSharedPtr<FStreamableHandle> PendingAssets;
 	TSharedPtr<FStreamableHandle> PreparedAssets;
+	/** 웨이브 준비 완료 후 비차단으로 유지하는 적 피격·사망 선택 연출 핸들입니다. */
+	TSharedPtr<FStreamableHandle> OptionalCueAssets;
 	FTimerHandle SpawnTimer;
 	FRandomStream SpawnRandom;
 	uint64 PreparationGeneration = 0;

@@ -43,18 +43,7 @@ bool APetSkillHealingAreaActor::InitializeArea(APetCompanionCharacter& Source, c
 	GetWorldTimerManager().SetTimer(HealTimer, this, &APetSkillHealingAreaActor::ProcessHealTick, IntervalSeconds, false);
 
 	// 장판 연출과 시전 완료 사운드
-	if (!UEffectSubsystem::AreCombatCuesEnabled(World))
-	{
-		return true;
-	}
-	if (UNiagaraSystem* Niagara = Effect.Niagara.Get())
-	{
-		AreaFx = UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, Niagara, Center);
-	}
-	if (USoundBase* Sound = Effect.Sound.Get())
-	{
-		UGameplayStatics::PlaySoundAtLocation(this, Sound, Center);
-	}
+	AreaFx = UEffectSubsystem::SpawnPersistentCueAtLocation(World, Effect.ResolveSustainedCue(), Center);
 	return true;
 }
 

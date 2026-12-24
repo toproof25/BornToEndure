@@ -17,6 +17,7 @@
 #include "Sound/SoundBase.h"
 #include "Engine/GameInstance.h"
 #include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "Delegates/Delegate.h"
 #include "UObject/PrimaryAssetId.h"
 #include "Component/PetCombatComponent.h"
@@ -104,7 +105,15 @@ void ABaseProjectile::BeginPlay()
 		SphereComp->OnComponentHit.AddDynamic(this, &ABaseProjectile::OnProjectileHit);
 	}
 
-	// 선택적 피격 FX 에셋이 지정된 경우에만 사전 로드
+	// 선택적 기본 통합 피격 큐 비차단 프리로드
+	TArray<FSoftObjectPath> DefaultCuePaths;
+	DefaultHitCue.AppendAssetPaths(DefaultCuePaths);
+	if (!DefaultCuePaths.IsEmpty() && UAssetManager::IsInitialized())
+	{
+		DefaultHitCueLoadHandle = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(DefaultCuePaths));
+	}
+
+	// 선택적 레거시 피격 FX 에셋이 지정된 경우에만 사전 로드
 	if (HitSoundId.IsValid() && !UAssetManager::Get().GetPrimaryAssetPath(HitSoundId).IsNull())
 	{
 		const FPrimaryAssetType SoundAssetType(FName(TEXT("SoundDataAsset")));
@@ -117,7 +126,7 @@ void ABaseProjectile::BeginPlay()
 	}
 
 	OnProjectileHitSound.BindUObject(EffectSubsystem, &UEffectSubsystem::SpawnSoundAtLocation);
-	OnProjectileHitNiagara.BindUObject(EffectSubsystem, &UEffectSubsystem::SpawnNiagaraAtLocation);;
+	OnProjectileHitNiagara.BindUObject(EffectSubsystem, &UEffectSubsystem::SpawnNiagaraAtLocation);
 	CaptureDefaultPresentation();
 }
 
@@ -127,6 +136,14 @@ void ABaseProjectile::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	bImpactHandled = true;
 	++ActivationGeneration;
 	TimerDelegate.Unbind();
+	if (DefaultHitCueLoadHandle.IsValid())
+	{
+		if (DefaultHitCueLoadHandle->IsLoadingInProgress())
+		{
+			DefaultHitCueLoadHandle->CancelHandle();
+		}
+		DefaultHitCueLoadHandle.Reset();
+	}
 	ResetProjectileContext();
 	// 타이머 초기화
 	GetWorld()->GetTimerManager().ClearTimer(LifeSpanTimerHandle);
@@ -191,6 +208,11 @@ void ABaseProjectile::DeactivateActor_Implementation()
 	SetActorHiddenInGame(true);
 	SetActorLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
 	UE_LOG(LogBaseProjectile, Verbose, TEXT("[ABaseProjectile] [P03][DeactivateActor] 반환 완료 탄=%s 세대=%u"), *GetName(), ActivationGeneration);
+}
+
+void ABaseProjectile::AppendOptionalCuePaths(TArray<FSoftObjectPath>& OutPaths) const
+{
+	DefaultHitCue.AppendAssetPaths(OutPaths);
 }
 
 void ABaseProjectile::AppendImpactEffectAssetIds(TArray<FPrimaryAssetId>& OutIds) const
@@ -304,19 +326,42 @@ void ABaseProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* Othe
 	const UEffectSubsystem* Effects = GetWorld()->GetSubsystem<UEffectSubsystem>();
 	if (UEffectSubsystem::AreCombatCuesEnabled(GetWorld()))
 	{
-		if (USoundBase* OverrideSound = ActiveHitSoundOverride.Get(); IsValid(OverrideSound))
+		// 3단계 우선순위(1: DA/스킬 오버라이드 → 2: 발사체 기본 통합 큐 → 3: 레거시 PrimaryAssetId)로 채널별 재생
+		const bool bUseOverrideSound = bHasActiveHitCueOverride && ActiveHitCueOverride.HasSoundAsset();
+		const bool bUseDefaultSound = !bUseOverrideSound && DefaultHitCue.HasSoundAsset();
+		const bool bUseOverrideNiagara = bHasActiveHitCueOverride && ActiveHitCueOverride.HasNiagaraAsset();
+		const bool bUseDefaultNiagara = !bUseOverrideNiagara && DefaultHitCue.HasNiagaraAsset();
+
+		if (bUseOverrideSound)
 		{
-			UGameplayStatics::PlaySoundAtLocation(this, OverrideSound, ImpactLocation);
+			FPresentationCue SoundOnly = ActiveHitCueOverride;
+			SoundOnly.Niagara.Reset();
+			UEffectSubsystem::PlayCueAtLocation(GetWorld(), SoundOnly, ImpactLocation);
+		}
+		else if (bUseDefaultSound)
+		{
+			FPresentationCue SoundOnly = DefaultHitCue;
+			SoundOnly.Niagara.Reset();
+			UEffectSubsystem::PlayCueAtLocation(GetWorld(), SoundOnly, ImpactLocation);
 		}
 		else if (Effects && Effects->IsCueLoaded(HitSoundId))
 		{
 			OnProjectileHitSound.ExecuteIfBound(HitSoundId.PrimaryAssetName, ImpactLocation);
 		}
+
 		if (!IsActorBeingDestroyed() && bProjectileActive && ActivationGeneration == ImpactGeneration)
 		{
-			if (UNiagaraSystem* OverrideNiagara = ActiveHitNiagaraOverride.Get(); IsValid(OverrideNiagara))
+			if (bUseOverrideNiagara)
 			{
-				UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), OverrideNiagara, ImpactLocation);
+				FPresentationCue NiagaraOnly = ActiveHitCueOverride;
+				NiagaraOnly.Sound.Reset();
+				UEffectSubsystem::PlayCueAtLocation(GetWorld(), NiagaraOnly, ImpactLocation);
+			}
+			else if (bUseDefaultNiagara)
+			{
+				FPresentationCue NiagaraOnly = DefaultHitCue;
+				NiagaraOnly.Sound.Reset();
+				UEffectSubsystem::PlayCueAtLocation(GetWorld(), NiagaraOnly, ImpactLocation);
 			}
 			else if (Effects && Effects->IsCueLoaded(HitNiagaraId))
 			{
@@ -337,12 +382,16 @@ void ABaseProjectile::CaptureDefaultPresentation()
 	DefaultStaticMesh = ProjectileMesh ? ProjectileMesh->GetStaticMesh() : nullptr;
 	DefaultTravelNiagara = NiagaraComp ? NiagaraComp->GetAsset() : nullptr;
 	DefaultTravelSound = AudioComp ? AudioComp->Sound : nullptr;
+	DefaultNiagaraRelativeLocation = NiagaraComp ? NiagaraComp->GetRelativeLocation() : FVector::ZeroVector;
+	DefaultNiagaraRelativeScale = NiagaraComp ? NiagaraComp->GetRelativeScale3D() : FVector::OneVector;
+	DefaultAudioVolumeMultiplier = AudioComp ? AudioComp->VolumeMultiplier : 1.0f;
+	DefaultAudioPitchMultiplier = AudioComp ? AudioComp->PitchMultiplier : 1.0f;
 }
 
 void ABaseProjectile::RestoreDefaultPresentation()
 {
-	ActiveHitNiagaraOverride.Reset();
-	ActiveHitSoundOverride.Reset();
+	ActiveHitCueOverride.Reset();
+	bHasActiveHitCueOverride = false;
 	if (!bDefaultPresentationCaptured)
 	{
 		return;
@@ -351,14 +400,30 @@ void ABaseProjectile::RestoreDefaultPresentation()
 	{
 		ProjectileMesh->SetStaticMesh(DefaultStaticMesh);
 	}
-	if (NiagaraComp && NiagaraComp->GetAsset() != DefaultTravelNiagara)
+	if (NiagaraComp)
 	{
-		NiagaraComp->SetAsset(DefaultTravelNiagara);
+		if (NiagaraComp->GetAsset() != DefaultTravelNiagara)
+		{
+			NiagaraComp->SetAsset(DefaultTravelNiagara);
+		}
+		NiagaraComp->SetRelativeLocation(DefaultNiagaraRelativeLocation);
+		NiagaraComp->SetRelativeScale3D(DefaultNiagaraRelativeScale);
 	}
-	if (AudioComp && AudioComp->Sound != DefaultTravelSound)
+	if (AudioComp)
 	{
-		AudioComp->SetSound(DefaultTravelSound);
+		if (AudioComp->Sound != DefaultTravelSound)
+		{
+			AudioComp->SetSound(DefaultTravelSound);
+		}
+		AudioComp->SetVolumeMultiplier(DefaultAudioVolumeMultiplier);
+		AudioComp->SetPitchMultiplier(DefaultAudioPitchMultiplier);
 	}
+}
+
+void ABaseProjectile::ApplyTravelCue(const FPresentationCue& TravelCue, bool bApplyEmptyAssets)
+{
+	CaptureDefaultPresentation();
+	UEffectSubsystem::ApplyCueToComponents(TravelCue, NiagaraComp, AudioComp, bApplyEmptyAssets);
 }
 
 void ABaseProjectile::ApplyPresentationOverrides(const FProjectilePresentationOverrides& Overrides)
@@ -368,21 +433,22 @@ void ABaseProjectile::ApplyPresentationOverrides(const FProjectilePresentationOv
 	{
 		ProjectileMesh->SetStaticMesh(Mesh);
 	}
-	if (UNiagaraSystem* TravelNiagara = Overrides.TravelNiagaraOverride.Get(); IsValid(TravelNiagara) && NiagaraComp)
-	{
-		NiagaraComp->SetAsset(TravelNiagara);
-	}
-	if (USoundBase* TravelSound = Overrides.TravelSoundOverride.Get(); IsValid(TravelSound) && AudioComp)
-	{
-		AudioComp->SetSound(TravelSound);
-	}
-	ApplyHitPresentationOverrides(Overrides.HitNiagaraOverride.Get(), Overrides.HitSoundOverride.Get());
+	ApplyTravelCue(Overrides.TravelCueOverride, false);
+	ApplyHitCueOverride(Overrides.HitCueOverride);
+}
+
+void ABaseProjectile::ApplyHitCueOverride(const FPresentationCue& HitCue)
+{
+	ActiveHitCueOverride = HitCue;
+	bHasActiveHitCueOverride = HitCue.HasAnyAsset();
 }
 
 void ABaseProjectile::ApplyHitPresentationOverrides(UNiagaraSystem* HitNiagara, USoundBase* HitSound)
 {
-	ActiveHitNiagaraOverride = IsValid(HitNiagara) ? HitNiagara : nullptr;
-	ActiveHitSoundOverride = IsValid(HitSound) ? HitSound : nullptr;
+	FPresentationCue Cue;
+	Cue.Niagara = IsValid(HitNiagara) ? HitNiagara : nullptr;
+	Cue.Sound = IsValid(HitSound) ? HitSound : nullptr;
+	ApplyHitCueOverride(Cue);
 }
 
 void ABaseProjectile::SetHomingTarget(AActor* NewTarget)

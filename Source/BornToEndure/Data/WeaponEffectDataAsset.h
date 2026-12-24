@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "Data/PresentationCueTypes.h"
 #include "Data/WeaponEffectTypes.h"
 #include "Engine/DataAsset.h"
 #include "WeaponEffectDataAsset.generated.h"
@@ -105,13 +106,20 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect")
 	bool bRequireClearPath = false;
 
-	/** 충돌점에서 폭발당 한 번 재생할 선택적 시각 효과입니다. */
+	/** 충돌점에서 폭발당 한 번 재생할 통합 선택 연출 큐입니다. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Presentation")
+	FPresentationCue ExplosionCue;
+
+	/** @deprecated ExplosionCue로 대체. 기존 .uasset 호환 폴백 전용입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Legacy")
 	TSoftObjectPtr<UNiagaraSystem> ExplosionNiagara;
 
-	/** 충돌점에서 폭발당 한 번 재생할 선택적 사운드입니다. */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Presentation")
+	/** @deprecated ExplosionCue로 대체. 기존 .uasset 호환 폴백 전용입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Legacy")
 	TSoftObjectPtr<USoundBase> ExplosionSound;
+
+	/** 통합 ExplosionCue와 레거시 폴백 필드를 채널별로 병합합니다. */
+	FPresentationCue ResolveExplosionCue() const;
 
 	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const override;
 	bool SupportsScope(EWeaponProcScope Scope) const override;
@@ -148,11 +156,16 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect")
 	int32 MaxActivePerSourceAndEffect = 3;
 
+	/** 장판 유지 중 재생할 통합 선택 연출 큐입니다. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Presentation")
+	FPresentationCue AreaCue;
+
+	/** @deprecated AreaCue로 대체. 기존 .uasset 호환 폴백 전용입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Legacy")
 	TSoftObjectPtr<UNiagaraSystem> AreaNiagara;
 
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon Effect|Presentation")
-	TSoftObjectPtr<USoundBase> AreaSound;
+	/** 통합 AreaCue와 레거시 AreaNiagara 폴백을 병합합니다. */
+	FPresentationCue ResolveAreaCue() const;
 
 	virtual bool SupportsTrigger(EWeaponEffectTrigger Trigger) const override;
 	bool SupportsScope(EWeaponProcScope Scope) const override;

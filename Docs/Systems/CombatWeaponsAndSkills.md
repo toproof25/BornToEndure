@@ -104,10 +104,10 @@ flowchart TD
 - **`FWeaponEffectAssetPreloader` & `FWeaponEffectAssetLease`:**
   - Invoked via `Request(WeaponPath, AdditionalPaths, OnComplete)` (game-thread checked; always completes asynchronously via `AsyncTask(ENamedThreads::GameThread)`).
   - **Caller retention & cancellation:** Both `AsyncTask` and `RequestAsyncLoad` capture only `TWeakPtr<FWeaponEffectAssetPreloader>`. Callers **must retain** the returned `TSharedPtr` (e.g., `UPetItemComponent`, `UPetManagerComponent`), or loading aborts silently without invoking `OnComplete`. `Cancel()` cancels only handles where `IsLoadingInProgress()` is true before resetting `LoadHandles`.
-  - Iteratively async-loads required weapon, mesh, effects, status and caller-supplied paths, capped at 256. Optional weapon, projectile (`UPetFireWeaponItemDataAsset::ProjectilePresentation` mesh/travel/hit overrides), area (`AreaSound`), status (`ApplyNiagara`/`ApplySound`), and effect cues run in a best-effort batch after required validation. `ABaseProjectile` restores its captured Blueprint default mesh/travel FX on `DeactivateActor_Implementation()` so overrides never leak across pooled shots.
+  - Iteratively async-loads required weapon, mesh, effects, status and caller-supplied paths, capped at 256. Optional unified `FPresentationCue` slots — weapon (`AttackCue`), projectile (`ABaseProjectile::DefaultHitCue`, `UPetFireWeaponItemDataAsset::ProjectilePresentation` `MeshOverride`/`TravelCueOverride`/`HitCueOverride`), explosion (`ExplosionCue`), area (`AreaCue`), status (`ApplyCue`), and legacy fallback IDs/fields — run in a best-effort batch after required validation. `ABaseProjectile` restores its captured Blueprint default mesh, travel assets, relative Niagara transform, and audio volume/pitch multipliers on `DeactivateActor_Implementation()`, and `AWeaponAreaActor` separates its root `USceneComponent` (`AreaRoot`) from `AreaFx`/`AreaAudio` and resets offsets/scales/multipliers on `ResetArea()` so pooled reuse never leaks overrides.
   - On validation success, hands all `FStreamableHandle`s to `TSharedPtr<const FWeaponEffectAssetLease>`, which flows from `ABaseWeapon` → `FPetAttackInfo` → stack local in `OnProjectileHit` → `FCombatHitRequest` → `AWeaponAreaActor` so weapon unequip/destruction never unloads assets still used by in-flight projectiles or active zones.
 - **`FPetActiveSkillAssetPreloader` & `FPetActiveSkillAssetLease`:**
-  - Discovers `UPetActiveSkillDataAsset` + optional stage cues (`CastNiagara`/`CastSound`, `LaunchNiagara`/`LaunchSound`, sustained/travel `Niagara`/`Sound`, `HitNiagara`/`HitSound`) + `APetSkillProjectile` subclass + recursive `OnHitEffects`. All cue playback checks `UEffectSubsystem::AreCombatCuesEnabled`.
+  - Discovers `UPetActiveSkillDataAsset` + optional 4-stage `FPresentationCue` slots (`CastCue`, `LaunchCue`, `SustainedCue` with legacy `Niagara`/`Sound` fallback, `HitCue`) + `APetSkillProjectile` subclass + recursive `OnHitEffects`. All cue playback routes through `UEffectSubsystem` helpers and checks `UEffectSubsystem::AreCombatCuesEnabled`.
   - The caller retains the request through weak async callbacks. Cancel releases handles and suppresses completion. The required graph and projectile class are validated before the optional batch. Skill graphs lack an equipped cooldown owner and reject that scope during validation.
   - `ActiveSkillLoadGeneration` fences the candidate callback and cancels superseded requests. A failed candidate leaves the ready skill and its lease available without an effective-change notification. If an override fails while no skill is ready, the component can prepare `DefaultActiveSkill` as fallback. A committed `EffectiveActiveSkillLease` flows through `FActiveSkillCast` → `FCombatAttackSpec` → `APetSkillProjectile`, explosions and `AWeaponAreaActor`, and directly into `APetSkillHealingAreaActor`.
 
@@ -141,7 +141,7 @@ flowchart TD
 
 ### Observed Implementation Caveats (Read-Only Facts)
 - **`AFireWeapon::OnAttack` fires one projectile per attack:** The pooled projectile receives its owner through `SetOwner`. `ProjectileData.ProjectileCount` has no effect in this delivery.
-- **Legacy/dead weapon members:** `ARifleWeapon` is an incomplete stub (empty `OnAttack`, missing `OnInitalizeWeapon` override); `ABaseWeapon` hardcodes `WeaponType = EWeaponType::Fire`, leaves `SoundDelegate`/`NiagaraDelegate` unused, and in `EndPlay` calls `UnloadEffectAssets` when `!EffectAssetLease` for 4 IDs it did not preload.
+- **Legacy/dead weapon members:** `ARifleWeapon` is an incomplete stub (empty `OnAttack`, missing `OnInitalizeWeapon` override); `ABaseWeapon` hardcodes `WeaponType = EWeaponType::Fire` and in `EndPlay` calls `UnloadEffectAssets` when `!EffectAssetLease` for legacy IDs. Unused `SoundDelegate`/`NiagaraDelegate` on `ABaseWeapon` and `UPetCombatComponent` were removed during the `FPresentationCue` unification pass.
 - **Remaining teardown assumptions:** `ABaseProjectile::EndPlay` assumes a valid world and effect subsystem. `AWeaponAreaActor::ProcessAttackTick` assumes its initialized world pool is available. Area retirement invalidates the live delivery token before releasing the slot.
 
 ---
@@ -149,28 +149,6 @@ flowchart TD
 ## 5. Delegates and Events
 
 Canonical 9-field contracts for all delegates and callback aliases owned by this system. Reconciled in [Delegate Index](../Reference/DelegateIndex.md).
-
-### `UPetCombatComponent::FSpawnSoundAtLocation` / `SoundDelegate`
-- **Identity and type:** Native single-cast delegate (class-scoped), type `UPetCombatComponent::FSpawnSoundAtLocation`, member `UPetCombatComponent::SoundDelegate`.
-- **Declaration and owner:** `Source/BornToEndure/Component/PetCombatComponent.h` (`DECLARE_DELEGATE_TwoParams`), owned by `UPetCombatComponent`.
-- **Exact signature:** `void(FName, FVector)`
-- **Purpose:** Legacy attack-sound hook forwarding to `UEffectSubsystem::SpawnSoundAtLocation`.
-- **Emission/invocation:** None active (only call site `UPetCombatComponent::OnAttackSound` in `PetCombatComponent.cpp` is commented out).
-- **Binding and receiver:** `UPetCombatComponent::BeginPlay` (`PetCombatComponent.cpp`) binds `UEffectSubsystem::SpawnSoundAtLocation` via `BindUObject`.
-- **Unbinding and lifetime:** Unbound via `SoundDelegate.Unbind()` in `UPetCombatComponent::ShutdownCombat`.
-- **Downstream effect:** None at runtime (never executed).
-- **Evidence/status:** Source-confirmed **bound but never invoked** (dead call site).
-
-### `UPetCombatComponent::FSpawnNiagaraAtLocation` / `NiagaraDelegate`
-- **Identity and type:** Native single-cast delegate (class-scoped), type `UPetCombatComponent::FSpawnNiagaraAtLocation`, member `UPetCombatComponent::NiagaraDelegate`.
-- **Declaration and owner:** `Source/BornToEndure/Component/PetCombatComponent.h` (`DECLARE_DELEGATE_TwoParams`), owned by `UPetCombatComponent`.
-- **Exact signature:** `void(FName, FVector)`
-- **Purpose:** Legacy attack-Niagara hook forwarding to `UEffectSubsystem::SpawnNiagaraAtLocation`.
-- **Emission/invocation:** None active (only call site `UPetCombatComponent::OnAttackNiagara` is commented out).
-- **Binding and receiver:** `UPetCombatComponent::BeginPlay` binds `UEffectSubsystem::SpawnNiagaraAtLocation` via `BindUObject`.
-- **Unbinding and lifetime:** Unbound via `NiagaraDelegate.Unbind()` in `UPetCombatComponent::ShutdownCombat`.
-- **Downstream effect:** None at runtime (never executed).
-- **Evidence/status:** Source-confirmed **bound but never invoked**.
 
 ### `FOnActiveSkillCastEnded` / `UPetCombatComponent::OnActiveSkillCastEnded`
 - **Identity and type:** Native multicast delegate (global scope), type `FOnActiveSkillCastEnded`, member `UPetCombatComponent::OnActiveSkillCastEnded`.
@@ -193,28 +171,6 @@ Canonical 9-field contracts for all delegates and callback aliases owned by this
 - **Unbinding and lifetime:** Explicitly removed in `APetCompanionAIController::UnbindCombatDelegates` from `StopForDowned`, `OnUnPossess`, `EndPlay`, and `StopActiveBrain`.
 - **Downstream effect:** Triggers `APetCompanionAIController::EvaluateAutonomousBehavior` to invalidate stale pre-cast `ActiveSkill` approaches (`SkillUnavailable`) or reevaluate autonomous `AutoSkill`.
 - **Evidence/status:** Source-confirmed and verified in P06 Automation & PIE tests (2026-12-07 KST).
-
-### `::FSpawnSoundAtLocation` / `ABaseWeapon::SoundDelegate`
-- **Identity and type:** Native single-cast delegate (global scope; note name collision with `UPetCombatComponent::FSpawnSoundAtLocation`), type `FSpawnSoundAtLocation`, member `ABaseWeapon::SoundDelegate`.
-- **Declaration and owner:** `Source/BornToEndure/Item/Weapon/BaseWeapon.h` (`DECLARE_DELEGATE_TwoParams`), owned by `ABaseWeapon`.
-- **Exact signature:** `void(FName, FVector)`
-- **Purpose:** Intended *(inferred)* to trigger weapon sound effects via `UEffectSubsystem`, superseded by direct `EffectSubsystem` calls in `OnSpawnSoundAndNiagara` / `OnAttackSoundAndNiagara`.
-- **Emission/invocation:** None confirmed.
-- **Binding and receiver:** `ABaseWeapon::BeginPlay` (`Source/BornToEndure/Item/Weapon/BaseWeapon.cpp`) binds `UEffectSubsystem::SpawnSoundAtLocation` via `BindUObject`.
-- **Unbinding and lifetime:** **No explicit unbinding** in `EndPlay`.
-- **Downstream effect:** None at runtime.
-- **Evidence/status:** Source-confirmed **bound but never invoked**.
-
-### `::FSpawnNiagaraAtLocation` / `ABaseWeapon::NiagaraDelegate`
-- **Identity and type:** Native single-cast delegate (global scope), type `FSpawnNiagaraAtLocation`, member `ABaseWeapon::NiagaraDelegate`.
-- **Declaration and owner:** `Source/BornToEndure/Item/Weapon/BaseWeapon.h` (`DECLARE_DELEGATE_TwoParams`), owned by `ABaseWeapon`.
-- **Exact signature:** `void(FName, FVector)`
-- **Purpose:** Intended *(inferred)* to trigger weapon Niagara effects via `UEffectSubsystem`, superseded by direct calls.
-- **Emission/invocation:** None confirmed.
-- **Binding and receiver:** `ABaseWeapon::BeginPlay` (`BaseWeapon.cpp`) binds `UEffectSubsystem::SpawnNiagaraAtLocation` via `BindUObject`.
-- **Unbinding and lifetime:** **No explicit unbinding** in `EndPlay`.
-- **Downstream effect:** None at runtime.
-- **Evidence/status:** Source-confirmed **bound but never invoked**.
 
 ### `FOnProjectileHitSound` / `ABaseProjectile::OnProjectileHitSound`
 - **Identity and type:** Native single-cast delegate, type `FOnProjectileHitSound`, member `ABaseProjectile::OnProjectileHitSound`.

@@ -77,6 +77,7 @@ void ABaseWeapon::InitializeWeapon(const UPetWeaponItemDataAsset& ItemData)
 	UE_LOG(LogBaseWeapon, Display, TEXT("[ABaseWeapon] [P03][InitializeWeapon] 속성 적용 무기=%s 속성=%s"),
 		*GetName(), *AttackElement.ToString());
 
+	AttackCue = ItemData.AttackCue;
 	SpawnSoundId = ItemData.WeaponPrimaryAssetIds.SpawnSoundId;
 	SpawnNiagaraId = ItemData.WeaponPrimaryAssetIds.SpawnNiagaraId;
 	AttackSoundId = ItemData.WeaponPrimaryAssetIds.AttackSoundId;
@@ -96,14 +97,6 @@ void ABaseWeapon::InitializeWeapon(const UPetWeaponItemDataAsset& ItemData)
 void ABaseWeapon::BeginPlay()
 {
 	Super::BeginPlay();
-
-	UWorld* World = GetWorld();
-	check(World);
-	UEffectSubsystem* EffectSubsystem = GetWorld()->GetSubsystem<UEffectSubsystem>();
-	check(EffectSubsystem);
-
-	SoundDelegate.BindUObject(EffectSubsystem, &UEffectSubsystem::SpawnSoundAtLocation);
-	NiagaraDelegate.BindUObject(EffectSubsystem, &UEffectSubsystem::SpawnNiagaraAtLocation);
 }
 
 void ABaseWeapon::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -146,17 +139,12 @@ void ABaseWeapon::OnSpawnSoundAndNiagara(const FVector& SpawnLocation) const
 
 void ABaseWeapon::OnAttackSoundAndNiagara(const FVector& SpawnLocation) const
 {
-	UWorld* World = GetWorld();
-	if (!World) return;
-	UEffectSubsystem* EffectSubsystem = World->GetSubsystem<UEffectSubsystem>();
-	if (!EffectSubsystem) return;
-
-	if (AttackSoundId.IsValid() && (!EffectAssetLease || EffectSubsystem->IsCueLoaded(AttackSoundId)))
-	{
-		EffectSubsystem->SpawnSoundAtLocation(AttackSoundId.PrimaryAssetName, SpawnLocation);
-	}
-	if (AttackNiagaraId.IsValid() && (!EffectAssetLease || EffectSubsystem->IsCueLoaded(AttackNiagaraId)))
-	{
-		EffectSubsystem->SpawnNiagaraAtLocation(AttackNiagaraId.PrimaryAssetName, SpawnLocation);
-	}
+	UEffectSubsystem::PlayCueWithLegacyFallback(
+		GetWorld(),
+		AttackCue,
+		AttackSoundId,
+		AttackNiagaraId,
+		SpawnLocation,
+		EffectAssetLease.IsValid()
+	);
 }

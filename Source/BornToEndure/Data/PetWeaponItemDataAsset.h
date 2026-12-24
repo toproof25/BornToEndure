@@ -6,6 +6,7 @@
 
 #include "CoreMinimal.h"
 #include "Data/PetItemDataAsset.h"
+#include "Data/PresentationCueTypes.h"
 #include "Data/WeaponEffectTypes.h"
 #include "UObject/PrimaryAssetId.h"
 
@@ -56,7 +57,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data")
 	TSoftObjectPtr<UStaticMesh> WeaponStaticMesh;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data")
+	/** 공격 시 무기 위치에 재생할 통합 선택 연출 큐입니다. 비어 있는 채널만 WeaponPrimaryAssetIds로 폴백합니다. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data|Presentation")
+	FPresentationCue AttackCue;
+
+	/** @deprecated AttackCue로 대체. 기존 .uasset 호환 폴백 전용입니다. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponItem Data|Legacy")
 	FWeaponPrimaryAssetIds WeaponPrimaryAssetIds;
 
 

@@ -16,10 +16,6 @@
 
 DECLARE_LOG_CATEGORY_EXTERN(LogBaseWeapon, Log, All); // 로그 카테고리 선언
 
-// Delegate 선언
-DECLARE_DELEGATE_TwoParams(FSpawnSoundAtLocation, FName, FVector);
-DECLARE_DELEGATE_TwoParams(FSpawnNiagaraAtLocation, FName, FVector);
-
 class UStaticMeshComponent;
 class UPetWeaponItemDataAsset;
 struct FWeaponCooldownState;
@@ -74,11 +70,10 @@ protected:
 	
 	// ---------- 스폰, 공격 사운드, 나이아가라 설정 ----------
 
-	/** * @brief Delegate 시그니처 선언으로, 공격 시 사운드와 나이아가라 스폰 호출 */
-	FSpawnSoundAtLocation SoundDelegate;
-	FSpawnNiagaraAtLocation NiagaraDelegate;
+	/** 공격 시 우선 재생하는 통합 프레젠테이션 큐 */
+	FPresentationCue AttackCue;
 
-	/** * @brief 사운드와 나이아가라 애셋을 참조하는 변수 */
+	/** @deprecated AttackCue로 대체. 기존 .uasset 호환 폴백 전용입니다. */
 	FPrimaryAssetId SpawnSoundId;
 	FPrimaryAssetId SpawnNiagaraId;
 	FPrimaryAssetId AttackSoundId;

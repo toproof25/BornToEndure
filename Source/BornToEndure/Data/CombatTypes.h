@@ -9,6 +9,7 @@
 #include "GameplayTagContainer.h"
 #include "Data/DataTableRow/ItemDataRow.h"
 #include "Data/PetWeaponItemDataAsset.h"
+#include "Data/PresentationCueTypes.h"
 #include "Data/CombatDamageEvent.h"
 #include "Data/WeaponEffectTypes.h"
 #include "Templates/SharedPointer.h"
@@ -96,16 +97,22 @@ struct BORNTOENDURE_API FProjectilePresentationOverrides
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile|Presentation")
 	TSoftObjectPtr<UStaticMesh> MeshOverride;
 
+	/** 비행 중 부착 컴포넌트에 덮어쓸 선택적 연출 큐입니다. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile|Presentation")
-	TSoftObjectPtr<UNiagaraSystem> TravelNiagaraOverride;
+	FPresentationCue TravelCueOverride;
 
+	/** 적중 시 발사체 기본 피격 큐보다 우선 재생할 선택적 연출 큐입니다. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile|Presentation")
-	TSoftObjectPtr<USoundBase> TravelSoundOverride;
+	FPresentationCue HitCueOverride;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile|Presentation")
-	TSoftObjectPtr<UNiagaraSystem> HitNiagaraOverride;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile|Presentation")
-	TSoftObjectPtr<USoundBase> HitSoundOverride;
+	void AppendAssetPaths(TArray<FSoftObjectPath>& OutPaths) const
+	{
+		if (!MeshOverride.IsNull())
+		{
+			OutPaths.AddUnique(MeshOverride.ToSoftObjectPath());
+		}
+		TravelCueOverride.AppendAssetPaths(OutPaths);
+		HitCueOverride.AppendAssetPaths(OutPaths);
+	}
 };
 

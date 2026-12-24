@@ -736,8 +736,17 @@ bool APetCompanionCharacter::CanWriteCombatHealth(const FCombatDamageContext& Co
 
 bool APetCompanionCharacter::TryApplyCombatStatus(const FCombatStatusEffectSpec& Spec, const FCombatDamageContext& Context)
 {
+	return TryApplyCombatStatusWithCues(Spec, Context, nullptr, nullptr);
+}
+
+bool APetCompanionCharacter::TryApplyCombatStatusWithCues(
+	const FCombatStatusEffectSpec& Spec,
+	const FCombatDamageContext& Context,
+	const FPresentationCue* LoopCue,
+	const FPresentationCue* TickCue)
+{
 	return IsValid(StatusEffectComp) && IsCombatLifeReady()
-		&& StatusEffectComp->TryApplyStatus(Spec, Context, PetStatComp->GetFinalStat(EPetStatType::MaxHealth));
+		&& StatusEffectComp->TryApplyStatus(Spec, Context, PetStatComp->GetFinalStat(EPetStatType::MaxHealth), LoopCue, TickCue);
 }
 
 FCombatHitResult APetCompanionCharacter::CommitCombatHit(float Amount, const FCombatDamageContext& Context,
@@ -768,17 +777,9 @@ FCombatHitResult APetCompanionCharacter::CommitCombatHit(float Amount, const FCo
 
 	// 확정된 값으로 기존 정리, 체력과 UE 알림 실행
 	const uint32 NotificationGeneration = CombatGeneration;
-	if (!Result.bDowned && PetBaseData && UEffectSubsystem::AreCombatCuesEnabled(GetWorld()))
+	if (!Result.bDowned && PetBaseData)
 	{
-		const FVector PetLocation = GetActorLocation();
-		if (UNiagaraSystem* HitNiagara = PetBaseData->HitNiagara.Get())
-		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), HitNiagara, PetLocation);
-		}
-		if (USoundBase* HitSound = PetBaseData->HitSound.Get())
-		{
-			UGameplayStatics::PlaySoundAtLocation(this, HitSound, PetLocation);
-		}
+		UEffectSubsystem::PlayCueAtLocation(GetWorld(), PetBaseData->HitCue, GetActorLocation());
 	}
 	if (Result.bDowned)
 	{
@@ -912,17 +913,9 @@ void APetCompanionCharacter::NotifyDowned(const TArray<FPetCommandResult>& Resul
 	GetCharacterMovement()->StopMovementImmediately();
 	GetCharacterMovement()->DisableMovement();
 
-	if (PetBaseData && UEffectSubsystem::AreCombatCuesEnabled(GetWorld()))
+	if (PetBaseData)
 	{
-		const FVector PetLocation = GetActorLocation();
-		if (UNiagaraSystem* DownedNiagara = PetBaseData->DownedNiagara.Get())
-		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), DownedNiagara, PetLocation);
-		}
-		if (USoundBase* DownedSound = PetBaseData->DownedSound.Get())
-		{
-			UGameplayStatics::PlaySoundAtLocation(this, DownedSound, PetLocation);
-		}
+		UEffectSubsystem::PlayCueAtLocation(GetWorld(), PetBaseData->DownedCue, GetActorLocation());
 	}
 
 	if (!bEndingPlay && !IsActorBeingDestroyed() && !Results.IsEmpty())
@@ -952,17 +945,8 @@ void APetCompanionCharacter::PreloadOptionalPresentationAssets()
 
 	// 선택적 피격·다운 연출 경로만 비차단 로드
 	TArray<FSoftObjectPath> OptionalPaths;
-	for (const FSoftObjectPath& Path : {
-		PetBaseData->HitNiagara.ToSoftObjectPath(),
-		PetBaseData->HitSound.ToSoftObjectPath(),
-		PetBaseData->DownedNiagara.ToSoftObjectPath(),
-		PetBaseData->DownedSound.ToSoftObjectPath()})
-	{
-		if (!Path.IsNull())
-		{
-			OptionalPaths.AddUnique(Path);
-		}
-	}
+	PetBaseData->HitCue.AppendAssetPaths(OptionalPaths);
+	PetBaseData->DownedCue.AppendAssetPaths(OptionalPaths);
 	if (!OptionalPaths.IsEmpty())
 	{
 		PetPresentationLoadHandle = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(OptionalPaths));

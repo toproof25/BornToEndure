@@ -426,6 +426,10 @@ void ABaseEnemyCharacter::ActivateActor_Implementation()
 	bEnemyDataInitialized = false;
 	bDeathHandled = false;
 	ResetLegacyCombatHits();
+	if (IsValid(StatusEffectComp))
+	{
+		StatusEffectComp->ClearAllEffects();
+	}
 	GetWorldTimerManager().ClearTimer(AttackTimerHandle);
 	SetActorEnableCollision(false);
 	SetActorHiddenInGame(false);
@@ -474,11 +478,10 @@ bool ABaseEnemyCharacter::MarkEnemyCombatReady()
 	{
 		SchedulePreparedPursuit();
 		SchedulePreparedContact(0.f);
-		if (bPreparedSwift && CurrentEnemyDataAsset && CurrentEnemyDataAsset->SwiftAura.IsValid()
-			&& UEffectSubsystem::AreCombatCuesEnabled(GetWorld()))
+		if (bPreparedSwift && CurrentEnemyDataAsset && CurrentEnemyDataAsset->SwiftAura.IsValid())
 		{
-			PreparedSwiftAura = UNiagaraFunctionLibrary::SpawnSystemAttached(CurrentEnemyDataAsset->SwiftAura.Get(),
-				GetMesh(), NAME_None, FVector::ZeroVector, FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, false);
+			PreparedSwiftAura = UEffectSubsystem::SpawnAttachedNiagara(
+				GetMesh(), CurrentEnemyDataAsset->SwiftAura.Get());
 		}
 	}
 	else if (ABaseEnemyAIController* AI = Cast<ABaseEnemyAIController>(GetController()))
@@ -574,20 +577,33 @@ bool ABaseEnemyCharacter::TryApplyWeaponStatus(const FCombatStatusEffectSpec& Ef
 	return TryApplyStatusEffects(EffectSpec, Context);
 }
 
-bool ABaseEnemyCharacter::TryApplyStatusEffects(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context)
+bool ABaseEnemyCharacter::TryApplyStatusEffects(
+	const FCombatStatusEffectSpec& EffectSpec,
+	const FCombatDamageContext& Context,
+	const FPresentationCue* LoopCue,
+	const FPresentationCue* TickCue)
 {
 	if (Context.Target.Actor.Get() != this || !Context.Target.IsCurrent() || !IsValid(StatusEffectComp))
 	{
 		return false;
 	}
 
-	// 발동이 확정된 상태 정의 전달
-	return StatusEffectComp->TryApplyStatus(EffectSpec, Context, MaxHealth);
+	// 발동이 확정된 상태 정의와 선택적 지속·틱 연출 큐 전달
+	return StatusEffectComp->TryApplyStatus(EffectSpec, Context, MaxHealth, LoopCue, TickCue);
 }
 
 bool ABaseEnemyCharacter::TryApplyCombatStatus(const FCombatStatusEffectSpec& Spec, const FCombatDamageContext& Context)
 {
 	return TryApplyStatusEffects(Spec, Context);
+}
+
+bool ABaseEnemyCharacter::TryApplyCombatStatusWithCues(
+	const FCombatStatusEffectSpec& Spec,
+	const FCombatDamageContext& Context,
+	const FPresentationCue* LoopCue,
+	const FPresentationCue* TickCue)
+{
+	return TryApplyStatusEffects(Spec, Context, LoopCue, TickCue);
 }
 
 float ABaseEnemyCharacter::TakeDamage(float DamageAmount, const FDamageEvent& DamageEvent,
@@ -642,11 +658,13 @@ FCombatHitResult ABaseEnemyCharacter::CommitCombatHit(float Amount, const FComba
 	TWeakObjectPtr<UPlayerExperienceComponent> RewardFallback;
 	bool bNotifyReward = false;
 	const FVector LethalLocation = GetActorLocation();
+	const FPresentationCue ActiveCue = CurrentEnemyDataAsset
+		? (bLethal ? CurrentEnemyDataAsset->DeathCue : CurrentEnemyDataAsset->HitCue) : FPresentationCue{};
 	const FPrimaryAssetId HitSound = bPrepared && CurrentEnemyDataAsset
 		? (bLethal ? CurrentEnemyDataAsset->DeathEnemySoundId : CurrentEnemyDataAsset->HitEnemySoundId) : HitEnemySoundId;
 	const FPrimaryAssetId HitNiagara = bPrepared && CurrentEnemyDataAsset
 		? (bLethal ? CurrentEnemyDataAsset->DeathEnemyNiagaraId : CurrentEnemyDataAsset->HitEnemyNiagaraId) : HitEnemyNiagaraId;
-	TWeakObjectPtr<UEffectSubsystem> DetachedEffects = bLethal && bPrepared ? GetWorld()->GetSubsystem<UEffectSubsystem>() : nullptr;
+	TWeakObjectPtr<UWorld> DetachedWorld = bLethal && bPrepared ? GetWorld() : nullptr;
 	if (bLethal)
 	{
 		bDeathHandled = true;
@@ -708,13 +726,29 @@ FCombatHitResult ABaseEnemyCharacter::CommitCombatHit(float Amount, const FComba
 		TGuardValue<const FDamageEvent*> NotificationGuard(NotifyingDamageEvent, &Event);
 		Super::TakeDamage(Result.AppliedDamage, Event, EventInstigator, DamageCauser);
 	}
-	if (!(bPrepared && bLethal) && IsSameLife() && HitSound.IsValid())
+	if (!(bPrepared && bLethal) && IsSameLife())
 	{
-		OnEnemyHitSound.ExecuteIfBound(HitSound.PrimaryAssetName, GetActorLocation());
-	}
-	if (!(bPrepared && bLethal) && IsSameLife() && HitNiagara.IsValid())
-	{
-		OnEnemyHitNiagara.ExecuteIfBound(HitNiagara.PrimaryAssetName, GetActorLocation());
+		if (bPrepared)
+		{
+			// 준비된 적은 통합 큐 우선, 빈 채널만 레거시 PrimaryAssetId 폴백
+			UEffectSubsystem::PlayCueWithLegacyFallback(GetWorld(), ActiveCue, HitSound, HitNiagara, GetActorLocation(), false);
+		}
+		else
+		{
+			// 비준비/테스트 경로는 기존 델리게이트 계약 유지
+			if (ActiveCue.HasAnyAsset())
+			{
+				UEffectSubsystem::PlayCueAtLocation(GetWorld(), ActiveCue, GetActorLocation());
+			}
+			if (!ActiveCue.HasSoundAsset() && HitSound.IsValid())
+			{
+				OnEnemyHitSound.ExecuteIfBound(HitSound.PrimaryAssetName, GetActorLocation());
+			}
+			if (!ActiveCue.HasNiagaraAsset() && HitNiagara.IsValid())
+			{
+				OnEnemyHitNiagara.ExecuteIfBound(HitNiagara.PrimaryAssetName, GetActorLocation());
+			}
+		}
 	}
 	if (bLethal)
 	{
@@ -732,16 +766,10 @@ FCombatHitResult ABaseEnemyCharacter::CommitCombatHit(float Amount, const FComba
 				Experience->TrySettleEnemyReward(RewardSnapshot);
 			}
 		}
-		if (UEffectSubsystem* Effects = DetachedEffects.Get(); Effects && !Effects->GetWorld()->bIsTearingDown)
+		if (UWorld* WorldForDetachedCue = DetachedWorld.Get(); WorldForDetachedCue && !WorldForDetachedCue->bIsTearingDown)
 		{
-			if (HitSound.IsValid())
-			{
-				Effects->SpawnSoundAtLocation(HitSound.PrimaryAssetName, LethalLocation);
-			}
-			if (HitNiagara.IsValid())
-			{
-				Effects->SpawnNiagaraAtLocation(HitNiagara.PrimaryAssetName, LethalLocation);
-			}
+			UEffectSubsystem::PlayCueWithLegacyFallback(
+				WorldForDetachedCue, ActiveCue, HitSound, HitNiagara, LethalLocation, false);
 		}
 	}
 	return Result;
@@ -774,6 +802,11 @@ void ABaseEnemyCharacter::FinishCombatHit(const FCombatHitResult& Hit)
 	if (UObjectPoolSubsystem* Pool = GetWorld()->GetSubsystem<UObjectPoolSubsystem>())
 	{
 		Pool->ReturnPoolActor(this);
+	}
+	// 풀 미소속(레벨 배치·테스트 스폰) 적도 사망 시 부착된 상태이상과 지속 연출을 즉시 정리
+	if (Hit.bKilled && !IsActorBeingDestroyed() && IsValid(StatusEffectComp))
+	{
+		StatusEffectComp->ClearAllEffects();
 	}
 }
 

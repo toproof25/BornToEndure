@@ -1087,7 +1087,28 @@
       "contractRevision": 1,
       "assertionRef": "Source/BornToEndure/Tests/GameplayCycleFoundationTests.cpp#FGameplayCycleOptionalFXTest::RunTest",
       "requiredAssets": [],
-      "fixtureEvidence": "Transient skill DA validation and pooled ABulletProjectile default mesh restore",
+      "fixtureEvidence": "Transient skill DA validation and pooled ABulletProjectile default mesh/travel cue restore",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.GameplayCycle.C03.UnifiedPresentationCueContracts",
+      "scenarioId": null,
+      "owner": "Combat and weapons",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/GameplayCycleFoundationTests.cpp#FUnifiedPresentationCueContractTest::RunTest",
+      "requiredAssets": [
+        "/Game/Data/Sounds/DA_TestEnemyHitSound"
+      ],
+      "fixtureEvidence": "FPresentationCue sanitization/fallback, Enemy/Skill/WeaponEffect path resolution, AWeaponAreaActor root preservation and pool reset, cues-off suppression, and UEffectSubsystem::Deinitialize cleanup",
       "sourceFlags": [
         "EditorContext",
         "EngineFilter"

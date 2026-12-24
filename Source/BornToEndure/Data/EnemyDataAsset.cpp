@@ -7,6 +7,7 @@
 #include "Data/EnemyDataAsset.h"
 
 #include "Animation/AnimSequence.h"
+#include "Engine/AssetManager.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
@@ -37,4 +38,29 @@ bool UEnemyDataAsset::ValidatePreparedPresentation(bool bRequireWalk, FString& O
 		return false;
 	}
 	return true;
+}
+
+void UEnemyDataAsset::AppendOptionalCuePaths(TArray<FSoftObjectPath>& OutPaths) const
+{
+	// 통합 피격·사망 큐 경로 수집
+	HitCue.AppendAssetPaths(OutPaths);
+	DeathCue.AppendAssetPaths(OutPaths);
+
+	// 레거시 PrimaryAssetId 폴백 경로 수집
+	if (!UAssetManager::IsInitialized())
+	{
+		return;
+	}
+	const UAssetManager& Assets = UAssetManager::Get();
+	for (const FPrimaryAssetId& LegacyId : {HitEnemySoundId, HitEnemyNiagaraId, DeathEnemySoundId, DeathEnemyNiagaraId})
+	{
+		if (LegacyId.IsValid())
+		{
+			const FSoftObjectPath Path = Assets.GetPrimaryAssetPath(LegacyId);
+			if (!Path.IsNull())
+			{
+				OutPaths.AddUnique(Path);
+			}
+		}
+	}
 }

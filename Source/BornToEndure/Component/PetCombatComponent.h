@@ -102,22 +102,16 @@ protected:
 
 public:
 
-	/** * @brief Delegate 시그니처 선언으로, 공격 시 사운드와 나이아가라 스폰 호출 */
-	DECLARE_DELEGATE_TwoParams(FSpawnSoundAtLocation, FName, FVector);
-	FSpawnSoundAtLocation SoundDelegate;
-
-	DECLARE_DELEGATE_TwoParams(FSpawnNiagaraAtLocation, FName, FVector);
-	FSpawnNiagaraAtLocation NiagaraDelegate;
-
 	/** * @brief UWeaponPoolSubsystem에서 사용할 풀 크기를 설정하는 변수 */
 	UPROPERTY(EditAnywhere, Category = "Weapon")
 	int32 WeaponPoolSize;
 
-	/** * @brief 사운드와 나이아가라 애셋을 참조하는 변수 */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Effect|Sound", meta = (AllowedTypes = "SoundDataAsset"))
+	/** @deprecated 무기 DA의 AttackCue로 대체. 기존 BP 호환 보존용입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Effect|Legacy", meta = (AllowedTypes = "SoundDataAsset"))
 	FPrimaryAssetId AttackSoundId;
 
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Effect|Niagara", meta = (AllowedTypes = "NiagaraDataAsset"))
+	/** @deprecated 무기 DA의 AttackCue로 대체. 기존 BP 호환 보존용입니다. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Effect|Legacy", meta = (AllowedTypes = "NiagaraDataAsset"))
 	FPrimaryAssetId AttackNiagaraId;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Combat")

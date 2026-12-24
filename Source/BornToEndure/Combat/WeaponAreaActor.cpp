@@ -23,13 +23,17 @@ AWeaponAreaActor::AWeaponAreaActor()
 	SetActorEnableCollision(false);
 	SetActorHiddenInGame(true);
 
+	// 피해 중심 좌표와 연출 오프셋·스케일을 분리하기 위해 전용 루트 사용
+	USceneComponent* AreaRoot = CreateDefaultSubobject<USceneComponent>(TEXT("AreaRoot"));
+	SetRootComponent(AreaRoot);
+
 	AreaFx = CreateDefaultSubobject<UNiagaraComponent>(TEXT("AreaFx"));
 	AreaFx->SetAutoActivate(false);
-	SetRootComponent(AreaFx);
+	AreaFx->SetupAttachment(AreaRoot);
 
 	AreaAudio = CreateDefaultSubobject<UAudioComponent>(TEXT("AreaAudio"));
 	AreaAudio->SetAutoActivate(false);
-	AreaAudio->SetupAttachment(AreaFx);
+	AreaAudio->SetupAttachment(AreaRoot);
 }
 
 void AWeaponAreaActor::ActivateActor_Implementation()
@@ -46,7 +50,7 @@ bool AWeaponAreaActor::InitializeArea(FGuid AreaId, const FVector& Center, const
 {
 	// 풀 획득과 장착 준비 상태 확인
 	UWorld* World = GetWorld();
-	UNiagaraSystem* Niagara = Area.AreaNiagara.Get();
+	const FPresentationCue AreaCue = Area.ResolveAreaCue();
 	const double Damage = static_cast<double>(Snapshot.DamageBeforeTargetModifiers) * Area.DamageMultiplier;
 	if (!World || World->bIsTearingDown || IsHidden() || AreaInstanceId.IsValid() || !AreaId.IsValid()
 		|| !Area.HasValidParameters() || Center.ContainsNaN() || (!InAssetLease && !Snapshot.ActiveSkillAssetLease)
@@ -76,14 +80,13 @@ bool AWeaponAreaActor::InitializeArea(FGuid AreaId, const FVector& Center, const
 	const uint32 Generation = ActivationGeneration;
 	if (UEffectSubsystem::AreCombatCuesEnabled(World))
 	{
-		if (IsValid(Niagara))
+		UEffectSubsystem::ApplyCueToComponents(AreaCue, AreaFx, AreaAudio, true);
+		if (AreaFx && IsValid(AreaFx->GetAsset()))
 		{
-			AreaFx->SetAsset(Niagara);
 			AreaFx->Activate(true);
 		}
-		if (USoundBase* AreaSound = Area.AreaSound.Get(); IsValid(AreaSound) && AreaAudio)
+		if (AreaAudio && IsValid(AreaAudio->Sound) && AreaCue.GetSafeVolumeMultiplier() > 0.f)
 		{
-			AreaAudio->SetSound(AreaSound);
 			AreaAudio->Play();
 		}
 	}
@@ -173,16 +176,23 @@ void AWeaponAreaActor::ResetArea()
 		}
 	}
 
-	// 연출 종료 후 스냅샷과 리소스 참조 해제
-	if (AreaFx->GetAsset())
+	// 연출 종료 후 스냅샷과 리소스·컴포넌트 보정값 초기화
+	if (AreaFx)
 	{
-		AreaFx->DeactivateImmediate();
-		AreaFx->SetAsset(nullptr);
+		if (AreaFx->GetAsset())
+		{
+			AreaFx->DeactivateImmediate();
+			AreaFx->SetAsset(nullptr);
+		}
+		AreaFx->SetRelativeLocation(FVector::ZeroVector);
+		AreaFx->SetRelativeScale3D(FVector::OneVector);
 	}
 	if (AreaAudio)
 	{
 		AreaAudio->Stop();
 		AreaAudio->SetSound(nullptr);
+		AreaAudio->SetVolumeMultiplier(1.0f);
+		AreaAudio->SetPitchMultiplier(1.0f);
 	}
 	AreaDefinition = nullptr;
 	AttackSnapshot = FCombatAttackSpec{};

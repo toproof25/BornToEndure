@@ -6,9 +6,16 @@
 #include "Combat/CombatHitResolver.h"
 #include "Combat/CombatReceiver.h"
 #include "Data/CombatTypes.h"
+#include "Subsystem/EffectSubsystem.h"
 
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "GameFramework/Character.h"
 #include "GameFramework/Controller.h"
+#include "Kismet/GameplayStatics.h"
+#include "NiagaraComponent.h"
+#include "NiagaraSystem.h"
+#include "Sound/SoundBase.h"
 #include "TimerManager.h"
 
 namespace
@@ -22,16 +29,21 @@ bool IsStatusTargetCurrent(const FCombatTargetRef& Target)
 }
 }
 
-bool UCombatStatusEffectComponent::TryApplyStatus(const FCombatStatusEffectSpec& Spec,
-	const FCombatDamageContext& Context, float TargetMaxHealth)
+bool UCombatStatusEffectComponent::TryApplyStatus(
+	const FCombatStatusEffectSpec& Spec,
+	const FCombatDamageContext& Context,
+	float TargetMaxHealth,
+	const FPresentationCue* LoopCue,
+	const FPresentationCue* TickCue)
 {
 	const UWorld* World = GetWorld();
-	if (!World || !GetOwner()->HasAuthority() || Context.Target.Actor.Get() != GetOwner()
+	const AActor* Owner = GetOwner();
+	if (!World || !IsValid(Owner) || !Owner->HasAuthority() || Context.Target.Actor.Get() != Owner
 		|| !IsStatusTargetCurrent(Context.Target) || Context.Origin == ECombatAttackOrigin::DamageOverTime
 		|| !Spec.IsValid())
 	{
 		UE_LOG(LogTemp, Verbose, TEXT("[UCombatStatusEffectComponent] [P05][TryApplyStatus] 적용 조건 미충족 대상=%s 상태=%s 공격=%s"),
-			*GetNameSafe(GetOwner()), *Spec.StatusTag.ToString(), *Context.AttackId.ToString());
+			*GetNameSafe(Owner), *Spec.StatusTag.ToString(), *Context.AttackId.ToString());
 		return false;
 	}
 
@@ -110,18 +122,174 @@ bool UCombatStatusEffectComponent::TryApplyStatus(const FCombatStatusEffectSpec&
 		}
 	}
 
-	// 레코드 반영 후 예약과 변경 통지
+	// 레코드 반영 후 지속 연출 동기화, 예약, 변경 통지
+	if (LoopCue)
+	{
+		Updated.LoopCue = *LoopCue;
+	}
+	if (TickCue)
+	{
+		Updated.TickCue = *TickCue;
+	}
 	FActiveStatusEffect& Record = ActiveEffects.Add(Spec.StatusTag, MoveTemp(Updated));
 	Record.Source = Context;
 	Record.ExpiresAt = Now + Spec.DurationSeconds;
 	Record.Revision = ++NextRevision;
 	const int32 Stacks = Record.Stacks;
+	SyncLoopVisual(Spec.StatusTag, Record.LoopCue, !bRefresh);
 	UE_LOG(LogTemp, Display, TEXT("[UCombatStatusEffectComponent] [P05][TryApplyStatus] %s 대상=%s 세대=%u 상태=%s 공격=%s 스택=%d 만료시각=%.3f"),
 		bRefresh ? TEXT("효과 갱신") : TEXT("효과 생성"), *GetNameSafe(GetOwner()), Context.Target.ActivationGeneration,
 		*Spec.StatusTag.ToString(), *Context.AttackId.ToString(), Stacks, Record.ExpiresAt);
 	ScheduleNextEvent();
 	OnStatusChanged.Broadcast(Spec.StatusTag, Stacks);
 	return true;
+}
+
+USceneComponent* UCombatStatusEffectComponent::ResolveLoopAttachComponent() const
+{
+	AActor* Owner = GetOwner();
+	if (!IsValid(Owner))
+	{
+		return nullptr;
+	}
+	if (const ACharacter* Character = Cast<ACharacter>(Owner))
+	{
+		if (USkeletalMeshComponent* MeshComp = Character->GetMesh(); IsValid(MeshComp))
+		{
+			return MeshComp;
+		}
+	}
+	return Owner->GetRootComponent();
+}
+
+void UCombatStatusEffectComponent::SyncLoopVisual(
+	FGameplayTag StatusTag, const FPresentationCue& LoopCue, bool bPlayInitialSound)
+{
+	UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || !UEffectSubsystem::AreCombatCuesEnabled(World))
+	{
+		DestroyLoopVisual(StatusTag);
+		return;
+	}
+
+	USceneComponent* AttachComp = ResolveLoopAttachComponent();
+	if (!IsValid(AttachComp))
+	{
+		DestroyLoopVisual(StatusTag);
+		return;
+	}
+
+	// 최초 적용 시 사운드가 지정되어 있으면 1회만 재생하여 대량 적 음향 과부하 방지
+	if (bPlayInitialSound)
+	{
+		if (USoundBase* Sound = LoopCue.GetLoadedSound())
+		{
+			const float Volume = LoopCue.GetSafeVolumeMultiplier();
+			if (Volume > 0.f)
+			{
+				const FVector SoundLocation = AttachComp->GetComponentLocation()
+					+ AttachComp->GetComponentRotation().RotateVector(LoopCue.GetSafeLocationOffset());
+				UGameplayStatics::PlaySoundAtLocation(
+					World,
+					Sound,
+					SoundLocation,
+					Volume,
+					LoopCue.GetSafePitchMultiplier()
+				);
+			}
+		}
+	}
+
+	UNiagaraSystem* DesiredNiagara = LoopCue.GetLoadedNiagara();
+	if (!IsValid(DesiredNiagara))
+	{
+		DestroyLoopVisual(StatusTag);
+		return;
+	}
+
+	// 동일 나이아가라가 부착돼 있으면 재사용하고 오프셋·스케일만 갱신
+	if (TObjectPtr<UNiagaraComponent>* Found = ActiveLoopComponents.Find(StatusTag))
+	{
+		if (UNiagaraComponent* ExistingComp = Found->Get();
+			IsValid(ExistingComp) && !ExistingComp->IsBeingDestroyed()
+			&& ExistingComp->GetAttachParent() == AttachComp
+			&& ExistingComp->GetAsset() == DesiredNiagara)
+		{
+			ExistingComp->SetRelativeLocation(LoopCue.GetSafeLocationOffset());
+			ExistingComp->SetRelativeScale3D(FVector(LoopCue.GetSafeNiagaraScale()));
+			if (!ExistingComp->IsActive())
+			{
+				ExistingComp->Activate(false);
+			}
+			return;
+		}
+		DestroyLoopVisual(StatusTag);
+	}
+
+	// 신규 또는 변경된 지속 나이아가라를 대상 메시(폴백 루트)에 부착 스폰
+	if (UNiagaraComponent* Spawned = UEffectSubsystem::SpawnAttachedNiagara(
+		AttachComp,
+		DesiredNiagara,
+		LoopCue.GetSafeLocationOffset(),
+		FRotator::ZeroRotator,
+		LoopCue.GetSafeNiagaraScale(),
+		false))
+	{
+		ActiveLoopComponents.Add(StatusTag, Spawned);
+	}
+}
+
+void UCombatStatusEffectComponent::DestroyLoopVisual(FGameplayTag StatusTag)
+{
+	TObjectPtr<UNiagaraComponent> Existing;
+	if (ActiveLoopComponents.RemoveAndCopyValue(StatusTag, Existing))
+	{
+		if (UNiagaraComponent* Comp = Existing.Get(); IsValid(Comp) && !Comp->IsBeingDestroyed())
+		{
+			Comp->DeactivateImmediate();
+			Comp->DestroyComponent();
+		}
+	}
+}
+
+void UCombatStatusEffectComponent::DestroyAllLoopVisuals()
+{
+	TMap<FGameplayTag, TObjectPtr<UNiagaraComponent>> ToDestroy = MoveTemp(ActiveLoopComponents);
+	ActiveLoopComponents.Reset();
+	for (TPair<FGameplayTag, TObjectPtr<UNiagaraComponent>>& Pair : ToDestroy)
+	{
+		if (UNiagaraComponent* Comp = Pair.Value.Get(); IsValid(Comp) && !Comp->IsBeingDestroyed())
+		{
+			Comp->DeactivateImmediate();
+			Comp->DestroyComponent();
+		}
+	}
+}
+
+UNiagaraComponent* UCombatStatusEffectComponent::GetActiveLoopComponent(FGameplayTag StatusTag) const
+{
+	if (const TObjectPtr<UNiagaraComponent>* Found = ActiveLoopComponents.Find(StatusTag))
+	{
+		UNiagaraComponent* Comp = Found->Get();
+		if (IsValid(Comp) && !Comp->IsBeingDestroyed())
+		{
+			return Comp;
+		}
+	}
+	return nullptr;
+}
+
+int32 UCombatStatusEffectComponent::GetActiveLoopComponentCount() const
+{
+	int32 Count = 0;
+	for (const TPair<FGameplayTag, TObjectPtr<UNiagaraComponent>>& Pair : ActiveLoopComponents)
+	{
+		if (const UNiagaraComponent* Comp = Pair.Value.Get(); IsValid(Comp) && !Comp->IsBeingDestroyed())
+		{
+			++Count;
+		}
+	}
+	return Count;
 }
 
 double UCombatStatusEffectComponent::FActiveStatusEffect::GetNextDamageAt() const
@@ -255,6 +423,7 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 				*GetNameSafe(GetOwner()), Record->Source.Target.ActivationGeneration, *Due.Tag.ToString(),
 				*Record->Source.AttackId.ToString(), Record->ExpiresAt <= Now ? TEXT("만료") : TEXT("대상 무효"));
 			ActiveEffects.Remove(Due.Tag);
+			DestroyLoopVisual(Due.Tag);
 			OnStatusChanged.Broadcast(Due.Tag, 0);
 			continue;
 		}
@@ -282,6 +451,7 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 		{
 			Periodic.NextDamageAt = NoDamageScheduled;
 		}
+		const FPresentationCue TickCueSnapshot = Record->TickCue;
 		FCombatAttackSpec Tick;
 		Tick.DamageContext = Record->Source;
 		Tick.DamageContext.Origin = ECombatAttackOrigin::DamageOverTime;
@@ -291,7 +461,15 @@ void UCombatStatusEffectComponent::ProcessDueEffects()
 			Periodic.DamagePerStack * Record->Stacks, static_cast<double>(MAX_flt)));
 		FCombatHitRequest Request = FCombatHitRequest::Issue(Tick.DamageContext.Target, Tick.AttackInstanceId);
 		Request.DamageCauser = Tick.DamageContext.SourceActor;
-		FCombatHitResolver::ResolveHit(Request, Tick);
+		const FCombatHitResult TickHit = FCombatHitResolver::ResolveHit(Request, Tick);
+		if (TickHit.bAcceptedHit && TickCueSnapshot.HasLoadedAssets()
+			&& IsSameOwnerLife() && IsStatusTargetCurrent(Tick.DamageContext.Target))
+		{
+			if (const AActor* Owner = GetOwner(); IsValid(Owner))
+			{
+				UEffectSubsystem::PlayCueAtLocation(GetWorld(), TickCueSnapshot, Owner->GetActorLocation());
+			}
+		}
 	}
 
 	if (IsSameOwnerLife())
@@ -306,6 +484,7 @@ void UCombatStatusEffectComponent::ClearAllEffects()
 	{
 		World->GetTimerManager().ClearTimer(EffectTimerHandle);
 	}
+	DestroyAllLoopVisuals();
 	TArray<FGameplayTag> RemovedTags;
 	ActiveEffects.GenerateKeyArray(RemovedTags);
 	ActiveEffects.Reset();

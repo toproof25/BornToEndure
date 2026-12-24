@@ -120,6 +120,7 @@ void AEnemySpawnDirector::OnEnemyAssetsLoaded(uint64 Generation, int32 WaveNumbe
 	}
 
 	UAssetManager& Assets = UAssetManager::Get();
+	TArray<FSoftObjectPath> OptionalCuePaths;
 	for (const FEnemyWaveChoice& Choice : PendingWave.Choices)
 	{
 		const FPrimaryAssetId& Id = Choice.Definition.EnemyPrimaryDataAsset;
@@ -132,8 +133,22 @@ void AEnemySpawnDirector::OnEnemyAssetsLoaded(uint64 Generation, int32 WaveNumbe
 			PendingAssets.Reset();
 			return;
 		}
+		Definition->AppendOptionalCuePaths(OptionalCuePaths);
 	}
 	PreparedAssets = MoveTemp(PendingAssets);
+	// 적 피격·사망 선택 연출은 웨이브 준비를 막지 않고 별도 비차단 핸들로 유지
+	if (OptionalCueAssets)
+	{
+		if (OptionalCueAssets->IsLoadingInProgress())
+		{
+			OptionalCueAssets->CancelHandle();
+		}
+		OptionalCueAssets.Reset();
+	}
+	if (!OptionalCuePaths.IsEmpty())
+	{
+		OptionalCueAssets = Assets.GetStreamableManager().RequestAsyncLoad(MoveTemp(OptionalCuePaths));
+	}
 	PreparedWave = MoveTemp(PendingWave);
 	PreparedWaveNumber = WaveNumber;
 	AttemptOrdinal = 0;
@@ -168,6 +183,14 @@ void AEnemySpawnDirector::StopWeaveSpawning()
 	}
 	PendingAssets.Reset();
 	PreparedAssets.Reset();
+	if (OptionalCueAssets)
+	{
+		if (OptionalCueAssets->IsLoadingInProgress())
+		{
+			OptionalCueAssets->CancelHandle();
+		}
+		OptionalCueAssets.Reset();
+	}
 	PendingWave = {};
 	PreparedWave = {};
 	PreparedWaveNumber = 0;

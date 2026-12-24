@@ -30,6 +30,7 @@ struct FWaveDifficultyValues;
 struct FEnemyPreparedValues;
 struct FStreamableHandle;
 struct FCombatStatusEffectSpec;
+struct FPresentationCue;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogBaseEnemyCharacter, Log, All);
 
@@ -90,6 +91,11 @@ public:
 	ECombatSide GetCombatSide() const override { return ECombatSide::Enemy; }
 	bool WasCombatGenerationKilled(uint32 Generation) const override { return WasGenerationKilled(Generation); }
 	bool TryApplyCombatStatus(const FCombatStatusEffectSpec& Spec, const FCombatDamageContext& Context) override;
+	bool TryApplyCombatStatusWithCues(
+		const FCombatStatusEffectSpec& Spec,
+		const FCombatDamageContext& Context,
+		const FPresentationCue* LoopCue,
+		const FPresentationCue* TickCue) override;
 	bool SupportsCombatStatus() const override { return true; }
 
 #if WITH_EDITOR
@@ -111,7 +117,11 @@ public:
 	bool TryApplyWeaponStatus(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context);
 
 	/** Data Asset의 상태 정의를 현재 활성 세대에 적용합니다. */
-	bool TryApplyStatusEffects(const FCombatStatusEffectSpec& EffectSpec, const FCombatDamageContext& Context);
+	bool TryApplyStatusEffects(
+		const FCombatStatusEffectSpec& EffectSpec,
+		const FCombatDamageContext& Context,
+		const FPresentationCue* LoopCue = nullptr,
+		const FPresentationCue* TickCue = nullptr);
 
     void SetOwningSpawner(AActor* Spawner) { OwningSpawner = Spawner; }
 

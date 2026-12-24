@@ -6,6 +6,7 @@
 
 #include "CoreMinimal.h"
 #include "Data/CombatTypes.h"
+#include "Data/PresentationCueTypes.h"
 #include "Stat/PetStatTypes.h"
 #include "PetActiveSkillEffectTypes.generated.h"
 
@@ -18,33 +19,44 @@ struct FPetActiveSkillEffect
 {
 	GENERATED_BODY()
 
-	/** 시전 시작 시 펫 위치에 재생할 선택적 연출입니다. */
-	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Cast")
-	TSoftObjectPtr<UNiagaraSystem> CastNiagara;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Cast")
-	TSoftObjectPtr<USoundBase> CastSound;
-
-	/** 발사·발동 완료 시 펫 위치에 재생할 선택적 연출입니다. */
-	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Launch")
-	TSoftObjectPtr<UNiagaraSystem> LaunchNiagara;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Launch")
-	TSoftObjectPtr<USoundBase> LaunchSound;
-
-	/** 비행·장판 유지 또는 기본 발동 연출입니다. */
+	/** 시전 시작 시 펫 위치에 재생할 선택적 연출 큐입니다. */
 	UPROPERTY(EditDefaultsOnly, Category = "Presentation")
+	FPresentationCue CastCue;
+
+	/** 발사·발동 완료 시 펫 위치에 재생할 선택적 연출 큐입니다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Presentation")
+	FPresentationCue LaunchCue;
+
+	/** 비행·장판 유지 또는 기본 발동 시 재생할 선택적 연출 큐입니다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Presentation")
+	FPresentationCue SustainedCue;
+
+	/** 적중 대상 또는 충돌 지점에 재생할 선택적 연출 큐입니다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Presentation")
+	FPresentationCue HitCue;
+
+	/** @deprecated SustainedCue로 대체. 기존 .uasset 호환 폴백 전용입니다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Legacy")
 	TSoftObjectPtr<UNiagaraSystem> Niagara;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Presentation")
+	/** @deprecated SustainedCue로 대체. 기존 .uasset 호환 폴백 전용입니다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Legacy")
 	TSoftObjectPtr<USoundBase> Sound;
 
-	/** 적중 대상 또는 충돌 지점에 재생할 선택적 연출입니다. */
-	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Hit")
-	TSoftObjectPtr<UNiagaraSystem> HitNiagara;
+	/** 통합 SustainedCue와 레거시 Niagara/Sound 폴백을 병합합니다. */
+	FPresentationCue ResolveSustainedCue() const
+	{
+		return SustainedCue.WithFallbackAssets(Niagara, Sound);
+	}
 
-	UPROPERTY(EditDefaultsOnly, Category = "Presentation|Hit")
-	TSoftObjectPtr<USoundBase> HitSound;
+	/** 스킬의 모든 단계별 선택 연출 경로를 중복 없이 수집합니다. */
+	void AppendOptionalCuePaths(TArray<FSoftObjectPath>& OutPaths) const
+	{
+		CastCue.AppendAssetPaths(OutPaths);
+		LaunchCue.AppendAssetPaths(OutPaths);
+		ResolveSustainedCue().AppendAssetPaths(OutPaths);
+		HitCue.AppendAssetPaths(OutPaths);
+	}
 };
 
 USTRUCT()

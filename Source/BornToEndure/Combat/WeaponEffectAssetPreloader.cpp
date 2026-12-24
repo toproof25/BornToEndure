@@ -167,6 +167,7 @@ void FWeaponEffectAssetPreloader::OnBatchLoaded(TArray<FSoftObjectPath> Batch)
 			}
 			AddEffectBindings(Weapon->OnHitEffects);
 			AddEffectBindings(Weapon->EventEffects);
+			Weapon->AttackCue.AppendAssetPaths(OptionalPaths);
 			const FWeaponPrimaryAssetIds& Ids = Weapon->WeaponPrimaryAssetIds;
 			for (const FPrimaryAssetId& Id : {Ids.SpawnSoundId, Ids.SpawnNiagaraId, Ids.AttackSoundId, Ids.AttackNiagaraId})
 			{
@@ -180,6 +181,7 @@ void FWeaponEffectAssetPreloader::OnBatchLoaded(TArray<FSoftObjectPath> Batch)
 					ValidateAndFinish(FString::Printf(TEXT("발사체 클래스 무효: %s"), *Path.ToString()));
 					return;
 				}
+				Projectile->AppendOptionalCuePaths(OptionalPaths);
 				TArray<FPrimaryAssetId> ImpactIds;
 				Projectile->AppendImpactEffectAssetIds(ImpactIds);
 				for (const FPrimaryAssetId& Id : ImpactIds)
@@ -188,19 +190,7 @@ void FWeaponEffectAssetPreloader::OnBatchLoaded(TArray<FSoftObjectPath> Batch)
 				}
 
 				// 발사체 DA 선택 연출 오버라이드 경로 수집
-				const FProjectilePresentationOverrides& Presentation = FireWeapon->ProjectilePresentation;
-				for (const FSoftObjectPath& OptPath : {
-					Presentation.MeshOverride.ToSoftObjectPath(),
-					Presentation.TravelNiagaraOverride.ToSoftObjectPath(),
-					Presentation.TravelSoundOverride.ToSoftObjectPath(),
-					Presentation.HitNiagaraOverride.ToSoftObjectPath(),
-					Presentation.HitSoundOverride.ToSoftObjectPath()})
-				{
-					if (!OptPath.IsNull())
-					{
-						OptionalPaths.AddUnique(OptPath);
-					}
-				}
+				FireWeapon->ProjectilePresentation.AppendAssetPaths(OptionalPaths);
 			}
 		}
 		else if (const UWeaponEffectDataAsset* Effect = Cast<UWeaponEffectDataAsset>(Loaded))
@@ -211,14 +201,7 @@ void FWeaponEffectAssetPreloader::OnBatchLoaded(TArray<FSoftObjectPath> Batch)
 		}
 		else if (const UCombatStatusEffectDataAsset* Status = Cast<UCombatStatusEffectDataAsset>(Loaded))
 		{
-			if (!Status->ApplyNiagara.IsNull())
-			{
-				OptionalPaths.AddUnique(Status->ApplyNiagara.ToSoftObjectPath());
-			}
-			if (!Status->ApplySound.IsNull())
-			{
-				OptionalPaths.AddUnique(Status->ApplySound.ToSoftObjectPath());
-			}
+			Status->AppendOptionalCuePaths(OptionalPaths);
 		}
 	}
 	LoadNextBatch();

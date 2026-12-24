@@ -7,10 +7,6 @@
 #include "Combat/CombatCascadeBudget.h"
 #include "Combat/WeaponEffectExecutor.h"
 #include "Data/CombatStatusEffectDataAsset.h"
-#include "Kismet/GameplayStatics.h"
-#include "NiagaraFunctionLibrary.h"
-#include "NiagaraSystem.h"
-#include "Sound/SoundBase.h"
 #include "Subsystem/EffectSubsystem.h"
 
 #if WITH_EDITOR
@@ -76,14 +72,7 @@ void UStatusWeaponEffectDataAsset::AppendOptionalAssetPaths(TArray<FSoftObjectPa
 {
 	if (const UCombatStatusEffectDataAsset* Status = StatusDefinition.Get(); IsValid(Status))
 	{
-		if (!Status->ApplyNiagara.IsNull())
-		{
-			OutPaths.Add(Status->ApplyNiagara.ToSoftObjectPath());
-		}
-		if (!Status->ApplySound.IsNull())
-		{
-			OutPaths.Add(Status->ApplySound.ToSoftObjectPath());
-		}
+		Status->AppendOptionalCuePaths(OutPaths);
 	}
 }
 
@@ -112,21 +101,11 @@ void UStatusWeaponEffectDataAsset::ExecuteOnHit(FWeaponEffectExecution& Executio
 {
 	if (const UCombatStatusEffectDataAsset* Status = StatusDefinition.Get(); IsValid(Status))
 	{
-		if (Execution.ApplyStatus(Status->EffectSpec))
+		if (Execution.ApplyStatus(Status->EffectSpec, &Status->LoopCue, &Status->TickCue))
 		{
-			UWorld& World = Execution.GetWorld();
-			const AActor* TargetActor = Execution.GetHit().Target.Actor.Get();
-			if (IsValid(TargetActor) && UEffectSubsystem::AreCombatCuesEnabled(&World))
+			if (const AActor* TargetActor = Execution.GetHit().Target.Actor.Get(); IsValid(TargetActor))
 			{
-				const FVector Location = TargetActor->GetActorLocation();
-				if (UNiagaraSystem* Niagara = Status->ApplyNiagara.Get())
-				{
-					UNiagaraFunctionLibrary::SpawnSystemAtLocation(&World, Niagara, Location);
-				}
-				if (USoundBase* Sound = Status->ApplySound.Get())
-				{
-					UGameplayStatics::PlaySoundAtLocation(&World, Sound, Location);
-				}
+				UEffectSubsystem::PlayCueAtLocation(&Execution.GetWorld(), Status->ApplyCue, TargetActor->GetActorLocation());
 			}
 		}
 	}
@@ -147,16 +126,14 @@ bool UExplosionWeaponEffectDataAsset::SupportsScope(EWeaponProcScope Scope) cons
 	return Scope == EWeaponProcScope::PerAttack;
 }
 
+FPresentationCue UExplosionWeaponEffectDataAsset::ResolveExplosionCue() const
+{
+	return ExplosionCue.WithFallbackAssets(ExplosionNiagara, ExplosionSound);
+}
+
 void UExplosionWeaponEffectDataAsset::AppendOptionalAssetPaths(TArray<FSoftObjectPath>& OutPaths) const
 {
-	if (!ExplosionNiagara.IsNull())
-	{
-		OutPaths.Add(ExplosionNiagara.ToSoftObjectPath());
-	}
-	if (!ExplosionSound.IsNull())
-	{
-		OutPaths.Add(ExplosionSound.ToSoftObjectPath());
-	}
+	ResolveExplosionCue().AppendAssetPaths(OutPaths);
 }
 
 void UExplosionWeaponEffectDataAsset::ValidateParameters(TArray<FString>& Errors, bool) const
@@ -175,7 +152,7 @@ bool UExplosionWeaponEffectDataAsset::PrepareOnHit(FWeaponEffectExecution& Execu
 void UExplosionWeaponEffectDataAsset::ExecuteOnHit(FWeaponEffectExecution& Execution) const
 {
 	Execution.HitRadialTargets(RadiusCm, DamageMultiplier, bRequireClearPath, KnockbackSpeedCmPerSecond,
-		ExplosionNiagara.Get(), ExplosionSound.Get());
+		ResolveExplosionCue());
 }
 
 bool UExplosionWeaponEffectDataAsset::HasValidParameters() const
@@ -200,16 +177,14 @@ bool UAreaWeaponEffectDataAsset::SupportsScope(EWeaponProcScope Scope) const
 	return Scope == EWeaponProcScope::PerAttack;
 }
 
+FPresentationCue UAreaWeaponEffectDataAsset::ResolveAreaCue() const
+{
+	return AreaCue.WithFallbackAssets(AreaNiagara, TSoftObjectPtr<USoundBase>());
+}
+
 void UAreaWeaponEffectDataAsset::AppendOptionalAssetPaths(TArray<FSoftObjectPath>& OutPaths) const
 {
-	if (!AreaNiagara.IsNull())
-	{
-		OutPaths.Add(AreaNiagara.ToSoftObjectPath());
-	}
-	if (!AreaSound.IsNull())
-	{
-		OutPaths.Add(AreaSound.ToSoftObjectPath());
-	}
+	ResolveAreaCue().AppendAssetPaths(OutPaths);
 }
 
 void UAreaWeaponEffectDataAsset::ValidateParameters(TArray<FString>& Errors, bool) const

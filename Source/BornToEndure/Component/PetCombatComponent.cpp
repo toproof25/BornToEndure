@@ -50,50 +50,16 @@ UPetCombatComponent::UPetCombatComponent()
 void UPetCombatComponent::BeginPlay()
 {
 	Super::BeginPlay();
-
-	UWorld* World = GetWorld();
-	check(World);
-	UEffectSubsystem* EffectSubsystem = GetWorld()->GetSubsystem<UEffectSubsystem>();
-	check(EffectSubsystem);
-
-	// 사용하는 Asset Preload
-	FPrimaryAssetType SoundIdType(FName(TEXT("SoundDataAsset")));
-	FPrimaryAssetType NiagaraType(FName(TEXT("NiagaraDataAsset")));
-
-	FPrimaryAssetId AttackSoundPrimaryId(SoundIdType, AttackSoundId.PrimaryAssetName);
-	FPrimaryAssetId AttackNiagaraPrimaryId(NiagaraType, AttackNiagaraId.PrimaryAssetName);
-
-	EffectSubsystem->PreloadEffectAssets(AttackSoundPrimaryId);
-	EffectSubsystem->PreloadEffectAssets(AttackNiagaraPrimaryId);
-
-	SoundDelegate.BindUObject(EffectSubsystem, &UEffectSubsystem::SpawnSoundAtLocation);
-	NiagaraDelegate.BindUObject(EffectSubsystem, &UEffectSubsystem::SpawnNiagaraAtLocation);
-
-	//InitializeWeaponPool();
 }
 
 void UPetCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	ShutdownCombat();
-    if (UWorld* World = GetWorld())
-    {
-        if (UEffectSubsystem* EffectSubsystem = GetWorld()->GetSubsystem<UEffectSubsystem>())
-        {
-            // 사용하는 Asset Unload
-            FPrimaryAssetType SoundIdType(FName(TEXT("SoundDataAsset")));
-            FPrimaryAssetType NiagaraType(FName(TEXT("NiagaraDataAsset")));
-
-            FPrimaryAssetId AttackSoundPrimaryId(SoundIdType, AttackSoundId.PrimaryAssetName);
-            FPrimaryAssetId AttackNiagaraPrimaryId(NiagaraType, AttackNiagaraId.PrimaryAssetName);
-
-            EffectSubsystem->UnloadEffectAssets(AttackSoundPrimaryId);
-            EffectSubsystem->UnloadEffectAssets(AttackNiagaraPrimaryId);
-        }
-
-        // 타이머 반드시 정리 — 누락 시 컴포넌트 파괴 후 콜백이 실행되어 크래시 발생
-        World->GetTimerManager().ClearTimer(AttackTimerHandle);
-    }
-
+	if (UWorld* World = GetWorld())
+	{
+		// 타이머 반드시 정리 — 누락 시 컴포넌트 파괴 후 콜백이 실행되어 크래시 발생
+		World->GetTimerManager().ClearTimer(AttackTimerHandle);
+	}
 
 	Super::EndPlay(EndPlayReason);
 }
@@ -241,8 +207,6 @@ void UPetCombatComponent::ShutdownCombat()
 	PreparedWeapon = nullptr;
 	StatProvider = nullptr;
 	ItemProvider = nullptr;
-	SoundDelegate.Unbind();
-	NiagaraDelegate.Unbind();
 	UE_LOG(LogTemp, Display, TEXT("[UPetCombatComponent] [P01][ShutdownCombat] 종료 정리 Pet=%s 이전무기=%s 무기잔류=%d 타이머잔류=%d 대상잔류=%d"),
 		*GetNameSafe(GetOwner()), *WeaponName, IsValid(DefaultWeaponClassTest),
 		GetWorld() && GetWorld()->GetTimerManager().TimerExists(AttackTimerHandle), CurrentTarget.IsValid());
@@ -555,18 +519,9 @@ bool UPetCombatComponent::TryUseActiveSkillWithGeneration(const FCombatTargetRef
 	StopAttack();
 
 	// 시전 시작 연출 재생 (선택적, 비어 있으면 생략)
-	if (const FPetActiveSkillEffect* CastEffect = Effect.GetPtr<FPetActiveSkillEffect>();
-		CastEffect && UEffectSubsystem::AreCombatCuesEnabled(GetWorld()))
+	if (const FPetActiveSkillEffect* CastEffect = Effect.GetPtr<FPetActiveSkillEffect>())
 	{
-		const FVector CastOrigin = Pet->GetActorLocation();
-		if (UNiagaraSystem* CastNiagara = CastEffect->CastNiagara.Get())
-		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CastNiagara, CastOrigin);
-		}
-		if (USoundBase* CastSound = CastEffect->CastSound.Get())
-		{
-			UGameplayStatics::PlaySoundAtLocation(Pet, CastSound, CastOrigin);
-		}
+		UEffectSubsystem::PlayCueAtLocation(GetWorld(), CastEffect->CastCue, Pet->GetActorLocation());
 	}
 
 	if (Skill->CastSeconds > 0.f)
@@ -689,26 +644,13 @@ TOptional<FPetActiveSkillCastResult> UPetCombatComponent::CompleteActiveSkillCas
 		CastState.AttackSpec.DamageContext.Origin = ECombatAttackOrigin::Area;
 		CastState.AttackSpec.AttackInstanceId = FGuid::NewGuid();
 		const FAreaTickResult AreaResult = FWeaponEffectExecutor::ExecuteSkillAreaHit(*World, *Pet, Origin, AreaDamage->RadiusCm, CastState.AttackSpec);
-		if (Effect && UEffectSubsystem::AreCombatCuesEnabled(World) && !World->bIsTearingDown)
+		if (Effect && Effect->HitCue.HasLoadedAssets())
 		{
-			UNiagaraSystem* HitNiagara = Effect->HitNiagara.Get();
-			USoundBase* HitSound = Effect->HitSound.Get();
-			if (HitNiagara || HitSound)
+			for (const FCombatTargetRef& HitTarget : AreaResult.HitTargets)
 			{
-				for (const FCombatTargetRef& HitTarget : AreaResult.HitTargets)
+				if (const AActor* TargetActor = HitTarget.Actor.Get(); IsValid(TargetActor))
 				{
-					if (const AActor* TargetActor = HitTarget.Actor.Get(); IsValid(TargetActor))
-					{
-						const FVector HitLocation = TargetActor->GetActorLocation();
-						if (HitNiagara)
-						{
-							UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, HitNiagara, HitLocation);
-						}
-						if (HitSound)
-						{
-							UGameplayStatics::PlaySoundAtLocation(World, HitSound, HitLocation);
-						}
-					}
+					UEffectSubsystem::PlayCueAtLocation(World, Effect->HitCue, TargetActor->GetActorLocation());
 				}
 			}
 		}
@@ -763,27 +705,13 @@ TOptional<FPetActiveSkillCastResult> UPetCombatComponent::CompleteActiveSkillCas
 		}
 	}
 
-	if (bEffectSucceeded && Effect && UEffectSubsystem::AreCombatCuesEnabled(World) && !World->bIsTearingDown && IsValid(Pet) && !Pet->IsActorBeingDestroyed())
+	if (bEffectSucceeded && Effect && IsValid(Pet) && !Pet->IsActorBeingDestroyed())
 	{
-		// 발사·발동 완료 연출 재생
-		if (UNiagaraSystem* LaunchNiagara = Effect->LaunchNiagara.Get())
-		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, LaunchNiagara, Origin);
-		}
-		if (USoundBase* LaunchSound = Effect->LaunchSound.Get())
-		{
-			UGameplayStatics::PlaySoundAtLocation(Pet, LaunchSound, Origin);
-		}
+		// 발사·발동 완료 연출 및 지속 폴백 연출 재생
+		UEffectSubsystem::PlayCueAtLocation(World, Effect->LaunchCue, Origin);
 		if (bSpawnGenericVfx)
 		{
-			if (UNiagaraSystem* Niagara = Effect->Niagara.Get())
-			{
-				UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, Niagara, Origin);
-			}
-			if (USoundBase* Sound = Effect->Sound.Get())
-			{
-				UGameplayStatics::PlaySoundAtLocation(Pet, Sound, Origin);
-			}
+			UEffectSubsystem::PlayCueAtLocation(World, Effect->ResolveSustainedCue(), Origin);
 		}
 	}
 

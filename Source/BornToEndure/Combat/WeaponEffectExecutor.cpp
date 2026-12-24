@@ -116,10 +116,13 @@ bool FWeaponEffectExecution::CanApplyStatus() const
 		&& Receiver && Receiver->SupportsCombatStatus();
 }
 
-bool FWeaponEffectExecution::ApplyStatus(const FCombatStatusEffectSpec& Spec) const
+bool FWeaponEffectExecution::ApplyStatus(
+	const FCombatStatusEffectSpec& Spec,
+	const FPresentationCue* LoopCue,
+	const FPresentationCue* TickCue) const
 {
 	return bExecutionAuthorized && CanApplyStatus()
-		&& Cast<ICombatReceiver>(Hit.Target.Actor.Get())->TryApplyCombatStatus(Spec, Context);
+		&& Cast<ICombatReceiver>(Hit.Target.Actor.Get())->TryApplyCombatStatusWithCues(Spec, Context, LoopCue, TickCue);
 }
 
 bool FWeaponEffectExecution::CanCreateChild(float DamageMultiplier) const
@@ -187,7 +190,7 @@ FCombatHitResult FWeaponEffectExecution::HitSelectedTarget()
 }
 
 void FWeaponEffectExecution::HitRadialTargets(float RadiusCm, float DamageMultiplier, bool bRequireClearPath,
-	float KnockbackSpeedCmPerSecond, UNiagaraSystem* Niagara, USoundBase* Sound)
+	float KnockbackSpeedCmPerSecond, const FPresentationCue& ExplosionCue)
 {
 	if (!bExecutionAuthorized || !FMath::IsFinite(RadiusCm) || RadiusCm <= 0.f || !CanCreateChild(DamageMultiplier)
 		|| !State.CascadeBudget.TryBeginDerivedSpec(Attack.EffectDepth + 1))
@@ -264,18 +267,9 @@ void FWeaponEffectExecution::HitRadialTargets(float RadiusCm, float DamageMultip
 		OverlapCount, ObstructionTraceCount, AcceptedTargets);
 
 	// 연출은 피해 처리 결과와 독립적으로 한 번 요청
-	if (!UEffectSubsystem::AreCombatCuesEnabled(&World))
+	if (!World.bIsTearingDown && Request.IsDeliveryCurrent())
 	{
-		return;
-	}
-	if (!World.bIsTearingDown && Request.IsDeliveryCurrent() && IsValid(Niagara))
-	{
-		UNiagaraFunctionLibrary::SpawnSystemAtLocation(&World, Niagara, Center, FRotator::ZeroRotator,
-			FVector::OneVector, true, true, ENCPoolMethod::AutoRelease);
-	}
-	if (!World.bIsTearingDown && Request.IsDeliveryCurrent() && IsValid(Sound))
-	{
-		UGameplayStatics::PlaySoundAtLocation(&World, Sound, Center);
+		UEffectSubsystem::PlayCueAtLocation(&World, ExplosionCue, Center);
 	}
 }
 
