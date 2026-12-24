@@ -26,6 +26,8 @@ class ABaseEnemyCharacter;
 class UPrimitiveComponent;
 class UElementCombatComponent;
 class UEnemyDataAsset;
+class UStaticMeshComponent;
+class USceneComponent;
 struct FWaveDifficultyValues;
 struct FEnemyPreparedValues;
 struct FStreamableHandle;
@@ -148,6 +150,20 @@ public:
 
 	UBehaviorTree* GetEnemyBehaviorTree() {	return BehaviorTreeAsset; }
 
+	/** 정적/도형 메시 외형 컴포넌트를 반환합니다. */
+	UStaticMeshComponent* GetStaticPresentationMesh() const { return StaticPresentationMesh.Get(); }
+
+	/** 현재 활성 외형(스켈레탈 또는 정적 메시)에 대응하는 부착 기준 컴포넌트를 반환합니다. */
+	USceneComponent* GetActivePresentationComponent() const;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	void ApplyPresentationForTest(const UEnemyDataAsset& Definition, bool bIsSwift)
+	{
+		CurrentEnemyDataAsset = const_cast<UEnemyDataAsset*>(&Definition);
+		ApplyPresentationFromDataAsset(Definition, true, bIsSwift);
+	}
+#endif
+
 
 
 
@@ -238,6 +254,10 @@ private:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Enemy|Combat", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UBoxComponent> AttackRangeCollision;
 
+	/** 정적/기본 도형 메시 기반 적 외형을 표시하는 컴포넌트입니다. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Enemy|Presentation", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UStaticMeshComponent> StaticPresentationMesh;
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Enemy|AI", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UBehaviorTree> BehaviorTreeAsset;
 
@@ -270,6 +290,8 @@ private:
 	double ContactDeadline = 0.0;
 	double SuspendedContactFraction = 0.0;
 	FGameplayTag PreparedContactElement;
+	void ApplyPresentationFromDataAsset(const UEnemyDataAsset& Definition, bool bApplyPreparedAnimation, bool bIsSwift);
+	void ResetStaticPresentationMesh();
 	void ReleasePreparedPresentation();
 	void SchedulePreparedPursuit();
 	void UpdatePreparedPursuit();

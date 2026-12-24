@@ -1176,6 +1176,28 @@
       "expectedOutcome": "Pass"
     },
     {
+      "nativeId": "BornToEndure.Enemy.PresentationPooling",
+      "scenarioId": null,
+      "owner": "Enemies and status effects",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/EnemyDataTests.cpp#FBTEEnemyPresentationPoolingTest::RunTest",
+      "requiredAssets": [
+        "/Game/Data/DataTableRow/DT_EnemyData",
+        "/Game/Data/Enemies/DA_Enemy_Slime"
+      ],
+      "fixtureEvidence": "Test-owned isolated world, UEnemyDataAsset StaticMesh/SkeletalMesh presentation validation, and pooled ABaseEnemyCharacter visual swap/reset",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
       "nativeId": "BornToEndure.Combat.Receiver",
       "scenarioId": null,
       "owner": "Combat and weapons",
