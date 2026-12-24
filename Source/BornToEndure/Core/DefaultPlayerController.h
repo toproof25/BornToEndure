@@ -23,6 +23,7 @@ class ULevelUpRewardWidget;
 class UPlayerExperienceComponent;
 class UPlayerHealthBarWidget;
 class UUserWidget;
+class AMerchant;
 
 /** 표시용 Actor와 전투 세대를 캡처한 Pet 명령용 선택입니다. */
 struct FPetCommandFocus
@@ -93,6 +94,19 @@ public:
 	void HandleMerchantInteraction();
 
 	/**
+	 * 특정 상인 액터와의 상호작용으로 상점을 엽니다. 상인이 비활성·퇴장 중이면 거부합니다.
+	 * @param MerchantActor 상호작용 대상 상인(테스트·디버그 직접 호출 시 nullptr 허용)
+	 */
+	void HandleMerchantInteractionFromActor(AMerchant* MerchantActor);
+
+	/**
+	 * 상인 퇴장 또는 파괴 시 해당 상인에 연결된 상점 UI·상호작용·명령 포커스를 안전하게 정리합니다.
+	 * @param MerchantActor 퇴장하는 상인(nullptr이면 열려 있는 상점을 무조건 정리)
+	 * @param bRestoreInput true이면 상점을 닫을 때 게임 입력 모드를 복구합니다.
+	 */
+	void HandleMerchantDespawned(AMerchant* MerchantActor, bool bRestoreInput = true);
+
+	/**
 	 * 현재 상품을 검증하고 골드 차감 성공 시 품절 처리와 구매 로그를 남깁니다.
 	 * @param Index 현재 상점 상품 목록의 인덱스입니다.
 	 * @note 닫힌 상점·재진입·잘못된 슬롯·품절·잘못된 데이터·Pet 미선택 또는 보유 해제·잔액 부족 시 구매하지 않습니다.
@@ -119,6 +133,7 @@ public:
 	void CloseItemStore(bool bRestoreInput = true);
 
 	bool IsItemStoreOpen() const { return bStoreOpen; }
+	AMerchant* GetActiveStoreMerchant() const { return ActiveStoreMerchant.Get(); }
 	const TArray<FItemDataHandle>& GetStoreOffers() const { return StoreOffers; }
 	const TArray<bool>& GetStoreSoldFlags() const { return StoreSold; }
 	APetCompanionCharacter* GetSelectedStorePet() const { return SelectedStorePet.Get(); }
@@ -139,6 +154,7 @@ protected:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend struct FPetP08InputTestAccess;
+	friend struct FMerchantSpawnTestAccess;
 	bool bForceImGuiKeyboardCaptureForTest = false;
 #endif
 
@@ -150,6 +166,10 @@ private:
 
 	/** 전달 대상은 소유하지 않으며 구매 직전에 현재 보유 여부를 재검증합니다. */
 	TWeakObjectPtr<APetCompanionCharacter> SelectedStorePet;
+
+	/** 현재 열린 상점이 연결된 월드 상인 액터입니다. */
+	TWeakObjectPtr<AMerchant> ActiveStoreMerchant;
+	bool bStoreBoundToMerchantActor = false;
 
 	UPROPERTY(EditDefaultsOnly, Category="Store")
 	TSubclassOf<UItemStoreWidget> ItemStoreWidgetClass;

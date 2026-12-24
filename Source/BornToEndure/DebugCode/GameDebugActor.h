@@ -39,6 +39,8 @@ private:
 		StartGame,
 		EndGame,
 		SkipToNextWave,
+		SpawnMerchantNow,
+		DespawnMerchantNow,
 		BroadcastTestAnnouncement,
 		EnableInvincibility,
 		DisableInvincibility,

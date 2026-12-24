@@ -1119,6 +1119,63 @@
       "expectedOutcome": "Pass"
     },
     {
+      "nativeId": "BornToEndure.Merchant.PeriodicLifecycle",
+      "scenarioId": null,
+      "owner": "Game flow and session",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/MerchantSpawnTests.cpp#FMerchantPeriodicLifecycleTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Test-owned isolated world, ABornToEndureGameModeBase, and scripted IMerchantSpawnLocationProvider",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.Merchant.LocationStrategies",
+      "scenarioId": null,
+      "owner": "Game flow and session",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/MerchantSpawnTests.cpp#FMerchantLocationStrategiesTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Test-owned isolated world, AMerchantSpawnPoint candidates, and FDefaultMerchantSpawnLocationProvider",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
+      "nativeId": "BornToEndure.Merchant.StoreAndFocusSafety",
+      "scenarioId": null,
+      "owner": "Game flow and session",
+      "module": "BornToEndure",
+      "migrationRole": "add",
+      "contractRevision": 1,
+      "assertionRef": "Source/BornToEndure/Tests/MerchantSpawnTests.cpp#FMerchantStoreAndFocusSafetyTest::RunTest",
+      "requiredAssets": [],
+      "fixtureEvidence": "Test-owned isolated world, map-placed vs dynamically spawned AMerchant, ADefaultPlayerController, and UInteractionComponent",
+      "sourceFlags": [
+        "EditorContext",
+        "EngineFilter"
+      ],
+      "requiredEnvironment": "isolated fixtures as required by test",
+      "rhi": "NullRHI",
+      "manualObligations": [],
+      "expectedOutcome": "Pass"
+    },
+    {
       "nativeId": "BornToEndure.Combat.Receiver",
       "scenarioId": null,
       "owner": "Combat and weapons",
